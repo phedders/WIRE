@@ -128,7 +128,8 @@ internal/gui/             native desktop UI
   gui.go                  public Options / Run
   backend.go              live/git input loading + backend selection + snapshot runner
   ui.go                   UI state, events, selectors, spacing, search, actions
-  history.go              git snapshot history overlay, filtering, commit loading
+  history.go              git snapshot history overlay, filtering, base/diff controls, commit loading
+  diff.go                 snapshot diff overlay, overview/content panes, scrolling, diff picker actions
   extras.go               extra command data viewer overlay, format rendering (text/markdown/json/yaml/toml)
   settings.go             persistent GUI preferences (groups/flow/spacing/priority/window size/reset)
   subsystem.go            GUI wrappers + subsystem zoom filter/state/menu overlay (shared tree in internal/subsystem)
@@ -270,6 +271,7 @@ What is covered:
 | `internal/gui/export_test.go` | Export visible view writes `wire-view.*` subset JSON/text/DOT/Mermaid; full export still `wire.*` full graph |
 | `internal/gui/history_test.go` | Git history picker opens on startup without explicit commit, filters/types/Enter/History button/h/Esc/backspace/ctrl+u, commit loading and explicit-commit direct load |
 | `internal/gui/extras_test.go` | Extra data viewer header/button/x, command selection, format rendering (JSON/Markdown/YAML/TOML/text), t cycle, scrolling/End/Home, error/stderr content, extras loaded/cleared across git commits |
+| `internal/gui/diff_test.go` | GUI diff picker D/Ctrl+B/Ctrl+D/Enter, Set base/Diff buttons, diff overlay content builder, scrolling/End/Home/wheel, Esc/h/backdrop close and snapshot preservation |
 | `internal/tui/extras_test.go` | TUI extras loading from git, format lines (JSON/Markdown/YAML/TOML/text/error), x viewer navigation/t cycle/PgDown/End/Home/Esc, extras cleared/restored across commits |
 | `internal/tui/diff_test.go` | TUI diff viewer summary/content sections, PgUp/PgDn/Home/End/mouse scroll, Esc close, D diff-pick and picker Ctrl+B/Ctrl+D flows |
 | `internal/gui/render_cache_test.go` | Edge cache reused across hover/selection and invalidated by pan/layout change |
@@ -701,11 +703,13 @@ WIRE_SNAPSHOT_GROUPS=hardware,audio,modules,storage WIRE_SNAPSHOT_SELECT=alsa:ca
 WIRE_SNAPSHOT_GROUPS=services,processes WIRE_SNAPSHOT_SELECT=unit:ssh.service WIRE_SNAPSHOT_ISOLATION=direct \
   wire gui --snapshot docs/screenshots/gui-processes.png --width 1440 --height 900
 
-# Git commit picker (two snapshots in a demo history repo)
+# Git commit picker and snapshot diff overlay (demo history repo)
 wire --format git --git-dir /tmp/wire-history-demo
 sleep 1 && wire --format git --git-dir /tmp/wire-history-demo
 WIRE_SNAPSHOT_OVERLAY=history wire gui --git /tmp/wire-history-demo \
   --snapshot docs/screenshots/gui-history.png --width 1440 --height 900
+WIRE_SNAPSHOT_OVERLAY=diff WIRE_SNAPSHOT_DIFF_FROM=HEAD~1 WIRE_SNAPSHOT_DIFF_TO=HEAD \
+  wire gui --git /tmp/wire-history-demo --snapshot docs/screenshots/gui-diff.png --width 1440 --height 900
 
 # Help overlay
 WIRE_SNAPSHOT_OVERLAY=help \

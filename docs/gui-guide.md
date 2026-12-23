@@ -30,6 +30,7 @@ wire gui --git /srv/wire-history --commit HEAD~1   # load a commit directly
 - [Persistent settings](#persistent-settings)
 - [History, reload and export](#history-reload-and-export)
 - [Git snapshot history](#git-snapshot-history)
+- [Snapshot diff overlay](#snapshot-diff-overlay)
 - [Extra command data viewer](#extra-command-data-viewer)
 - [Display backends](#display-backends)
 - [Snapshot and debug mode](#snapshot-and-debug-mode)
@@ -191,7 +192,8 @@ serials and UUIDs.
 | Rescan | `Reload` | `r` |
 | Export full graph | click **Export** | `e` |
 | Export visible view | click **Export view** | `Shift+E` |
-| Git commit picker | **History** button (git mode) or type/click rows when open | `h` opens; type to filter; `↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End`; `Enter` or click loads; `Esc` closes |
+| Git commit picker | **History** button (git mode) or type/click rows when open; **Set base** / **Diff** buttons | `h` opens; type to filter; `↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End`; `Enter` or click loads; `Ctrl+B` set base; `Ctrl+D` diff; `D` opens diff-pick; `Esc` closes |
+| Snapshot diff overlay | wheel scrolls content | `↑`/`↓`/`j`/`k`, `PgUp`/`PgDn`, `Home`/`End` scroll; `h` history; `Esc`/`q`/`D` closes |
 | Extra data viewer | **Data** button (when snapshot has extras); click command rows and format chips | `x` opens; `↑`/`↓` choose output; `t` cycles format; `PgUp`/`PgDn`/`Home`/`End`/wheel scroll; `Esc` closes |
 | Help overlay | `?` button | `?`; `Esc`, `Enter`, `?`, `q` or any click closes |
 | Quit | `×` | `q`, `Ctrl+Q`, `Ctrl+C` |
@@ -684,8 +686,40 @@ wire gui --git /srv/wire-history --commit HEAD~1 # starts on that commit
   it never falls back to live collection in git mode.
 - With an explicit `--commit REF`, the picker does not open at startup; the
   named commit is loaded directly (and `h`/History still opens the picker).
+- **Diff base and compare:** in the picker, `Ctrl+B` or the **Set base** button
+  marks the highlighted commit as the diff base (shown with a `BASE` badge and
+  `base <short>` in the subtitle). `Ctrl+D` or the **Diff** button opens the
+  snapshot diff between that base (or the current snapshot if no base was
+  changed) and the highlighted commit. Pressing `D` in normal mode opens the
+  picker in diff-pick mode: Enter compares the highlighted commit against the
+  current snapshot; Ctrl+B changes the base; Esc cancels. Ctrl+D/B are used
+  instead of plain letters so typing in the filter field still works.
 
 ![WIRE snapshot history picker](screenshots/gui-history.png)
+
+## Snapshot diff overlay
+
+`D`, `Ctrl+D`, or the **Diff** picker button opens the scrollable snapshot diff
+overlay without changing the loaded snapshot graph:
+
+- **Left pane:** diff overview with base/target short commits and subjects,
+  coloured node/edge `+`/`-`/`~` totals, per-group deltas, legend and key
+  hints.
+- **Right pane:** scrollable coloured diff — from/to commits, summary, groups,
+  then `NODES ADDED/REMOVED/CHANGED` and `EDGES ADDED/REMOVED/CHANGED`
+  sections with green `+`, red `-` and amber `~` entries, node/group/kind
+  glyphs, field-level changes (`attr.<key>` included), multiline `from:`/`to:`
+  blocks and edge kind changes. A scrollbar appears when content overflows.
+- Controls: `↑`/`↓` or `j`/`k` scroll one line; `PgUp`/`PgDn` scroll a page;
+  `Home`/`End` jump to top/bottom; mouse wheel scrolls; `h` opens the history
+  picker; `Esc`, `q` or `D` closes the overlay and returns to the current
+  snapshot; clicking the backdrop closes it too.
+- The diff uses the same matching rules as `wire diff`: nodes by ID, changed
+  fields `kind/group/label/title/subtitle/status` plus `attr.<key>` (layout
+  rank ignored), edges by `(from, to, class, label)` with kind-change
+  detection.
+
+![WIRE GUI snapshot diff overlay](screenshots/gui-diff.png)
 
 ## Extra command data viewer
 
@@ -780,7 +814,8 @@ Snapshot-only environment variables (ignored in normal GUI runs):
 | `WIRE_SNAPSHOT_ISOLATE` | `1` | Legacy alias for `WIRE_SNAPSHOT_ISOLATION=direct` |
 | `WIRE_SNAPSHOT_LINKED` | `1` | Turn Linked on; independent of isolation, may be combined with either isolation variable |
 | `WIRE_SNAPSHOT_SPACING` | float | Clamped to `0.40`–`2.50` |
-| `WIRE_SNAPSHOT_OVERLAY` | `help`, `upstream`, `downstream`, `systems`, `history`, `extras` | Open help, a neighbour chooser, the subsystem tree, the Git commit picker (`history`; combine with `--git`) or the extra command data viewer (`extras`/`data`/`commands`; combine with `--git`) |
+| `WIRE_SNAPSHOT_OVERLAY` | `help`, `upstream`, `downstream`, `systems`, `history`, `extras`, `diff` | Open help, a neighbour chooser, the subsystem tree, the Git commit picker (`history`; combine with `--git`), the extra command data viewer (`extras`/`data`/`commands`) or the snapshot diff overlay (`diff`; combine with `--git`) |
+| `WIRE_SNAPSHOT_DIFF_FROM`, `WIRE_SNAPSHOT_DIFF_TO` | commits/refs | With `WIRE_SNAPSHOT_OVERLAY=diff`, compare these revisions (defaults `HEAD~1` and `HEAD`) |
 | `WIRE_SNAPSHOT_EXTRA_INDEX` | zero-based index | Select that captured command output (with `WIRE_SNAPSHOT_OVERLAY=extras`) |
 | `WIRE_SNAPSHOT_EXTRA_FORMAT` | `text`, `markdown`, `json`, `yaml`, `toml` | Override the viewer format (with `WIRE_SNAPSHOT_OVERLAY=extras`) |
 | `WIRE_SNAPSHOT_SUBSYSTEM` | `/sys`-style path or ID (e.g. `/sys/class/sound`, `sys/bus/pci`) | Apply a subsystem zoom |
@@ -848,6 +883,10 @@ wire --format git --git-dir /tmp/wire-history-demo
 sleep 1 && wire --format git --git-dir /tmp/wire-history-demo
 WIRE_SNAPSHOT_OVERLAY=history wire gui --git /tmp/wire-history-demo \
   --snapshot docs/screenshots/gui-history.png --width 1440 --height 900
+
+# Snapshot diff overlay (two commits in the history repo)
+WIRE_SNAPSHOT_OVERLAY=diff WIRE_SNAPSHOT_DIFF_FROM=HEAD~1 WIRE_SNAPSHOT_DIFF_TO=HEAD \
+  wire gui --git /tmp/wire-history-demo --snapshot docs/screenshots/gui-diff.png --width 1440 --height 900
 
 # Extra command data viewer (history repo with captures from --extra-commands)
 WIRE_SNAPSHOT_OVERLAY=extras WIRE_SNAPSHOT_EXTRA_INDEX=1 wire gui --git /tmp/wire-extras-demo \

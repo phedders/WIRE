@@ -1016,8 +1016,10 @@ Package `wire/internal/gui`.
 
 - graph/options; logical `width,height`; `scale` (device pixel ratio);
   git history state `gitRepo`, `gitCommit` (resolved hash), `historyCommits`,
-  `historyOpen`, `historyQuery`, `historySel`, `historyOffset` (picker helpers
-  in `history.go`); extra command data viewer state `extras`, `extrasOpen`,
+  `historyOpen`, `historyQuery`, `historySel`, `historyOffset`, `historyBase`,
+  `historyDiffPick` (picker helpers in `history.go`); snapshot diff state
+  `diffOpen`, `diffReport`, `diffScroll`, `diffVisible`, `diffMaxScroll`,
+  `diffLines`, `diffWidth` (`diff.go`); extra command data viewer state `extras`, `extrasOpen`,
   `extrasSel`, `extrasFormat`, `extrasScroll`, `extrasListOffset`,
   `extrasLayoutKey`, `extrasLines`, `extrasVisible` (`extras.go`);
 - `groups map[string]bool`; `flow`; `isolation` (slider stop `isolationOff=0`
@@ -1265,12 +1267,18 @@ accent card at pointer + (16,18). The chooser row tooltip is derived from
 ### Events and input
 
 `HandleEvent(ev)` routes resize/close/key/down/up/motion/wheel/enter/leave.
-`handleKey` handles context-menu Esc close, the extras viewer modal, the
-history picker modal, help/chooser/sys/search capture modes first, then normal
-keys (`q`, `?`, `/`, `Esc` with order search → isolation Off → subsystem →
-Linked, `Backspace`, `u`, `d`, `f`, `i`, `l`, `m`, `s`, `h` history, `x` extra
-data, `a`, `[`, `]`, `\`, `0`, `+`/`=`, `-`, `r`, `e`, `E`/`shift+e`,
-`Enter`, arrow pan, `Home`). Search capture handles
+`handleKey` handles context-menu Esc close, the diff overlay modal, the extras
+viewer modal, the history picker modal, help/chooser/sys/search capture modes
+first, then normal keys (`q`, `?`, `/`, `Esc` with order search → isolation Off
+→ subsystem → Linked, `Backspace`, `u`, `d`, `f`, `i`, `l`, `m`, `s`, `h`
+history, `x` extra data, `D`/`shift+d` diff picker, `a`, `[`, `]`, `\`, `0`,
+`+`/`=`, `-`, `r`, `e`, `E`/`shift+e`, `Enter`, arrow pan, `Home`). History
+capture supports `Ctrl+B` (set diff base) and `Ctrl+D` (open diff), and Enter
+opens the diff in diff-pick mode; `markHistoryBase`/`diffHistorySelection` and
+the `actHistoryBase`/`actHistoryDiff` buttons share that logic. `openDiff`
+loads both commits via `gitstore.Load`, compares them with `internal/diff`, and
+`drawDiff` renders the overview pane plus cached, scrolled diff lines with
+`handleDiffKey`/wheel/backdrop actions. Search capture handles
 typing, Backspace/Ctrl+U, Up/Down/PgUp/PgDn/Home/End for the results highlight
 and Enter to choose. History capture types into `historyQuery`, navigates with
 arrows/Page/Home/End, loads a commit with Enter or `actHistoryCommit` click,
@@ -1306,9 +1314,11 @@ then applies state changes in this order, re-rendering after each:
    variable, so it wins if both are set);
 4. `WIRE_SNAPSHOT_LINKED=1` via `toggleLinked`;
 5. `WIRE_SNAPSHOT_OVERLAY` (`help`, `upstream`, `downstream`, `systems`,
-   `history`, `extras`; history/extras open the git commit picker/extra data
-   viewer when `--git` is loaded; `WIRE_SNAPSHOT_EXTRA_INDEX` and
-   `WIRE_SNAPSHOT_EXTRA_FORMAT` select an output and view format);
+   `history`, `extras`, `diff`; history/extras/diff open the git commit
+   picker/extra data viewer/snapshot diff when `--git` is loaded;
+   `WIRE_SNAPSHOT_EXTRA_INDEX`/`WIRE_SNAPSHOT_EXTRA_FORMAT` select an output
+   and view format and `WIRE_SNAPSHOT_DIFF_FROM`/`WIRE_SNAPSHOT_DIFF_TO`
+   choose diff revisions, defaulting `HEAD~1`/`HEAD`);
 6. `WIRE_SNAPSHOT_SUBSYSTEM` via `zoomToSubsystemPath` (path or ID);
 7. `WIRE_SNAPSHOT_SEARCH` fills and focuses the search query (updating matches
    and opening the multi-match dropdown); `WIRE_SNAPSHOT_SEARCH_INDEX` selects

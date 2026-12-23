@@ -34,6 +34,7 @@ real WIRE output on a live Linux system.
 | [`screenshots/gui-services.png`](screenshots/gui-services.png) | Systemd **Services** group with unit dependencies around `sshd.service` |
 | [`screenshots/gui-processes.png`](screenshots/gui-processes.png) | **Services + Processes** view isolated on `ssh.service`: unit dependencies and its `runs` process (`sshd`, PID 3046) with process attrs |
 | [`screenshots/gui-history.png`](screenshots/gui-history.png) | Searchable **Snapshot history** commit picker opened with `wire gui --git REPO` |
+| [`screenshots/gui-diff.png`](screenshots/gui-diff.png) | Snapshot diff overlay comparing two history commits with overview and scrollable added/removed/changed sections |
 | [`screenshots/gui-extras-markdown.png`](screenshots/gui-extras-markdown.png) | Extra command data viewer with rendered Markdown output captured by `--extra-commands` |
 | [`screenshots/gui-extras-json.png`](screenshots/gui-extras-json.png) | Extra command data viewer showing pretty-printed JSON output with format controls |
 | [`screenshots/gui-context-menu.png`](screenshots/gui-context-menu.png) | Right-click object action menu on `sshd.service` |

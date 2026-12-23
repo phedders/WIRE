@@ -62,8 +62,9 @@ timer and replayed later with a searchable commit picker.
   searchable list of commits to jump to when `--commit` is omitted, and can
   reopen it with `h` or the **History** button. `wire diff --git REPO FROM [TO]`
   compares two snapshots and reports added/removed/changed nodes and edges
-  (text, JSON, DOT or Mermaid); in the TUI press `D` (or `Ctrl+B`/`Ctrl+D` in
-  the commit picker) to open the scrollable diff viewer. Add
+  (text, JSON, DOT or Mermaid); in the GUI/TUI press `D` (or `Ctrl+B`/`Ctrl+D`
+  in the commit picker, or the **Set base**/**Diff** buttons) to open the
+  scrollable diff viewer. Add
   `--extra-commands FILE_OR_DIR` to run your
   own command lists and commit their outputs as viewable extra data.
 - **View captured command output.** Snapshots created with `--extra-commands`

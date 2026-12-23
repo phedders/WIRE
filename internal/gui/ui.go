@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"wire/internal/collect"
+	"wire/internal/diff"
 	"wire/internal/extras"
 	"wire/internal/gitstore"
 	"wire/internal/layout"
@@ -117,6 +118,9 @@ const (
 	actHistoryOpen
 	actHistoryClose
 	actHistoryCommit
+	actHistoryBase
+	actHistoryDiff
+	actDiffClose
 	actExtrasOpen
 	actExtrasClose
 	actExtrasItem
@@ -190,13 +194,23 @@ type UI struct {
 	sysExpanded map[string]bool // expanded tree nodes
 	sysOffset   int             // top visible row in the selector
 
-	gitRepo        string
-	gitCommit      string // resolved commit hash of the displayed snapshot
-	historyCommits []gitstore.Commit
-	historyOpen    bool
-	historyQuery   string
-	historySel     int
-	historyOffset  int
+	gitRepo         string
+	gitCommit       string // resolved commit hash of the displayed snapshot
+	historyCommits  []gitstore.Commit
+	historyOpen     bool
+	historyQuery    string
+	historySel      int
+	historyOffset   int
+	historyBase     string
+	historyDiffPick bool
+
+	diffOpen      bool
+	diffReport    *diff.Report
+	diffScroll    int
+	diffVisible   int
+	diffMaxScroll int
+	diffLines     []extraLine
+	diffWidth     int
 
 	extras           []extras.Data
 	extrasOpen       bool
@@ -1133,6 +1147,10 @@ func (u *UI) handleKey(ev Event) {
 		}
 		u.closeContextMenu()
 	}
+	if u.diffOpen {
+		u.handleDiffKey(ev)
+		return
+	}
 	if u.extrasOpen {
 		u.handleExtrasKey(ev)
 		return
@@ -1268,6 +1286,8 @@ func (u *UI) handleKey(ev Event) {
 		u.openSysMenu()
 	case "h":
 		u.openHistory()
+	case "D", "shift+d":
+		u.openHistoryForDiff()
 	case "x":
 		u.openExtras()
 	case "a":
@@ -1590,6 +1610,12 @@ func (u *UI) defaultTooltip(h hitRegion) tooltip {
 		return tooltip{title: "Close snapshot history", body: "Close the commit picker without changing the displayed snapshot. Shortcut: Esc."}
 	case actHistoryCommit:
 		return tooltip{title: "Load snapshot", body: "Load this commit and rebuild the map."}
+	case actHistoryBase:
+		return tooltip{title: "Set diff base", body: "Mark the highlighted commit as the base for comparison (also Ctrl+B)."}
+	case actHistoryDiff:
+		return tooltip{title: "Diff commits", body: "Open the snapshot diff overlay comparing the diff base (or current snapshot) with the highlighted commit (also Ctrl+D)."}
+	case actDiffClose:
+		return tooltip{title: "Close diff", body: "Close the snapshot diff overlay and return to the current snapshot. Shortcut: Esc or D."}
 	case actExtrasOpen:
 		if len(u.extras) > 0 {
 			return tooltip{title: "Extra command data", body: fmt.Sprintf("View %d command output%s saved with this git snapshot (text, Markdown, JSON, YAML or TOML). Shortcut: x.", len(u.extras), plural(len(u.extras)))}
@@ -1704,7 +1730,7 @@ func (u *UI) handleDown(x, y float64) {
 	if u.searchFocused {
 		u.searchFocused = false
 	}
-	if u.helpOpen || u.chooser != nil || u.historyOpen || u.extrasOpen {
+	if u.helpOpen || u.chooser != nil || u.historyOpen || u.extrasOpen || u.diffOpen {
 		return
 	}
 	c := u.canvasRect()
@@ -1720,6 +1746,15 @@ func (u *UI) handleWheel(x, y, delta float64, shift bool) {
 		return
 	}
 	if u.helpOpen {
+		return
+	}
+	if u.diffOpen {
+		u.scrollDiff(func() int {
+			if delta > 0 {
+				return -3
+			}
+			return 3
+		}())
 		return
 	}
 	if u.extrasOpen {
@@ -1915,6 +1950,12 @@ func (u *UI) runAction(h hitRegion) {
 		u.status = "Snapshot history closed."
 	case actHistoryCommit:
 		u.loadHistoryCommit(h.arg)
+	case actHistoryBase:
+		u.markHistoryBase()
+	case actHistoryDiff:
+		u.diffHistorySelection()
+	case actDiffClose:
+		u.closeDiff()
 	case actExtrasOpen:
 		u.openExtras()
 	case actExtrasClose:
@@ -1985,6 +2026,7 @@ func (u *UI) openContextMenu(id string, x, y float64) {
 	u.sysMenuOpen = false
 	u.historyOpen = false
 	u.extrasOpen = false
+	u.diffOpen = false
 	u.status = "Menu for " + u.g.Node(id).Label + " — choose an action (Esc closes)."
 }
 
@@ -1993,7 +2035,7 @@ func (u *UI) handleRightClick(x, y float64) {
 		u.closeContextMenu()
 		return
 	}
-	if u.helpOpen || u.sysMenuOpen || u.chooser != nil || u.historyOpen || u.extrasOpen {
+	if u.helpOpen || u.sysMenuOpen || u.chooser != nil || u.historyOpen || u.extrasOpen || u.diffOpen {
 		return
 	}
 	if h, ok := u.hitAt(x, y); ok && (h.action == actSelect || h.action == actJump) {
@@ -2681,6 +2723,7 @@ func (u *UI) focusSearch() {
 	u.sysMenuOpen = false
 	u.historyOpen = false
 	u.extrasOpen = false
+	u.diffOpen = false
 	if strings.TrimSpace(u.search) == "" {
 		return
 	}

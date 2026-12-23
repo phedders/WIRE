@@ -140,6 +140,16 @@ func runSnapshot(g *model.Graph, opts Options) error {
 			u.openSysMenu()
 		case "history", "commits":
 			u.openHistory()
+		case "diff", "snapshot-diff":
+			fromRev := os.Getenv("WIRE_SNAPSHOT_DIFF_FROM")
+			toRev := os.Getenv("WIRE_SNAPSHOT_DIFF_TO")
+			if fromRev == "" {
+				fromRev = "HEAD~1"
+			}
+			if toRev == "" {
+				toRev = "HEAD"
+			}
+			u.openDiff(fromRev, toRev)
 		case "extras", "data", "commands":
 			u.openExtras()
 			if v := os.Getenv("WIRE_SNAPSHOT_EXTRA_INDEX"); v != "" {

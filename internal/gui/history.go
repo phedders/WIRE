@@ -88,6 +88,8 @@ func (u *UI) openHistory() {
 	u.historyQuery = ""
 	u.historyOffset = 0
 	u.historySel = 0
+	u.historyBase = u.gitCommit
+	u.historyDiffPick = false
 	u.helpOpen = false
 	u.sysMenuOpen = false
 	u.chooser = nil
@@ -95,6 +97,7 @@ func (u *UI) openHistory() {
 	u.contextBox = rect{}
 	u.searchFocused = false
 	u.extrasOpen = false
+	u.diffOpen = false
 	for i, c := range u.historyFiltered() {
 		if c.Hash == u.gitCommit {
 			u.historySel = i
@@ -102,6 +105,58 @@ func (u *UI) openHistory() {
 		}
 	}
 	u.status = "Snapshot history: type to filter commits, ↑↓/PgUp/PgDn move, Enter load snapshot, Esc close."
+}
+
+// openHistoryForDiff (D key) opens the picker to choose a commit to compare
+// with the currently displayed snapshot.
+func (u *UI) openHistoryForDiff() {
+	if u.gitRepo == "" {
+		u.status = "No Git history loaded — start WIRE with --git DIR to compare commits."
+		return
+	}
+	u.openHistory()
+	if !u.historyOpen {
+		return
+	}
+	u.historyBase = u.gitCommit
+	u.historyDiffPick = true
+	u.status = fmt.Sprintf("Choose a commit to diff with %s (Enter show diff, Ctrl+B change base, Esc cancel).", shortCommit(u.gitCommit))
+}
+
+func (u *UI) historySelectedHash() string {
+	filtered := u.historyFiltered()
+	u.clampHistorySel(len(filtered))
+	if len(filtered) == 0 {
+		return ""
+	}
+	return filtered[u.historySel].Hash
+}
+
+func (u *UI) markHistoryBase() {
+	hash := u.historySelectedHash()
+	if hash == "" {
+		u.status = "No highlighted commit to set as diff base."
+		return
+	}
+	u.historyBase = hash
+	u.status = "Diff base set to " + shortCommit(hash) + "."
+}
+
+func (u *UI) diffHistorySelection() {
+	target := u.historySelectedHash()
+	if target == "" {
+		u.status = "No highlighted commit to diff."
+		return
+	}
+	base := u.historyBase
+	if base == "" {
+		base = u.gitCommit
+	}
+	if base == target {
+		u.status = "Diff base and highlighted commit are the same; choose another commit (Ctrl+B sets base)."
+		return
+	}
+	u.openDiff(base, target)
 }
 
 func (u *UI) moveHistorySel(delta int) {
@@ -141,10 +196,29 @@ func (u *UI) handleHistoryKey(ev Event) {
 	case "pagedown", "pgdown", "next":
 		u.moveHistorySel(8)
 		return
+	case "ctrl+b":
+		u.markHistoryBase()
+		return
+	case "ctrl+d":
+		u.diffHistorySelection()
+		return
 	case "return", "enter":
 		u.clampHistorySel(len(filtered))
 		if len(filtered) == 0 {
 			u.status = "No commits match the history filter."
+			return
+		}
+		if u.historyDiffPick {
+			base := u.historyBase
+			if base == "" {
+				base = u.gitCommit
+			}
+			target := filtered[u.historySel].Hash
+			if base == target {
+				u.status = "Diff base and highlighted commit are the same; choose another commit (Ctrl+B sets base)."
+				return
+			}
+			u.openDiff(base, target)
 			return
 		}
 		u.loadHistoryCommit(filtered[u.historySel].Hash)
@@ -180,6 +254,11 @@ func (u *UI) loadHistoryCommit(hash string) {
 	u.g = loaded.Graph
 	layout.AssignRanks(u.g)
 	u.gitCommit = loaded.Commit.Hash
+	u.historyBase = loaded.Commit.Hash
+	u.historyDiffPick = false
+	u.diffOpen = false
+	u.diffReport = nil
+	u.diffLines = nil
 	u.extras = append([]extras.Data(nil), loaded.Extras...)
 	u.extrasOpen = false
 	u.extrasSel = 0
@@ -258,11 +337,12 @@ func (u *UI) drawHistory(c *canvas) {
 	u.addHit(rect{x, y, cardW, cardH}, actNone, "", 0)
 	c.roundRect(x+20, y+16, 36, 3, 1.5, pal.Accent, 1)
 	c.text(fontBold, 19, "Snapshot history", x+20, y+48, pal.Text, 1)
-	subtitle := fmt.Sprintf("%s · %d commit%s · current %s", u.gitRepo, len(u.historyCommits), plural(len(u.historyCommits)), shortCommit(u.gitCommit))
+	subtitle := fmt.Sprintf("%s · %d commit%s · current %s · base %s", u.gitRepo, len(u.historyCommits), plural(len(u.historyCommits)), shortCommit(u.gitCommit), shortCommit(u.historyBase))
 	c.text(fontRegular, 10, u.fonts.fit(fontRegular, 10, subtitle, int(cardW-40)), x+20, y+67, pal.TextMuted, 1)
 
-	// Searchable filter field.
-	fr := rect{x + 20, y + 80, cardW - 40, 34}
+	// Searchable filter field plus diff controls.
+	const baseW, diffW, btnGap = 84.0, 62.0, 8.0
+	fr := rect{x + 20, y + 80, cardW - 40 - baseW - diffW - 2*btnGap, 34}
 	c.roundRect(fr.X, fr.Y, fr.W, fr.H, 7, hex("#0b1324"), 1)
 	c.roundRectStroke(fr.X, fr.Y, fr.W, fr.H, 7, 1.2, pal.Accent, 1)
 	gx, gy := fr.X+15, fr.Y+16
@@ -287,6 +367,45 @@ func (u *UI) drawHistory(c *canvas) {
 		c.fillRect(fr.X+28+tw+1, fr.Y+8, 1.5, 18, pal.Accent, 0.9)
 	}
 	u.addHit(fr, actNone, "", 0, tooltip{title: "Filter commits", body: "Type to search commits by hash, date, author, email or subject. Backspace deletes; Ctrl+U clears; ↑↓/PgUp/PgDn move; Enter loads; Esc closes."})
+	type histBtn struct {
+		label string
+		act   action
+		w     float64
+	}
+	hbtns := []histBtn{
+		{"Set base", actHistoryBase, baseW},
+		{"Diff", actHistoryDiff, diffW},
+	}
+	bx := fr.X + fr.W + btnGap
+	for _, hb := range hbtns {
+		br := rect{bx, fr.Y, hb.w, fr.H}
+		hov := u.hoveredHit(hb.act, "", 0)
+		bg := hex("#10192d")
+		bd := pal.Border
+		tc := pal.TextMuted
+		enabled := true
+		if hb.act == actHistoryDiff && len(filtered) == 0 {
+			enabled = false
+		}
+		if enabled {
+			tc = pal.Text
+		}
+		if hov && enabled {
+			bg = pal.CardHover
+			bd = pal.Accent
+			tc = pal.White
+		}
+		c.roundRect(br.X, br.Y, br.W, br.H, 7, bg, 1)
+		c.roundRectStroke(br.X, br.Y, br.W, br.H, 7, 1.1, bd, 1)
+		tw := float64(u.fonts.measure(fontBold, 11, hb.label))
+		c.text(fontBold, 11, hb.label, br.X+(br.W-tw)/2, br.Y+21, tc, 1)
+		if enabled {
+			u.addHit(br, hb.act, "", 0)
+		} else {
+			u.addHit(br, actNone, "", 0)
+		}
+		bx += hb.w + btnGap
+	}
 
 	top := y + 128
 	bottom := y + cardH - 44
@@ -320,6 +439,7 @@ func (u *UI) drawHistory(c *canvas) {
 			rr := rect{x + 14, ry, cardW - 28, rowH - 4}
 			isSel := i == u.historySel
 			isCurrent := co.Hash == u.gitCommit
+			isBase := co.Hash == u.historyBase
 			hov := u.hoveredHit(actHistoryCommit, co.Hash, 0)
 			bg := hex("#0f182c")
 			bd := pal.Border
@@ -346,7 +466,11 @@ func (u *UI) drawHistory(c *canvas) {
 			c.text(fontMono, 10, co.Short, rr.X+12, cy+3.5, pal.Accent, 1)
 			c.text(fontMono, 10, date, rr.X+79, cy+3.5, pal.TextMuted, 0.95)
 			subjX := rr.X + 184
-			subjMax := int(rr.X + rr.W - 26 - subjX)
+			rightReserve := 26.0
+			if isBase {
+				rightReserve += 38.0
+			}
+			subjMax := int(rr.X + rr.W - rightReserve - subjX)
 			if subjMax < 30 {
 				subjMax = 30
 			}
@@ -355,12 +479,23 @@ func (u *UI) drawHistory(c *canvas) {
 				subjCol = pal.Text
 			}
 			c.text(fontBold, 11, u.fonts.fit(fontBold, 11, co.Subject, subjMax), subjX, cy+4, subjCol, 1)
+			if isBase {
+				bcol := pal.Warning
+				if isSel {
+					bcol = pal.White
+				}
+				btw := float64(u.fonts.measure(fontBold, 9, "BASE"))
+				c.text(fontBold, 9, "BASE", rr.X+rr.W-24-btw, cy+3, bcol, 0.95)
+			}
 			if isCurrent {
 				c.circle(rr.X+rr.W-13, cy, 3.0, pal.Accent, 1)
 			}
 			body := fmt.Sprintf("%s\n%s · %s\n%s", co.Subject, co.Author, co.Date.Local().Format("2006-01-02 15:04:05"), co.Hash)
 			if isCurrent {
 				body += " · current snapshot"
+			}
+			if isBase {
+				body += " · diff base"
 			}
 			body += "\nClick or press Enter to load this snapshot."
 			u.addHit(rr, actHistoryCommit, co.Hash, 0, tooltip{title: "Snapshot " + co.Short, body: body})
@@ -382,7 +517,10 @@ func (u *UI) drawHistory(c *canvas) {
 		c.roundRect(trackX, thumbY, 3, thumbH, 1.5, pal.BorderStrong, 1)
 	}
 
-	foot := "Type to filter · ↑↓/PgUp/PgDn move · Enter load snapshot · Esc close"
+	foot := "Type to filter · ↑↓/PgUp/PgDn move · Enter load · Ctrl+D diff · Ctrl+B base · Esc close"
+	if u.historyDiffPick {
+		foot = "Type to filter · ↑↓/PgUp/PgDn move · Enter diff vs base · Ctrl+B base · Esc cancel"
+	}
 	if len(filtered) > 0 {
 		foot = fmt.Sprintf("%d–%d of %d commits · %s",
 			u.historyOffset+1, minInt(len(filtered), u.historyOffset+avail), len(filtered), foot)

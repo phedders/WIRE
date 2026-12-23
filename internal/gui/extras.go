@@ -123,6 +123,7 @@ func (u *UI) openExtras() {
 	u.contextBox = rect{}
 	u.searchFocused = false
 	u.historyOpen = false
+	u.diffOpen = false
 	u.status = "Extra command data: ↑↓ choose output, t cycles format, PgUp/PgDn/wheel scrolls, Esc closes."
 }
 

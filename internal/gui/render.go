@@ -44,6 +44,9 @@ func (u *UI) Render() *image.RGBA {
 	if u.extrasOpen {
 		u.drawExtras(c)
 	}
+	if u.diffOpen {
+		u.drawDiff(c)
+	}
 	u.drawTooltip(c)
 	return img
 }
@@ -2362,7 +2365,7 @@ func (u *UI) drawHelp(c *canvas) {
 			"Drag the inspector ISOLATION slider: Off → Related (full closure) → Direct (direct links) → Deps (backing data chain: filesystem, devices, buses, modules — module links stay logical→driver→hardware even in MOD→HW; no parent mounts, submounts or aliases) → Only selected. i toggles Off ↔ last stop; Esc turns isolation off. Group chips pause while isolated.",
 			"l / 'Linked' keeps the selected object and ALL relevant objects visible even when group chips are off. It is additive to isolation: Direct + Linked shows the full closure, ignoring group chips.",
 			"Example: isolate a mount at Deps to see only the devices it depends on, the PCI/USB ports they connect through, and the modules/drivers — not the parent mount or submounts.",
-			"Git history: start with --git DIR (omit --commit to open the searchable commit picker). Type to filter commits by hash/date/author/subject; ↑↓/PgUp/PgDn move, Enter or click loads a snapshot, Esc closes; h reopens the picker, History button when a repo is loaded, and Reload re-reads the current commit.",
+			"Git history: start with --git DIR (omit --commit to open the searchable commit picker). Type to filter commits by hash/date/author/subject; ↑↓/PgUp/PgDn move, Enter or click loads a snapshot, Esc closes; h reopens the picker, History button when a repo is loaded, and Reload re-reads the current commit. Ctrl+B sets a diff base, Ctrl+D (or D in normal mode) opens the scrollable snapshot diff overlay; Esc/D closes it.",
 			"Extra data: snapshots created with --extra-commands store command outputs (text, Markdown, JSON, YAML, TOML). Click the Data header button or press x to open the viewer; ↑↓ chooses an output, t or the format chips switches the view format, PgUp/PgDn/wheel scrolls content, Esc closes.",
 			"Boot & BIOS: select BIOS/System or the Boot group chip to explore firmware, EFI entries, GRUB/systemd-boot and kernels. dmidecode needs sudo/root for full SMBIOS details; the Boot nodes flag limited access.",
 			"Driver modules sit between physical hardware and logical device nodes: PCI → snd_hda_intel → ALSA card, USB → usb_storage → sd_mod → disk. The toolbar HW→MOD button, m key or --flip-module-chain flips this to logical → driver → hardware.",

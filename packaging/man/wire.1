@@ -471,6 +471,22 @@ the searchable commit picker opens on startup; press
 or use the
 .B History
 button to reopen it.
+In the picker,
+.B Ctrl+B
+or the
+.B Set base
+button marks a diff base and
+.B Ctrl+D
+or the
+.B Diff
+button opens the snapshot diff overlay against the highlighted commit;
+.B D
+in normal mode opens the picker to diff a commit against the current snapshot.
+The diff overlay scrolls with arrows/PgUp/PgDn/Home/End or the mouse wheel;
+.B h
+opens history and
+.BR Esc / q / D
+closes it.
 .TP
 .B "\-\-root, \-\-no\-commands, \-\-flip\-module\-chain, \-\-timeout"
 As for the report command.
@@ -637,7 +653,9 @@ is used):
 .BR WIRE_SNAPSHOT_HOVER ,
 .BR WIRE_SNAPSHOT_SCALE ,
 .BR WIRE_SNAPSHOT_EXTRA_INDEX ,
-.BR WIRE_SNAPSHOT_EXTRA_FORMAT .
+.BR WIRE_SNAPSHOT_EXTRA_FORMAT ,
+.BR WIRE_SNAPSHOT_DIFF_FROM ,
+.BR WIRE_SNAPSHOT_DIFF_TO .
 .SH EXIT STATUS
 .TP
 .B 0

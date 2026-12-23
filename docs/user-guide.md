@@ -873,10 +873,11 @@ wire diff --git DIR [flags] <from>..<to>      # .. or ... ranges are accepted
   changed edges are dashed/dotted.
 - Unknown revisions or a repository without snapshot commits fail with exit
   code `1`; missing `--git`, missing/extra revisions or bad formats exit `2`.
-- The TUI has an interactive diff viewer too: start with
-  `wire tui --git REPO`, press `D` and choose a commit to compare with the
-  currently displayed snapshot (Enter opens the diff). In the commit picker
-  (`h`), `Ctrl+B` marks the highlighted commit as the diff base, `Ctrl+D`
+- The GUI and TUI have interactive diff viewers too: start with
+  `wire gui --git REPO` or `wire tui --git REPO`, press `D` and choose a commit
+  to compare with the currently displayed snapshot (Enter opens the diff). In
+  the commit picker (`h`/History), `Ctrl+B` or the GUI **Set base** button marks
+  the highlighted commit as the diff base, `Ctrl+D` or the GUI **Diff** button
   compares that base (or the current snapshot) with the highlighted commit, and
   Enter loads the commit normally when not in `D` diff-pick mode. The diff view
   has a summary/group overview in the left pane and a scrollable coloured diff

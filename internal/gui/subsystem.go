@@ -117,6 +117,7 @@ func (u *UI) openSysMenu() {
 	u.searchFocused = false
 	u.historyOpen = false
 	u.extrasOpen = false
+	u.diffOpen = false
 	u.status = "Subsystem zoom: choose a /sys-modeled subsystem (↑↓ move, ←/→ expand/collapse, Enter zoom, Esc close)."
 }
 
