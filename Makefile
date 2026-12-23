@@ -60,6 +60,8 @@ snapshots: build
 		./$(BINARY) gui --snapshot docs/screenshots/gui-search.png --width 1440 --height 900
 	WIRE_SNAPSHOT_GROUPS=services WIRE_SNAPSHOT_SELECT=unit:sshd.service \
 		./$(BINARY) gui --snapshot docs/screenshots/gui-services.png --width 1440 --height 900
+	WIRE_SNAPSHOT_GROUPS=services,processes WIRE_SNAPSHOT_SELECT=unit:ssh.service WIRE_SNAPSHOT_ISOLATION=direct \
+		./$(BINARY) gui --snapshot docs/screenshots/gui-processes.png --width 1440 --height 900
 	WIRE_SNAPSHOT_GROUPS=services WIRE_SNAPSHOT_SELECT=unit:sshd.service WIRE_SNAPSHOT_CONTEXT=unit:sshd.service \
 		./$(BINARY) gui --snapshot docs/screenshots/gui-context-menu.png --width 1440 --height 900
 	WIRE_SNAPSHOT_OVERLAY=help \

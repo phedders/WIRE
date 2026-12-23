@@ -72,7 +72,8 @@ internal/collect/         system discovery (one collector per subsystem)
   network.go              rtnetlink + ip fallback + sysfs, addresses, routes, veth, OVS
   tty.go                  serial/virtual consoles, PTYs, users, UART metadata
   audio.go                ALSA, PipeWire, PulseAudio/PipeWire-Pulse, JACK, Bluetooth
-  systemd.go              unit files + systemctl state, dependencies, mount links
+  systemd.go              unit files + systemctl state, dependencies, mount links, MainPID/ControlGroup
+  processes.go            /proc process tree, users, cgroups, systemd service -> process links
   devscan.go              extra /sys/class/* entries, DRM/input/handlers, /dev walk
   nvme.go                 NVMe controller → namespace disk/generic sysfs links
   ovs.go                  optional `ovs-vsctl show` parsing
@@ -217,6 +218,7 @@ What is covered:
 | `internal/collect/modules_test.go` | Default physical hardware → driver module → logical node chain (PCI → mod → ALSA, USB → usb_storage → sd_mod → disk), `--flip-module-chain` reversed chain, `ReverseEdges` and `RemoveEdge` index rebuilds |
 | `internal/collect/extra_test.go` (NVMe/dev aliases) | NVMe controller → namespace disk/generic sysfs symlink resolution, edge kind/labels and controller attrs; `/dev/char`/`block` index alias categories |
 | `internal/collect/systemd_test.go` | Unit-file parsing, dependency edges (Requires/Wants/BindsTo/WantedBy/wants dirs), mount-unit links, status/attrs and systemctl/parser helpers |
+| `internal/collect/processes_test.go` | Rooted `/proc` process tree parsing (status/comm/cmdline/cgroup), user lookup, state/cgroup helpers, process-tree edges and service -> root-process links via cgroup/ControlGroup/MainPID with `process_count` |
 | `internal/model/subgraph_test.go` | Subgraph copies visible nodes/attrs/edges, nil allow copies all, original graph untouched |
 | `internal/layout/layout_test.go` | Rank assignment (cycles, aliases), filtered layout, alias target-visibility pruning (storage+aliases vs aliases-only vs allow-map), spacing gap changes, adaptive per-tier spacing (crowded tiers expand, sparse tiers stay compact, cap/monotonicity, base multiplier), empty graph |
 | `internal/subsystem/subsystem_test.go` | Shared `/sys` tree counts, ID/path/parent lookup, ExpandAll/VisibleRows collapse, SetFor and FirstMatching |
@@ -304,10 +306,15 @@ func (c *collector) run() {
     c.collectHardware()
     c.collectBlock()
     c.collectFilesystems()
+    c.collectDMI()
+    c.collectBoot()
     c.collectNetwork()
     c.collectTTY()
     c.collectAudio()
+    c.collectSystemd()
+    c.collectProcesses()
     c.collectDevAndSysfs()
+    c.linkNVMeNamespaces()
     c.linkModules()
     c.finalize()
 }
@@ -320,7 +327,9 @@ Add a new subsystem by following these steps:
    - before `collectHardware` if you create hardware nodes other collectors
      attach to;
    - after `collectHardware`/`collectBlock` if you enrich existing objects;
-   - before `linkModules` if devices/filesystems should gain module edges.
+   - before `linkModules` if devices/filesystems should gain module edges;
+   - after `collectSystemd` for consumers of systemd unit nodes (for example
+     `collectProcesses` links service/scope units to `/proc` processes).
 3. **Use root-aware helpers:** `c.p(rel)`, `c.read(rel)`, `c.readRaw`,
    `c.readLines`, `c.readKV`, `c.exists`, `c.isDir`, `c.readlink`, `c.real`,
    `c.sysReal`, `c.glob`, `c.entries`, `c.dirs`. Relative paths are resolved
@@ -648,6 +657,10 @@ WIRE_SNAPSHOT_SUBSYSTEM=/sys/class/sound wire gui --snapshot docs/screenshots/gu
 WIRE_SNAPSHOT_GROUPS=hardware,audio,modules,storage WIRE_SNAPSHOT_SELECT=alsa:card1 WIRE_SNAPSHOT_ISOLATION=related \
   wire gui --snapshot docs/screenshots/gui-module-chain.png --width 1440 --height 900
 
+# Services + Processes isolated on ssh.service (unit -> process edge)
+WIRE_SNAPSHOT_GROUPS=services,processes WIRE_SNAPSHOT_SELECT=unit:ssh.service WIRE_SNAPSHOT_ISOLATION=direct \
+  wire gui --snapshot docs/screenshots/gui-processes.png --width 1440 --height 900
+
 # Help overlay
 WIRE_SNAPSHOT_OVERLAY=help \
   wire gui --snapshot docs/screenshots/gui-help.png --width 1440 --height 900
@@ -668,9 +681,10 @@ Notes:
 - `WIRE_SNAPSHOT_ISOLATION` accepts `off|related|direct|deps|only` or `0..4`;
   `WIRE_SNAPSHOT_ISOLATE=1` remains a legacy alias for `direct`. Linked is
   additive and can be combined with any isolation stop.
-- `WIRE_SNAPSHOT_GROUPS` also accepts `boot` (or `bios`/`firmware`). The Boot
-  group is on by default along with Hardware, Storage, Network, TTY,
-  Filesystems and Audio; Modules and Aliases remain off by default.
+- `WIRE_SNAPSHOT_GROUPS` also accepts `boot` (or `bios`/`firmware`), `svc`,
+  `procs`/`pids`/`processes`, `mods` and `aliases`. The Boot group is on by
+  default along with Hardware, Storage, Network, TTY, Filesystems and Audio;
+  Services, Processes, Modules and Aliases remain off by default.
 - `gui-boot.png` is generated on a non-root host so it shows the `limited` DMI
   status and sudo/root notice. On a root host dmidecode succeeds and the nodes
   show `active` with full fields instead; the Boot table/graph still matches.

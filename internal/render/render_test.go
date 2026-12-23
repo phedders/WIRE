@@ -131,3 +131,42 @@ func TestDetailAndFlow(t *testing.T) {
 		t.Errorf("detail output incomplete")
 	}
 }
+
+func TestTextProcessesSection(t *testing.T) {
+	g := model.New()
+	g.AddNode(&model.Node{ID: "unit:demo.service", Kind: "service", Group: model.GroupServices, Label: "demo.service",
+		Attrs: map[string]string{"active_state": "active", "process_count": "2"}})
+	g.AddNode(&model.Node{ID: "proc:1", Kind: "process", Group: model.GroupProcesses, Label: "systemd", Status: "sleeping",
+		Attrs: map[string]string{"pid": "1", "user": "root", "state": "sleeping", "command": "/sbin/init"}})
+	g.AddNode(&model.Node{ID: "proc:100", Kind: "process", Group: model.GroupProcesses, Label: "demo", Status: "running",
+		Attrs: map[string]string{"pid": "100", "user": "root", "state": "running", "command": "/usr/bin/demo --serve", "systemd_unit": "demo.service"}})
+	g.AddNode(&model.Node{ID: "proc:101", Kind: "process", Group: model.GroupProcesses, Label: "demo-worker", Status: "sleeping",
+		Attrs: map[string]string{"pid": "101", "user": "root", "state": "sleeping", "command": "/usr/bin/demo --worker", "systemd_unit": "demo.service"}})
+	g.AddEdge("unit:demo.service", "proc:100", "runs", model.ClassData, "process-service")
+	g.AddEdge("proc:1", "proc:100", "child", model.ClassData, "process-tree")
+	g.AddEdge("proc:100", "proc:101", "child", model.ClassData, "process-tree")
+	g.Finalize()
+
+	out := Text(g, TextOptions{Width: 120, ShowAliases: false, Sections: []string{"processes"}})
+	for _, want := range []string{"PROCESS TREE", "systemd", "PID 1", "PID 100", "demo-worker", "unit demo.service", "/usr/bin/demo --serve"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("process section missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "SYSTEMD SERVICES") {
+		t.Errorf("processes section should not include services section")
+	}
+	// Child process is nested deeper than its parent.
+	parentIdx := strings.Index(out, "demo  ")
+	childIdx := strings.Index(out, "demo-worker")
+	if parentIdx < 0 || childIdx < 0 || childIdx < parentIdx {
+		t.Errorf("expected parent before child in process tree:\n%s", out)
+	}
+	svcOut := Text(g, TextOptions{Width: 120, ShowAliases: false, Sections: []string{"services"}})
+	if !strings.Contains(svcOut, "2 process(es)") {
+		t.Errorf("services section missing process count:\n%s", svcOut)
+	}
+	if strings.Contains(svcOut, "PROCESS TREE") {
+		t.Errorf("services section should not include process tree")
+	}
+}

@@ -985,14 +985,14 @@ func (u *UI) drawToolbar(c *canvas) {
 	x := 14.0
 	y := ty + 10
 	h := 26.0
-	compact := u.width < 1280
-	chipPad := 20.0
-	chipGap := 6.0
-	chipInset := 10.0
+	compact := u.width < 1360
+	chipPad := 14.0
+	chipGap := 4.0
+	chipInset := 8.0
 	if compact {
-		chipPad = 12.0
-		chipGap = 4.0
-		chipInset = 8.0
+		chipPad = 8.0
+		chipGap = 2.0
+		chipInset = 6.0
 	}
 	// Group chips: All + compact group labels.
 	chipDefs := []struct {
@@ -1004,6 +1004,7 @@ func (u *UI) drawToolbar(c *canvas) {
 		{"HW", model.GroupHardware},
 		{"Boot", model.GroupBoot},
 		{"Svc", model.GroupServices},
+		{"Procs", model.GroupProcesses},
 		{"Storage", model.GroupStorage},
 		{"Net", model.GroupNetwork},
 		{"TTY", model.GroupTTY},
@@ -2343,7 +2344,7 @@ func (u *UI) drawHelp(c *canvas) {
 			"Solid lines = data / logical flows.   Dashed pink lines = informational alias flows (alias → target).",
 			"HW = PCI/USB/DRM/input/chardevs · Boot = BIOS/UEFI, system/board/chassis, EFI entries, GRUB/systemd-boot, kernels.",
 			"Storage = disks, partitions, LVM, DM, MD · Net = interfaces, IPs, routes · TTY = serial, consoles, PTYs.",
-			"FS = filesystems, mounts, swaps · Audio = ALSA, PipeWire, PulseAudio, JACK · Services = systemd units · Mods = driver modules (PCI→MOD→ALSA) · Aliases = names (only visible targets, or all in Aliases-only view).",
+			"FS = filesystems, mounts, swaps · Audio = ALSA, PipeWire, PulseAudio, JACK · Services = systemd units · Procs = running processes (PID tree, service links) · Mods = driver modules (PCI→MOD→ALSA) · Aliases = names (only visible targets, or all in Aliases-only view).",
 		}},
 		{"TIPS", pal.Warning, []string{
 			"Drag the inspector ISOLATION slider: Off → Related (full closure) → Direct (direct links) → Deps (backing data chain: filesystem, devices, buses, modules — module links stay logical→driver→hardware even in MOD→HW; no parent mounts, submounts or aliases) → Only selected. i toggles Off ↔ last stop; Esc turns isolation off. Group chips pause while isolated.",

@@ -3,6 +3,7 @@ package collect
 import (
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 
 	"wire/internal/model"
@@ -28,11 +29,13 @@ type systemdUnit struct {
 	where     string
 	fstype    string
 
-	loadState  string
-	active     string
-	sub        string
-	fileState  string
-	hasRuntime bool
+	loadState    string
+	active       string
+	sub          string
+	fileState    string
+	hasRuntime   bool
+	mainPID      int
+	controlGroup string
 }
 
 func systemdKindForName(name string) (kind, label string) {
@@ -254,6 +257,23 @@ func (c *collector) collectSystemd() {
 				u.fileState = state
 			}
 		}
+		// MainPID and ControlGroup tie running processes to their service.
+		if out, err := c.runCmd("systemctl", "show", "*.service", "--property=Id,MainPID,ControlGroup", "--no-pager"); err == nil {
+			c.g.Source("systemctl (service MainPID/ControlGroup)")
+			for name, svc := range parseSystemctlShowServices(string(out)) {
+				kind, _ := systemdKindForName(name)
+				if kind != "service" {
+					continue
+				}
+				u := units[name]
+				if u == nil {
+					u = &systemdUnit{name: name, kind: kind}
+					units[name] = u
+				}
+				u.mainPID = svc.mainPID
+				u.controlGroup = svc.controlGroup
+			}
+		}
 	}
 
 	// Collect wants/requires symlink directories.
@@ -369,6 +389,10 @@ func (c *collector) collectSystemd() {
 		set("sub_state", u.sub)
 		set("unit_file_state", u.fileState)
 		set("exec_start", u.execStart)
+		if u.mainPID > 0 {
+			attrs["main_pid"] = strconv.Itoa(u.mainPID)
+		}
+		set("control_group", u.controlGroup)
 		set("listen", u.listen)
 		set("what", u.what)
 		set("where", u.where)
@@ -459,6 +483,50 @@ func (c *collector) collectSystemd() {
 			}
 		}
 	}
+}
+
+type systemctlServiceState struct {
+	mainPID      int
+	controlGroup string
+}
+
+// parseSystemctlShowServices parses `systemctl show '*.service'
+// --property=Id,MainPID,ControlGroup` output (blank-line separated records).
+func parseSystemctlShowServices(out string) map[string]systemctlServiceState {
+	res := map[string]systemctlServiceState{}
+	id := ""
+	cur := systemctlServiceState{}
+	flush := func() {
+		if id != "" {
+			res[id] = cur
+		}
+		id = ""
+		cur = systemctlServiceState{}
+	}
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			flush()
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "Id":
+			if id != "" && id != v {
+				flush()
+			}
+			id = v
+		case "MainPID":
+			cur.mainPID, _ = strconv.Atoi(v)
+		case "ControlGroup":
+			cur.controlGroup = v
+		}
+	}
+	flush()
+	return res
 }
 
 type systemctlUnitState struct {

@@ -263,7 +263,7 @@ func NewUI(g *model.Graph, opts Options) (*UI, error) {
 		groups: map[string]bool{
 			model.GroupHardware: true, model.GroupBoot: true, model.GroupStorage: true, model.GroupNetwork: true,
 			model.GroupTTY: true, model.GroupFilesystem: true, model.GroupAudio: true,
-			model.GroupModules: false, model.GroupServices: false, model.GroupNaming: false,
+			model.GroupModules: false, model.GroupServices: false, model.GroupProcesses: false, model.GroupNaming: false,
 		},
 	}
 	// Persistent preferences supplied by run() (or tests) override defaults.
@@ -397,6 +397,8 @@ func (u *UI) applyGroupSpec(spec string) {
 			u.groups[model.GroupAudio] = true
 		case "services", "svc", "units", "systemd":
 			u.groups[model.GroupServices] = true
+		case "processes", "process", "procs", "pids":
+			u.groups[model.GroupProcesses] = true
 		case "modules", "mods":
 			u.groups[model.GroupModules] = true
 		case "aliases", "alias", "naming":
@@ -1467,9 +1469,9 @@ func (u *UI) defaultTooltip(h hitRegion) tooltip {
 			}
 		}
 		if all {
-			return tooltip{title: "All groups", body: "Every group is on. Click to restore the default set (Services, Modules and Aliases hidden)."}
+			return tooltip{title: "All groups", body: "Every group is on. Click to restore the default set (Services, Processes, Modules and Aliases hidden)."}
 		}
-		return tooltip{title: "All groups", body: "Click to enable every group, including Services, Modules and Aliases."}
+		return tooltip{title: "All groups", body: "Click to enable every group, including Services, Processes, Modules and Aliases."}
 	case actFlow:
 		switch h.arg {
 		case model.FlowData:
@@ -2420,13 +2422,13 @@ func (u *UI) toggleAllGroups() {
 		for _, grp := range []string{model.GroupHardware, model.GroupBoot, model.GroupStorage, model.GroupNetwork, model.GroupTTY, model.GroupFilesystem, model.GroupAudio} {
 			u.groups[grp] = true
 		}
-		u.afterGroupsChanged("Default groups restored (services, modules and aliases hidden).")
+		u.afterGroupsChanged("Default groups restored (services, processes, modules and aliases hidden).")
 		return
 	}
 	for _, grp := range model.GroupOrder {
 		u.groups[grp] = true
 	}
-	u.afterGroupsChanged("All groups shown, including modules and aliases.")
+	u.afterGroupsChanged("All groups shown, including services, processes, modules and aliases.")
 }
 
 func (u *UI) afterGroupsChanged(msg string) {

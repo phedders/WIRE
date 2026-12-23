@@ -41,7 +41,8 @@ The window is split into five regions:
    and buttons **×** (close), **?** (help), **Export view** (visible scope),
    **Export** (full graph), **Reload**, **‹ Back**.
 2. **Toolbar** — selector and group chips (`All`, `Linked`, then `HW`,
-   `Boot`, `Svc`, `Storage`, `Net`, `TTY`, `FS`, `Audio`, `Mods`, `Aliases`), the
+   `Boot`, `Svc`, `Procs`, `Storage`, `Net`, `TTY`, `FS`, `Audio`, `Mods`,
+   `Aliases`), the
    **HW→MOD** driver-priority button, the **SYS** subsystem zoom menu button,
    flow-lens segments (`All`, `Data`, `Info`), search field (`−`, zoom
    percentage, `+`, `Fit`). At narrower widths the chips become compact and the
@@ -61,7 +62,7 @@ Minimum size and responsive behaviour:
 - Wayland enforces a minimum of **1120×620**; X11 clamps a requested size to
   at least **1120×520** (further limited by the screen size and room for
   decorations).
-- Below roughly 1200 px wide the inline search field collapses to make room for
+- Below roughly 1220 px wide the inline search field collapses to make room for
   the zoom controls and chips. Press `/` to search from the keyboard.
 - In very narrow windows the footer key hints collapse first so the Spacing
   slider stays usable.
@@ -69,18 +70,27 @@ Minimum size and responsive behaviour:
 ### Group chips and defaults
 
 Initially **Hardware, Boot & BIOS, Storage, Network, TTY, Filesystems and
-Audio** are on; **Services**, **Modules** and **Aliases** are off to keep the
-first view readable.
+Audio** are on; **Services**, **Processes**, **Modules** and **Aliases** are off
+to keep the first view readable.
 
 - Click any group chip to toggle it. Layout recomputes; the selected object is
   kept in view.
-- Click **All** to show every group including services, modules and aliases.
-  When every group is already on, clicking **All** again restores the default
-  set (Hardware, Boot, Storage, Network, TTY, Filesystems, Audio; services,
-  modules and aliases hidden).
+- Click **All** to show every group including services, processes, modules and
+  aliases. When every group is already on, clicking **All** again restores the
+  default set (Hardware, Boot, Storage, Network, TTY, Filesystems, Audio;
+  services, processes, modules and aliases hidden).
 - **Svc** shows systemd units (services, sockets, timers, targets, mount units,
   …) with dependency edges (`requires`, `wants`, `binds to`, `part of`), state
-  (`active`/`inactive`/`degraded`) and mount-unit links to WIRE mounts.
+  (`active`/`inactive`/`degraded`), mount-unit links to WIRE mounts and
+  service/scope → process links (`runs`).
+- **Procs** shows the running process tree from `/proc`: PID parent → child
+  edges, label = command name, subtitle with PID/user/state/command line, and
+  an inspector with executable, user/UID/GID, threads, RSS, cgroup and systemd
+  unit. Enabling it together with **Svc** (or selecting a process/service)
+  shows unit → process links; it is off by default because systems can have
+  hundreds of processes.
+
+![Services + Processes isolated on ssh.service: unit dependencies and its sshd process](screenshots/gui-processes.png)
 - The **Aliases** chip and the `a` key toggle the naming group.
 - Aliases decorate their targets: with other groups enabled, an alias is shown
   only when its target's group is visible (an alias chain follows through to a
@@ -583,7 +593,8 @@ $XDG_CONFIG_HOME/wire/gui.json      # ~/.config/wire/gui.json by default on Linu
 
 Saved on exit (closing the window, `q`, `Ctrl+Q`/`Ctrl+C` or the toolbar `×`):
 
-- **Group chips** — every group's on/off state, including Modules and Aliases;
+- **Group chips** — every group's on/off state, including Services, Processes,
+  Modules and Aliases;
 - **Flow lens** — All / Data / Info;
 - **Spacing** — the base slider factor (dense-tier adaptive expansion is
   computed automatically and not stored);
@@ -682,7 +693,7 @@ Snapshot-only environment variables (ignored in normal GUI runs):
 
 | Variable | Values | Effect |
 |---|---|---|
-| `WIRE_SNAPSHOT_GROUPS` | `all` or `hw,boot,services,storage,net,tty,fs,audio,modules,aliases` (`svc`, `units` accepted) | Override enabled group chips |
+| `WIRE_SNAPSHOT_GROUPS` | `all` or `hw,boot,services,processes,storage,net,tty,fs,audio,modules,aliases` (`svc`, `procs`/`pids`, `units` accepted) | Override enabled group chips |
 | `WIRE_SNAPSHOT_SELECT` | node ID | Select an object; enables its group if needed |
 | `WIRE_SNAPSHOT_FLOW` | `all`, `data`, `info` | Flow lens |
 | `WIRE_SNAPSHOT_ISOLATION` | `off`, `related`, `direct`, `deps`, `only` (or `0`–`4`) | Move the Isolation slider to that stop |
@@ -745,6 +756,10 @@ WIRE_SNAPSHOT_GROUPS=hardware,audio,modules,storage WIRE_SNAPSHOT_SELECT=alsa:ca
 
 # Search results dropdown (query "nvme" matches several objects)
 WIRE_SNAPSHOT_SEARCH=nvme wire gui --snapshot docs/screenshots/gui-search.png --width 1440 --height 900
+
+# Services + Processes isolated on ssh.service (service -> process edge)
+WIRE_SNAPSHOT_GROUPS=services,processes WIRE_SNAPSHOT_SELECT=unit:ssh.service WIRE_SNAPSHOT_ISOLATION=direct \
+  wire gui --snapshot docs/screenshots/gui-processes.png --width 1440 --height 900
 
 # Help overlay
 WIRE_SNAPSHOT_OVERLAY=help wire gui --snapshot docs/screenshots/gui-help.png

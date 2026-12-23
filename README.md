@@ -75,6 +75,11 @@ machine-readable JSON, Graphviz DOT and Mermaid exports.
 - **Systemd services.** The **Services** group / TUI **Services** view lists
   units, dependencies and mount links; off by default to keep the first map
   readable.
+- **Process tree.** The **Procs** group / TUI **Procs** view collects running
+  processes from `/proc` as a parent → child PID tree (command line, executable,
+  user, state, threads, RSS, cgroup) and links systemd services/scopes to the
+  processes they own using cgroups, `ControlGroup` and `MainPID`; off by default
+  because desktops and servers can run hundreds of processes.
 - **Tooltips everywhere.** Hover any object card, chip, header/toolbar button,
   slider, breadcrumb segment, chooser row, inspector button, neighbour,
   attribute or the status/host details for a concise explanation of what it is
@@ -194,7 +199,8 @@ into GitHub, wikis and documentation tools.
 |---|---|
 | **Hardware** | PCI functions and bridges, full USB hub/device chains, platform devices, DRM cards/render nodes/connectors, input devices and handlers, hidraw, I2C, GPIO, LEDs, hwmon, power supplies, thermal zones, RTC, TPM, watchdogs, rfkill, Bluetooth, accelerators, MEI, bsg/scsi-generic, dma-heap, PTP/PPS, and uncovered `/dev` character devices |
 | **Boot & BIOS** | BIOS, system, baseboard and chassis identity (SMBIOS via `dmidecode`, with `/sys/class/dmi/id` fallback), UEFI/Legacy boot mode, Secure Boot/setup state, EFI boot entries and boot order, GRUB and systemd-boot menu entries, running and installed kernels plus command line; `root=` links to the root filesystem |
-| **Services** | systemd units from `/etc`, `/run`, `/usr/lib`/`/lib/systemd/system` plus runtime state/enabled state from `systemctl`: services, sockets, timers, targets, mount/automount/swap/path units, slices, scopes, device units; `requires`/`wants`/`binds to`/`part of` dependency edges, wants/requires directories and mount-unit → WIRE mount links |
+| **Services** | systemd units from `/etc`, `/run`, `/usr/lib`/`/lib/systemd/system` plus runtime state/enabled state from `systemctl`: services, sockets, timers, targets, mount/automount/swap/path units, slices, scopes, device units; `requires`/`wants`/`binds to`/`part of` dependency edges, wants/requires directories, mount-unit → WIRE mount links and service/scopes → process links (`runs`) with per-unit process counts |
+| **Processes** | Running processes from `/proc/<pid>`: PID parent → child tree (`process-tree` edges), command name/line, executable, user/UID/GID, state, threads, RSS, cgroup; systemd service/scope ownership resolved from cgroups, `ControlGroup`/`MainPID` (`process-service` edges) and attached to the unit as `process_count` |
 | **Storage** | Disks, partitions, device-mapper mappings, LVM PV → VG → LV, MD RAID arrays, loop and zram devices. NVMe controllers are linked to their namespace disks/generic devices (`nvme0 --namespace disk--> nvme0n1`) |
 | **Network** | Physical and virtual interfaces (bridge, bond, VLAN, veth, OVS, WireGuard, TUN/TAP, …), alternate names, MAC addresses, IPv4/IPv6 addresses, default routes, veth peer endpoints, network namespaces and optional Open vSwitch bridges |
 | **TTY & Serial** | `ttyS*`, `ttyUSB*`, `ttyACM*`, `ttyAMA*`, virtual consoles `tty0…63`, `console`, `/dev/tty`, `ptmx`, all `/dev/pts/N` pseudo-terminals and their users, hypervisor consoles |

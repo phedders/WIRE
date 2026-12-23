@@ -35,6 +35,7 @@ var tabs = []struct {
 	{"9", "Aliases", model.GroupNaming},
 	{"0", "Boot", model.GroupBoot},
 	{"", "Services", model.GroupServices},
+	{"", "Procs", model.GroupProcesses},
 }
 
 // Isolation stops mirror the GUI slider (Off -> Related -> Direct ->
@@ -298,6 +299,8 @@ func tuiKindOrder(kind string) int {
 		return 41
 	case "module":
 		return 60
+	case "process":
+		return 65
 	case "alias":
 		return 70
 	}
@@ -1985,7 +1988,7 @@ func (m *tuiModel) helpLines(w int) []string {
 		"                    (one neighbour: jump; several: chooser)",
 		"  Backspace         go back in the walk history",
 		"  Tab / Shift+Tab   cycle views (All, Storage, Net, TTY, Filesystems,",
-		"  or 1…9, 0         Audio, HW, Modules, Aliases, Boot & BIOS)",
+		"  or 1…9, 0         Audio, HW, Modules, Aliases, Boot & BIOS, Services, Procs)",
 		"  /                 search/filter id, label, attrs, IP, UUID, mountpoint",
 		"                    Enter keeps the filter; Esc clears it",
 		"",

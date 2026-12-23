@@ -17,7 +17,8 @@ type TextOptions struct {
 	Width       int
 	ShowAliases bool
 	// Sections optionally limits output to a subset: boot, storage, network,
-	// tty, audio, filesystems, dm, aliases, modules. Empty means all sections.
+	// tty, audio, filesystems, dm, aliases, modules, services, processes.
+	// Empty means all sections.
 	Sections []string
 	// HeaderOnly suppresses sections (used by tests and summaries).
 	HeaderOnly bool
@@ -52,6 +53,8 @@ func GroupColor(group string) (int, int, int) {
 		return 249, 115, 22
 	case model.GroupServices:
 		return 14, 165, 233
+	case model.GroupProcesses:
+		return 163, 230, 53
 	case model.GroupStorage:
 		return 96, 165, 250
 	case model.GroupNetwork:
@@ -148,6 +151,8 @@ func KindGlyph(kind string) string {
 		return "⬢"
 	case "service":
 		return "⚙"
+	case "process":
+		return "❯"
 	case "socket":
 		return "◉"
 	case "timer":
@@ -291,6 +296,10 @@ func Text(g *model.Graph, opt TextOptions) string {
 		w("\n%s\n", p.bold(p.fg(rgbString(model.GroupServices), "━━ SYSTEMD SERVICES & UNITS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")))
 		textServices(&sb, g, p)
 	}
+	if section("processes") {
+		w("\n%s\n", p.bold(p.fg(rgbString(model.GroupProcesses), "━━ PROCESS TREE (PID 1 → children) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")))
+		textProcesses(&sb, g, p)
+	}
 	if section("aliases") && opt.ShowAliases {
 		w("\n%s\n", p.bold(p.fg(rgbString(model.GroupNaming), "━━ ALIAS & NAME INDEX (alias → target) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")))
 		textAliases(&sb, g, p)
@@ -315,6 +324,8 @@ func groupSampleKind(group string) string {
 		return "bios"
 	case model.GroupServices:
 		return "service"
+	case model.GroupProcesses:
+		return "process"
 	case model.GroupStorage:
 		return "lv"
 	case model.GroupNetwork:
@@ -1279,9 +1290,100 @@ func textServices(sb *strings.Builder, g *model.Graph, p textPainter) {
 		if deps := n.Attrs["requires"]; deps != "" && extra == "" {
 			extra = "  requires " + deps
 		}
+		if pc := n.Attrs["process_count"]; pc != "" {
+			extra += "  ·  " + pc + " process(es)"
+		}
 		fmt.Fprintf(sb, "  %s %-38s %-9s %-9s %s%s\n",
 			p.fg(rgbString(model.GroupServices), glyph), p.bold(n.Label), active, enabled, desc, extra)
 	}
+}
+
+func textProcesses(sb *strings.Builder, g *model.Graph, p textPainter) {
+	var nodes []*model.Node
+	for _, n := range g.Nodes {
+		if n.Group == model.GroupProcesses {
+			nodes = append(nodes, n)
+		}
+	}
+	if len(nodes) == 0 {
+		fmt.Fprintf(sb, "  %s\n", p.dim("(no processes discovered)"))
+		return
+	}
+	pidNum := func(n *model.Node) int {
+		v, _ := strconv.Atoi(n.Attrs["pid"])
+		return v
+	}
+	sort.SliceStable(nodes, func(i, j int) bool {
+		if pi, pj := pidNum(nodes[i]), pidNum(nodes[j]); pi != pj {
+			return pi < pj
+		}
+		return nodes[i].ID < nodes[j].ID
+	})
+	children := map[string][]*model.Node{}
+	isChild := map[string]bool{}
+	for _, e := range g.Edges {
+		if e.Kind != "process-tree" {
+			continue
+		}
+		from, to := g.Node(e.From), g.Node(e.To)
+		if from == nil || to == nil || from.Group != model.GroupProcesses || to.Group != model.GroupProcesses {
+			continue
+		}
+		children[from.ID] = append(children[from.ID], to)
+		isChild[to.ID] = true
+	}
+	for id := range children {
+		sort.SliceStable(children[id], func(i, j int) bool {
+			return pidNum(children[id][i]) < pidNum(children[id][j])
+		})
+	}
+	var roots []*model.Node
+	for _, n := range nodes {
+		if !isChild[n.ID] {
+			roots = append(roots, n)
+		}
+	}
+	if len(roots) == 0 {
+		roots = nodes
+	}
+	visited := map[string]bool{}
+	var draw func(n *model.Node, depth int)
+	draw = func(n *model.Node, depth int) {
+		if visited[n.ID] {
+			return
+		}
+		visited[n.ID] = true
+		if depth > 12 {
+			depth = 12
+		}
+		cmd := n.Attrs["command"]
+		if cmd == "" {
+			cmd = n.Attrs["exe"]
+		}
+		if cmd == "" {
+			cmd = "[" + n.Label + "]"
+		}
+		detail := joinNonEmpty(" · ", "PID "+n.Attrs["pid"], n.Attrs["user"], n.Attrs["state"], runeTruncate(cmd, 72))
+		if unit := n.Attrs["systemd_unit"]; unit != "" {
+			detail = joinNonEmpty(" · ", detail, "unit "+unit)
+		}
+		fmt.Fprintf(sb, "  %s%s %s  %s\n", strings.Repeat("  ", depth),
+			p.fg(rgbString(model.GroupProcesses), KindGlyph(n.Kind)), p.bold(n.Label), p.dim(detail))
+		for _, ch := range children[n.ID] {
+			draw(ch, depth+1)
+		}
+	}
+	for _, r := range roots {
+		draw(r, 0)
+	}
+	// Defensive: draw anything left unvisited (cycles in malformed /proc data).
+	for _, n := range nodes {
+		if !visited[n.ID] {
+			draw(n, 0)
+		}
+	}
+	// Standalone process nodes can still have service links; keep the section
+	// self-contained by noting units on the lines above.
 }
 
 func textModules(sb *strings.Builder, g *model.Graph, p textPainter) {

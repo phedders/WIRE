@@ -128,7 +128,8 @@ filtering:
 |---|---|---|
 | **Hardware** (`hardware`) | `hardware` / HW | PCI functions, USB devices/hubs, platform devices, DRM, input, hidraw, GPIO, hwmon, thermal, power, Bluetooth, char devices |
 | **Boot & BIOS** (`boot`) | `boot` / Boot (`0`) | BIOS, system, baseboard, chassis, boot mode, EFI entries, bootloaders/menu entries, kernels |
-| **Services** (`services`) | `services` / Services (Tab; GUI **Svc**) | systemd services, sockets, timers, targets, mount/automount/swap/path units, slices, scopes, device units; unit dependencies and mount-unit links |
+| **Services** (`services`) | `services` / Services (Tab; GUI **Svc**) | systemd services, sockets, timers, targets, mount/automount/swap/path units, slices, scopes, device units; unit dependencies, mount-unit links and service/scope → process links |
+| **Processes** (`processes`) | `processes` / Procs (Tab; GUI **Procs**) | Running processes from `/proc`: PID parent → child tree, command/executable, user, state, threads, RSS, cgroup and systemd unit ownership |
 | **Storage** (`storage`) | `storage` / Storage | Disks, partitions, device-mapper, LVM PV/VG/LV, MD RAID, loop, zram |
 | **Network** (`network`) | `network` / Net | Interfaces, addresses, default routes, veth peers, network namespaces |
 | **TTY & Serial** (`tty`) | `tty` / TTY | Serial ports, virtual consoles, consoles, PTYs |
@@ -146,7 +147,8 @@ Every edge is directed **upstream → downstream** and has a class:
   `usb_storage` → `sd_mod` → disk; PCI → `igc` → netdev); block → partition →
   PV → VG → LV → filesystem → mount; lower interface → VLAN/bridge/bond →
   address/route; module dependency → module; ALSA card → PCM → PipeWire node →
-  stream/JACK port. Driver modules sit between physical hardware and logical
+  stream/JACK port; systemd unit → root process (`runs`) and process → child
+  process (`child`). Driver modules sit between physical hardware and logical
   nodes by default (PCI → driver → ALSA); pass `--flip-module-chain` to reverse
   those module links (logical → driver → hardware).
 - **info** (dashed pink line): naming/reference flow — `alias → target`.
@@ -425,7 +427,7 @@ the current direction. The same setting can be chosen at startup with
 | `-o`, `--output FILE` | stdout | Write output to `FILE`; `-` means stdout. Parent directories are created |
 | `--color MODE` | `auto` | `auto`, `always`, `never` for text output. `auto` honours `NO_COLOR`, `TERM=dumb` and TTY detection |
 | `--no-aliases` | off | Hide alias lines and the alias index in text output |
-| `--sections LIST` | all | Comma-separated text sections: `boot,storage,network,tty,audio,filesystems,dm,modules,aliases` |
+| `--sections LIST` | all | Comma-separated text sections: `boot,storage,network,tty,audio,filesystems,dm,modules,services,processes,aliases` |
 | `--width N` | `110` | Wrap width for text reports |
 | `--root DIR` | `/` | Inspect an alternate filesystem root (testing/debugging) |
 | `--no-commands` | off | Never execute optional helper commands |
@@ -450,6 +452,8 @@ always printed):
 | `filesystems` | Filesystem instances **and** all mounts |
 | `dm` | Device-mapper mapping table |
 | `modules` | Module provides/requires table |
+| `services` | systemd units with active/enabled state, descriptions and process counts |
+| `processes` | PID process tree with user, state, command line and systemd unit |
 | `aliases` | Alias and name index (omitted by `--no-aliases`) |
 
 Example:
@@ -492,8 +496,12 @@ Sections appear in this order:
    filesystem, targets
 9. **KERNEL MODULES: PROVIDES / REQUIRES** — size, refcount, driven devices and
    dependencies
-10. **ALIAS & NAME INDEX** — grouped `alias → target`
-11. **NOTES & WARNINGS**, then **sources**
+10. **SYSTEMD SERVICES & UNITS** — units with state, description, process count
+    and mount/dependency summary
+11. **PROCESS TREE** — indented PID parent → child tree with user, state,
+    command line and owning systemd unit
+12. **ALIAS & NAME INDEX** — grouped `alias → target`
+13. **NOTES & WARNINGS**, then **sources**
 
 Colour uses 24-bit ANSI SGR and is only emitted when enabled/detected.
 
@@ -559,7 +567,7 @@ Node fields:
 |---|---|
 | `id` | Stable domain-prefixed identifier |
 | `kind` | Specific object kind (`disk`, `part`, `lv`, `fs`, `mount`, `netdev`, `alias`, …) |
-| `group` | Primary group (`hardware`, `boot`, `storage`, `network`, `tty`, `filesystem`, `audio`, `modules`, `naming`) |
+| `group` | Primary group (`hardware`, `boot`, `services`, `processes`, `storage`, `network`, `tty`, `filesystem`, `audio`, `modules`, `naming`) |
 | `label`, `title`, `subtitle`, `status` | Display strings and state (`active`, `inactive`, `down`, `unbound`, `loaded`, `mounted`, `limited`, `available`, …) |
 | `rank` | Computed column rank from `layout.AssignRanks` |
 | `attrs` | Free-form string map; alias nodes carry `target` and `category`; many objects carry `dev`, `sysfs`, `module`, UUIDs, sizes, etc. |
@@ -696,7 +704,8 @@ wire gui [flags]
 ```
 
 The GUI has a toolbar with **All**, **Linked** and group chips (including
-**Svc** for systemd services), flow lens segments, search and zoom; a pan/zoom
+**Svc** for systemd services and **Procs** for the process tree), flow lens
+segments, search and zoom; a pan/zoom
 canvas; a scrollable inspector with the **Isolation** slider and flow buttons;
 and a footer with status, the **Spacing** slider and key hints. Spacing is
 intelligent: crowded tiers automatically expand their local vertical and
@@ -857,13 +866,14 @@ added in that case.
 | `/sys/bus/gpio/devices/gpiochip*`, `/sys/class/gpio` | GPIO chips and controls |
 | `/dev` recursive scan | Every character/block device node; uncovered char devices become nodes; symlinks become alias nodes; repetitive families are grouped with a device-list attribute |
 | `/proc/modules`, driver symlinks | Loaded modules, dependencies, devices/filesystems they provide to |
-| `/etc/systemd/system`, `/run/systemd/system`, `/usr/lib/systemd/system`, `/lib/systemd/system`, `systemctl` | Unit files (dependencies, descriptions, ExecStart, mount details, wants/requires dirs) plus runtime active/inactive/failed state and unit-file enabled state |
+| `/etc/systemd/system`, `/run/systemd/system`, `/usr/lib/systemd/system`, `/lib/systemd/system`, `systemctl` | Unit files (dependencies, descriptions, ExecStart, mount details, wants/requires dirs) plus runtime active/inactive/failed state, unit-file enabled state and service `MainPID`/`ControlGroup` |
+| `/proc/<pid>/{status,comm,cmdline,cgroup}`, `/etc/passwd` | Process tree: PID/PPID, command name/line, executable, user, state, threads, RSS, cgroup paths and systemd unit ownership |
 | `ovs-vsctl show` | Open vSwitch bridge membership and internal ports when readable |
 
 Collection order matters: modules → hardware → block → filesystems → DMI/BIOS
-and boot → network → TTY → audio → systemd units → `/dev` and extra sysfs
-classes → NVMe controller/namespace links → module links. Later collectors
-enrich nodes and add edges created earlier.
+and boot → network → TTY → audio → systemd units → process tree → `/dev` and
+extra sysfs classes → NVMe controller/namespace links → module links. Later
+collectors enrich nodes and add edges created earlier.
 
 ## Permissions and graceful degradation
 
@@ -880,8 +890,9 @@ is hidden:
 - If `NETLINK_ROUTE` is blocked (common in containers/sandboxes), WIRE tries
   `ip -j`; if `ip` is unavailable or `--no-commands` is set, sysfs still
   provides interfaces, hardware attachment and names, but not addresses/routes.
-- Missing optional helpers (`pw-dump`, `pactl`, `ovs-vsctl`) simply omit that
-  subsystem.
+- Missing optional helpers (`pw-dump`, `pactl`, `ovs-vsctl`, `systemctl`)
+  simply omit that subsystem; without `systemctl` service process links rely
+  on process cgroup paths and unit files only.
 - Without PulseAudio/PipeWire-Pulse access, PipeWire data (if `pw-dump` works)
   still appears, and PulseAudio annotations are omitted.
 - Unreadable `/sys` or `/proc` entries are skipped; warnings are listed in text
@@ -899,7 +910,7 @@ is hidden:
 | `WAYLAND_DISPLAY`, `WAYLAND_SOCKET`, `XDG_RUNTIME_DIR` | GUI | Locate the Wayland compositor |
 | `DISPLAY` | GUI | Locate the X11 server |
 | `WIRE_DEBUG=1` | GUI | Write backend/setup diagnostics to stderr with a `[wire gui]` prefix |
-| `WIRE_SNAPSHOT_GROUPS` | `gui --snapshot` | `all` or comma list of `hw,boot,storage,net,tty,fs,audio,modules,aliases` |
+| `WIRE_SNAPSHOT_GROUPS` | `gui --snapshot` | `all` or comma list of `hw,boot,services,processes,storage,net,tty,fs,audio,modules,aliases` (`svc`, `procs`/`pids` accepted) |
 | `WIRE_SNAPSHOT_SELECT` | `gui --snapshot` | Node ID to select (also enables its group if needed) |
 | `WIRE_SNAPSHOT_FLOW` | `gui --snapshot` | `all`, `data` or `info` |
 | `WIRE_SNAPSHOT_ISOLATION` | `gui --snapshot` | Isolation slider stop: `off`, `related`, `direct`, `deps`, `only` (or `0`–`4`) |
@@ -973,10 +984,19 @@ on top of that base (the slider tooltip reports the resulting adaptive scale).
   device but does not become a module node.
 - Services come from readable unit files under `/etc`, `/run`, `/usr/lib` and
   `/lib/systemd/system` (plus `systemctl` runtime/enabled state when available
-  on the live root). Template units are listed as templates; services are not
-  linked to running processes (WIRE does not collect a process tree). Mount
+  on the live root). Template units are listed as templates. Running processes
+  are collected from `/proc/<pid>` and linked to systemd services/scopes via
+  the last unit-like cgroup component, `ControlGroup` prefix or service
+  `MainPID`; when cgroup metadata is unavailable (for example under
+  `--no-commands` or restricted `/proc`) the process tree is still collected
+  but service links may be incomplete. Only root processes of each unit get a
+  direct `runs` edge; children are reached through `process-tree` edges. Mount
   units with a matching WIRE mount get a `mounts` edge; other resource links are
   unit dependencies and device/mount metadata only.
+- Processes hidden by `/proc` permissions (for example `hidepid=2`) or exiting
+  while WIRE reads them are skipped; attributes such as RSS, threads, exe or
+  cgroup may be absent for protected processes. Processes whose parent is not
+  visible become roots in the process tree.
 - DMI/SMBIOS fields are only as complete as `dmidecode`/sysfs allows. Without
   sudo/root the BIOS/system/board/chassis nodes are `limited` (vendor, product,
   version, date and chassis type are still shown where readable). SMBIOS

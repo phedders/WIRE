@@ -43,7 +43,7 @@ COMMON FLAGS
   --color MODE            auto | always | never             (default auto)
   --no-aliases            hide alias index and alias lines in text reports
   --sections LIST         comma-separated text sections: boot,storage,network,
-                          tty,audio,filesystems,dm,modules,services,aliases
+                          tty,audio,filesystems,dm,modules,services,processes,aliases
   --width N               wrap width for text reports (default 110)
   --root DIR              inspect an alternate filesystem root (testing)
   --no-commands           do not run optional helpers (pw-dump, pactl, ip, ...)
@@ -81,6 +81,9 @@ TUI / GUI
   Services: the Svc chip / TUI Services tab (Tab) shows systemd units with
   dependencies and mount-unit links (off by default; --sections services in
   text reports).
+  Processes: the Procs chip / TUI Procs tab (Tab) shows running processes from
+  /proc as a PID parent -> child tree, with systemd service -> process links
+  (off by default; --sections processes in text reports).
   Search: multiple GUI matches open a results dropdown (arrows/wheel/Enter or
   click); TUI arrows move through filtered results. Right-click an object card
   for Select/Center/Walk/Isolate/Linked/Export view. GUI/TUI Export view (Shift+E

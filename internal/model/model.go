@@ -22,6 +22,7 @@ const (
 	GroupHardware   = "hardware"
 	GroupBoot       = "boot"
 	GroupServices   = "services"
+	GroupProcesses  = "processes"
 	GroupStorage    = "storage"
 	GroupNetwork    = "network"
 	GroupTTY        = "tty"
@@ -46,7 +47,7 @@ const (
 
 // GroupOrder is the canonical order of groups in reports and toolbars.
 var GroupOrder = []string{
-	GroupHardware, GroupBoot, GroupServices, GroupStorage, GroupNetwork, GroupTTY,
+	GroupHardware, GroupBoot, GroupServices, GroupProcesses, GroupStorage, GroupNetwork, GroupTTY,
 	GroupFilesystem, GroupAudio, GroupModules, GroupNaming,
 }
 
@@ -55,6 +56,7 @@ var GroupTitles = map[string]string{
 	GroupHardware:   "Hardware",
 	GroupBoot:       "Boot & BIOS",
 	GroupServices:   "Services",
+	GroupProcesses:  "Processes",
 	GroupStorage:    "Storage",
 	GroupNetwork:    "Network",
 	GroupTTY:        "TTY & Serial",
@@ -73,6 +75,8 @@ func GroupForKind(kind string) string {
 		return GroupBoot
 	case "service", "socket", "timer", "mount-unit", "automount", "swap-unit", "target", "path-unit", "slice", "scope", "device-unit", "unit":
 		return GroupServices
+	case "process":
+		return GroupProcesses
 	case "disk", "part", "dm", "lv", "lvm-pv", "lvm-vg", "md", "loop", "zram", "bcache":
 		return GroupStorage
 	case "netdev", "address", "route", "veth-peer", "netns":
@@ -691,6 +695,11 @@ func AttrDisplayName(k string) string {
 		"bootloader": "Bootloader", "runtime_size": "Runtime size", "address_range": "Address",
 		"shared": "Shared", "fs_id": "Filesystem ID", "swap_type": "Swap type",
 		"used": "Used", "priority": "Priority", "fstab": "fstab", "fstab_options": "fstab options",
+		"pid": "PID", "ppid": "Parent PID", "comm": "Command name", "command": "Command line",
+		"exe": "Executable", "user": "User", "uid": "UID", "gid": "GID", "state": "State",
+		"state_code": "State code", "threads": "Threads", "memory": "Memory (RSS)",
+		"cgroup": "Cgroup", "systemd_unit": "Systemd unit", "main_pid": "Main PID",
+		"control_group": "Control group", "process_count": "Processes",
 	}
 	if s, ok := names[k]; ok {
 		return s

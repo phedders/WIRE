@@ -67,10 +67,10 @@ Package `wire/internal/model` (`model.go`).
 
 - `Version = "1.1.1"` (var; overridden at build time by `-ldflags -X wire/internal/model.Version=<version>`) — binary/report generator version.
 - `FormatVersion = 1` — JSON schema version.
-- Groups: `hardware`, `boot`, `services`, `storage`, `network`, `tty`,
-  `filesystem`, `audio`, `modules`, `naming`; canonical order in `GroupOrder`,
-  display names in `GroupTitles` (`Boot & BIOS` for `boot`, `Services` for
-  `services`).
+- Groups: `hardware`, `boot`, `services`, `processes`, `storage`, `network`,
+  `tty`, `filesystem`, `audio`, `modules`, `naming`; canonical order in
+  `GroupOrder`, display names in `GroupTitles` (`Boot & BIOS` for `boot`,
+  `Services` for `services`, `Processes` for `processes`).
 - Edge classes: `ClassData = "data"`, `ClassInfo = "info"`.
 - Flow lenses: `FlowAll = "all"`, `FlowData = "data"`, `FlowInfo = "info"`.
 
@@ -530,6 +530,9 @@ On the live root when commands are enabled it also runs `systemctl list-units
 --all --plain --no-legend --no-pager` and `systemctl list-unit-files --no-legend
 --no-pager` to enrich `load_state`/`active_state`/`sub_state`/`unit_file_state`
 and descriptions (runtime-only units such as mounts/scopes are added as nodes).
+`systemctl show '*.service' --property=Id,MainPID,ControlGroup --no-pager` is
+parsed by `parseSystemctlShowServices`, adding `main_pid` and `control_group`
+attributes used by the process collector.
 `*.wants` and `*.requires` directories add dependency edges alongside the
 explicit `Requires`/`Wants`/`BindsTo`/`PartOf`/`WantedBy`/`RequiredBy` lists.
 Edges are `dependency → unit` data edges (`kind=systemd-dep`, labels `requires`,
@@ -539,6 +542,39 @@ matching WIRE mount node by `parseSystemdMountPath` (`boot.mount` → `/boot`,
 (`kind=systemd-mount`). Referenced dependencies without a unit file are created
 as minimal unit nodes so edges remain valid. Node status is `active` for
 active/activating/reloading, `degraded` for failed, otherwise `inactive`.
+
+### Process tree (`processes.go`)
+
+`collectProcesses` walks numeric `/proc/<pid>` directories and reads `status`
+(Name, State, PPid, Uid/Gid, Threads, VmRSS), `comm`, `cmdline`, the `exe`
+symlink and `cgroup`. Usernames come from `/etc/passwd` with numeric UID
+fallback. `/proc/<pid>/cgroup` is parsed for both cgroup v2 (`0::/path`) and
+v1/hybrid (`N:name=systemd:/path`); the path and its last systemd-unit-like
+component are kept.
+
+Nodes are `proc:<pid>` (`kind=process`, group `processes`, label = command
+name, status = state label, attrs `pid`/`ppid`/`comm`/`state`/`state_code`/
+`uid`/`gid`/`user`/`command`/`exe`/`cgroup`/`systemd_unit`, optional `threads`
+and human-readable `memory` RSS). Parent → child edges use label `child`,
+`class=data`, `kind=process-tree`.
+
+Unit ownership is resolved against systemd unit nodes of kind `service` or
+`scope` in this order:
+
+1. the last unit-like component of the process cgroup path, if that unit node
+   exists (for example `/system.slice/ssh.service` → `ssh.service`);
+2. the longest matching `control_group` prefix from `systemctl show` metadata
+   (handles nested scopes and user-manager units);
+3. the unit whose `main_pid` matches the PID (fallback when cgroup metadata is
+   missing or restricted).
+
+Each unit gets one `runs` (`class=data`, `kind=process-service`) edge to every
+*root* process owned by that unit — a process whose parent is missing or owned
+by a different unit. Descendants in the same unit are reached through the
+process-tree edges rather than duplicate service edges. Units with owned
+processes receive `process_count`. Collection is root-aware (`/proc` paths and
+`/etc/passwd` go through the rooted helpers), so tests use a temporary root.
+Processes that vanish or are unreadable are skipped.
 
 ### `/dev` and extra sysfs classes (`devscan.go`)
 
@@ -657,12 +693,15 @@ existing base-gap expectations are unchanged.
 
 - `Text(g, TextOptions)` — sections controlled by `Sections` (empty = all; see
   `--sections`), including `services` (`textServices`: systemd units with
-  active/unit-file state and descriptions):
+  active/unit-file state, descriptions and process counts) and `processes`
+  (`textProcesses`: indented PID tree with user/state/command/unit):
   header/legend/summary; BOOT & FIRMWARE (`textBoot`: firmware/mode, EFI entries,
   bootloaders + menu entries, kernels, DMI identity, limited notice); STORAGE
   FLOW; NETWORK FLOW; TTY & SERIAL FLOW; AUDIO FLOW; FILESYSTEMS; MOUNTS;
-  DEVICE-MAPPER MAPPINGS; KERNEL MODULES; ALIAS & NAME INDEX; NOTES & WARNINGS;
-  sources.
+  DEVICE-MAPPER MAPPINGS; KERNEL MODULES; SYSTEMD SERVICES & UNITS; PROCESS
+  TREE; ALIAS & NAME INDEX; NOTES & WARNINGS; sources.
+- (`Text` header/legend/summary order follows `GroupOrder`; process nodes use
+  the lime group colour and `❯` glyph.)
 - Tree sections use `textTree` with `visited` de-duplication, depth handling,
   compact virtual-console grids and wrapped alias lists (`--width`).
 - `TextOptions`: `Color`, `Width`, `ShowAliases`, `Sections`, `HeaderOnly`.
@@ -786,7 +825,7 @@ Package `wire/internal/gui`.
 
 `NewUI(g, opts)` loads embedded fonts, applies defaults (size 1440×900 if
 unset, `FlowAll`, spacing 1.60, default groups HW/Boot/Storage/Net/TTY/FS/Audio
-on, Services/Mods/Aliases off, or Aliases off if `InitialNoAliases`), applies
+on, Services/Processes/Mods/Aliases off, or Aliases off if `InitialNoAliases`), applies
 optional startup preference overrides (`InitialGroups`, `InitialFlow`,
 `InitialSpacing`), applies snapshot-only env overrides (groups, flow, spacing),
 chooses an initial selection (snapshot `WIRE_SNAPSHOT_SELECT` or root `/` mount
@@ -963,7 +1002,7 @@ a `canvas{scale}`, resets hit regions, then paints in order:
 1. canvas: cached background grid + normal edges (`edgeCache`), dynamic
    highlighted/hovered edges, cards, trail/breadcrumb, legend, chooser;
 2. header (logo, title/bacronym, host info, Export view/Export/Reload/Back);
-3. toolbar (chips including Services, selectors, flow segments, search, zoom);
+3. toolbar (chips including Services and Processes, selectors, flow segments, search, zoom);
 4. inspector (kind tile/status/title/meta/flow buttons/Isolation slider/note/
    attrs/neighbour rows) with clipping and scroll;
 5. footer (status, spacing slider, hints);
@@ -1151,10 +1190,11 @@ it imports the shared `internal/subsystem` tree for the subsystem zoom selector.
   title/items/index; subsystem `sysExpanded`/`sysCursor`/`sysOffset`; 30-entry
   history; status.
 - Tabs (`tabs` slice): All, Storage, Net, TTY, Filesystems, Audio, HW, Modules,
-  Aliases, Boot, Services. Each entry has an explicit digit `key`: `1`–`9` map
-  to the first nine, `0` to Boot (kept at index 9 for settings compatibility),
-  and Services has an empty key so it is reached via `Tab`/`Shift+Tab` or by
-  clicking its tab.
+  Aliases, Boot, Services, Procs. Each entry has an explicit digit `key`:
+  `1`–`9` map to the first nine, `0` to Boot (kept at index 9 for settings
+  compatibility), and Services (index 10) plus Procs (index 11) have empty keys
+  so they are reached via `Tab`/`Shift+Tab` or by clicking their tabs. Appending
+  Procs keeps existing saved tab indices stable.
   `nodeAllowed(n, subMatch)` applies tab group, alias visibility
   (`showAliases`) and query match; when a subsystem zoom is active (`subMatch`
   non-nil) it ignores the tab and alias toggle but still applies `query`.
@@ -1224,8 +1264,8 @@ it imports the shared `internal/subsystem` tree for the subsystem zoom selector.
   Off ↔ last stop, `I`/`shift+i` cycle stops Related → Direct → Dependencies →
   Only, `a` aliases (blocked by focus modes and subsystem zoom), `u`/`d`
   neighbour chooser, `Backspace` history, `r` refresh, `e` full export, `E`
-  visible-view export, `?` help, `q` quit. The Services tab has no digit key
-  (use Tab/Shift+Tab or click its tab).
+  visible-view export, `?` help, `q` quit. The Services and Procs tabs have no
+  digit key (use Tab/Shift+Tab or click their tabs).
 - `toggleLinked` on clears the query and enters the focused list/closure; off
   keeps the active isolation stop, otherwise adjusts the current tab/alias
   visibility so the selected object stays visible. `toggleIsolate` and

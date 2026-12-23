@@ -41,9 +41,10 @@ message instead of the UI.
 
 - **Header line 1** — `WIRE TUI`, hostname, kernel, object/flow counts,
   root/non-root and collection time.
-- **Header line 2** — numbered view tabs with object counts:
+- **Header line 2** — view tabs with object counts:
   `1 All`, `2 Storage`, `3 Net`, `4 TTY`, `5 Filesystems`, `6 Audio`,
-  `7 HW`, `8 Modules`, `9 Aliases`, `0 Boot`.
+  `7 HW`, `8 Modules`, `9 Aliases`, `0 Boot`, plus unnumbered `Services` and
+  `Procs` tabs reached with `Tab`/`Shift+Tab`.
 - **Context line** — active flow lens (`flow: all|data|info`), alias visibility
   (`aliases: on|off`), driver priority (`HW→MOD` or amber `MOD→HW`), active
   subsystem zoom (`sys: /sys/...`), and mode indicator (`isolate: <stop> · N
@@ -99,12 +100,14 @@ most modern terminals including tmux do).
 | `8` | Modules | Loaded kernel modules |
 | `9` | Aliases | Standalone naming index of every alias (automatically enables alias visibility) |
 | `0` | Boot | BIOS/system/baseboard/chassis, UEFI/Legacy mode, EFI entries, bootloaders/menu entries, kernels |
-| — (Tab) | Services | systemd units: services, sockets, timers, targets, mount units, … |
+| — (Tab) | Services | systemd units: services, sockets, timers, targets, mount units, … with service → process links |
+| — (Tab) | Procs | Running processes: PID parent → child tree, command/user/state, service links |
 
 `Tab` and `Shift+Tab` cycle through the views in the same order. Selecting the
 Aliases view turns alias visibility on; toggling aliases off while on that tab
-returns to the All view. **Services** has no digit key (`1`–`9`, `0` stay
-assigned to the original ten views); use `Tab`/`Shift+Tab` or click its tab.
+returns to the All view. **Services** and **Procs** have no digit key (`1`–`9`,
+`0` stay assigned to the original ten views); use `Tab`/`Shift+Tab` or click
+their tabs. Tab order after Boot is Services, then Procs.
 
 On non-Aliases views, an alias is listed only when its target is visible under
 the active tab (following alias chains to a visible target). For example, on
@@ -296,7 +299,7 @@ Choosing a branch applies the subsystem zoom:
   suspended (their state is preserved for when the zoom ends).
 - The current selection is kept if it lies in the branch; otherwise WIRE
   selects the first matching object (preferring storage, filesystem, network,
-  TTY, audio, hardware, boot, modules, aliases).
+  TTY, audio, hardware, boot, modules, processes, aliases).
 - The context line shows `sys: /sys/...`; the footer/status reports the path
   and count. `s` reopens the tree with the active branch highlighted.
 - **Linked** and **Isolate** intersect their closure/direct scope with the
@@ -406,6 +409,7 @@ intentionally **not** persisted.
 | Export text aliases | Follows `aliases: on/off` | Always includes aliases in text export |
 | Export visible view | `E` writes `wire-view.*` for the visible list | **Export view** button / `Shift+E` writes `wire-view.*` for the visible canvas |
 | Systemd services | `Tab` → Services view | **Svc** chip |
+| Process tree | `Tab` → Procs view | **Procs** chip |
 | Persistent settings | `tui.json` (tab/aliases/flow/priority; reset with `--reset-settings`) | `gui.json` (groups/flow/spacing/priority/window size; reset with `--reset-settings`) |
 | Help | `?` replaces the detail pane | Modal overlay |
 | Mouse | Click tabs/list/chooser/subsystem-tree rows and wheel-scroll list/detail | Full pointer interaction, hover, drag/pan, sliders and tooltips |

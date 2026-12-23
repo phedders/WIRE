@@ -127,6 +127,7 @@ func (c *collector) run() {
 	c.collectTTY()
 	c.collectAudio()
 	c.collectSystemd()
+	c.collectProcesses()
 	c.collectDevAndSysfs()
 	c.linkNVMeNamespaces()
 	c.linkModules()

@@ -107,12 +107,14 @@ func groupColorHex(group string) string {
 
 func statusColor(status string) color.NRGBA {
 	switch status {
-	case "up", "active", "loaded":
+	case "up", "active", "loaded", "running":
 		return pal.Success
-	case "down", "inactive", "unbound", "error":
+	case "down", "inactive", "unbound", "error", "zombie", "dead":
 		return pal.Danger
-	case "degraded", "unknown", "suspended", "limited":
+	case "degraded", "unknown", "suspended", "limited", "stopped", "tracing stop", "disk sleep", "parked":
 		return pal.Warning
+	case "sleeping", "idle", "paging":
+		return pal.TextMuted
 	case "current", "default":
 		return pal.Success
 	case "available":
@@ -198,6 +200,8 @@ func kindCode(kind string) string {
 		return "MOD"
 	case "service":
 		return "SVC"
+	case "process":
+		return "PRC"
 	case "socket":
 		return "SOCK"
 	case "timer":
@@ -316,6 +320,8 @@ func kindTitle(kind string) string {
 		return "kernel module"
 	case "service":
 		return "systemd service"
+	case "process":
+		return "process"
 	case "socket":
 		return "systemd socket"
 	case "timer":
