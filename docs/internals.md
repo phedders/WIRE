@@ -65,7 +65,7 @@ Package `wire/internal/model` (`model.go`).
 
 ### Constants
 
-- `Version = "1.0.0"` — binary/report generator version.
+- `Version = "1.1.0"` (var; overridden at build time by `-ldflags -X wire/internal/model.Version=<version>`) — binary/report generator version.
 - `FormatVersion = 1` — JSON schema version.
 - Groups: `hardware`, `boot`, `services`, `storage`, `network`, `tty`,
   `filesystem`, `audio`, `modules`, `naming`; canonical order in `GroupOrder`,

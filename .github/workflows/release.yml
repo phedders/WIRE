@@ -58,7 +58,7 @@ jobs:
       - name: Install packaging tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends rpm squashfs-tools desktop-file-utils zsync
+          sudo apt-get install -y --no-install-recommends rpm squashfs-tools desktop-file-utils
       - name: Resolve release tag and version
         env:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
@@ -109,6 +109,12 @@ jobs:
           path: dist
           pattern: wire-release-*
           merge-multiple: true
+      - name: Build combined checksums
+        run: |
+          cd dist
+          ls -lh
+          sha256sum wire-* wire_* > checksums.txt
+          sha256sum -c checksums.txt
       - name: Publish assets to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}

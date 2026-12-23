@@ -1,5 +1,5 @@
 BINARY ?= bin/wire
-VERSION ?= 1.0.0
+VERSION ?= 1.1.0
 GOOS ?= linux
 GOARCH ?= $(shell go env GOARCH)
 DIST ?= dist

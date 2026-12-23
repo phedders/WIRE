@@ -746,19 +746,19 @@ from the official `AppImage/appimagetool` continuous release when no
 `APPIMAGETOOL=/path/to/appimagetool`.
 
 ```sh
-make packages VERSION=1.0.0 GOARCH=amd64
-make packages VERSION=1.0.0 GOARCH=arm64   # cross/native; package metadata uses
+make packages VERSION=1.1.0 GOARCH=amd64
+make packages VERSION=1.1.0 GOARCH=arm64   # cross/native; package metadata uses
                                             # arm64/aarch64/armhf mappings
-make deb VERSION=1.0.0
-make rpm VERSION=1.0.0
-make appimage VERSION=1.0.0
+make deb VERSION=1.1.0
+make rpm VERSION=1.1.0
+make appimage VERSION=1.1.0
 make checksums
 make clean-dist
 ```
 
 `make build` injects `Version` with
 `-ldflags "-X wire/internal/model.Version=$(VERSION)"`; the default `VERSION` is
-`1.0.0`. Outputs go to `dist/`:
+`1.1.0`. Outputs go to `dist/`:
 
 | Target | Output |
 |---|---|

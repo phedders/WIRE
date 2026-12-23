@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Build an RPM package containing the static WIRE binary.
-# Environment: VERSION (default 1.0.0), GOARCH (host default), BINARY,
+# Environment: VERSION (default 1.1.0), GOARCH (host default), BINARY,
 # OUT (default dist), BUILD_DIR, RPM_RELEASE (default 1).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${VERSION:-1.0.0}"
+VERSION="${VERSION:-1.1.0}"
 GOARCH="${GOARCH:-$(go env GOARCH)}"
 BINARY="${BINARY:-$ROOT/bin/wire}"
 OUT="${OUT:-$ROOT/dist}"

@@ -229,14 +229,14 @@ chmod +x wire-linux-amd64
 mv wire-linux-amd64 ~/.local/bin/wire && wire version
 
 # Debian / Ubuntu
-sudo apt install ./wire_1.0.0_amd64.deb
+sudo apt install ./wire_1.1.0_amd64.deb
 
 # Fedora / RHEL-family
-sudo dnf install ./wire-1.0.0-1.x86_64.rpm
+sudo dnf install ./wire-1.1.0-1.x86_64.rpm
 
 # AppImage (no install)
-chmod +x wire-1.0.0-x86_64.AppImage
-./wire-1.0.0-x86_64.AppImage gui
+chmod +x wire-1.1.0-x86_64.AppImage
+./wire-1.1.0-x86_64.AppImage gui
 
 # Verify downloads
 sha256sum -c checksums.txt
@@ -244,7 +244,7 @@ sha256sum -c checksums.txt
 
 Releases are self-contained static binaries; there is no runtime, C library or
 desktop toolkit dependency. Package maintainers can build the same artifacts
-locally with `make packages VERSION=1.0.0` (see the
+locally with `make packages VERSION=1.1.0` (see the
 [development guide](docs/development.md#packaging-and-releases)).
 
 ### `go install`
@@ -261,7 +261,7 @@ go install github.com/phedders/wire/cmd/wire@latest
 git clone https://github.com/phedders/wire.git
 cd wire
 make build                         # -> bin/wire (static, stripped)
-make packages VERSION=1.0.0        # -> dist/ static binary, deb, rpm, AppImage, checksums
+make packages VERSION=1.1.0        # -> dist/ static binary, deb, rpm, AppImage, checksums
 ./bin/wire version
 ```
 
@@ -301,7 +301,7 @@ wire gui --backend wayland              # force Wayland
 
 ```sh
 $ wire version
-wire 1.0.0 (format 1)
+wire 1.1.0 (format 1)
 ```
 
 ## Selectors at a glance
