@@ -220,6 +220,9 @@ wire tui --git /srv/wire-history
 # Capture outputs of commands listed in a file or directory with the commit
 wire --format git --git-dir /srv/wire-history --extra-commands /etc/wire/checks.d
 
+# Skip volatile subsystems (e.g. processes/services) to keep history small
+wire --format git --git-dir /srv/wire-history --git-exclude processes,services
+
 # Compare two snapshots (text, JSON, DOT or Mermaid)
 wire diff --git /srv/wire-history HEAD~1 HEAD
 wire diff --git /srv/wire-history --format json HEAD~1..HEAD | jq '.summary'
@@ -345,6 +348,7 @@ wire --format dot > map.dot             # dot -Tsvg map.dot -o map.svg
 wire --format mermaid > map.mmd         # paste into a Mermaid renderer
 wire --format git --git-dir ./history   # commit snapshot as subsystem objects
 wire --format git --git-dir ./history --extra-commands ./checks.d   # + command outputs
+wire --format git --git-dir ./history --git-exclude processes,services  # omit volatile groups
 wire diff --git ./history HEAD~1 HEAD   # added/removed/changed nodes + edges
 wire --git ./history --format json      # read a historical snapshot back
 wire diff --git ./history HEAD~1 HEAD   # compare two snapshot commits

@@ -51,6 +51,9 @@ COMMON FLAGS
                           save with the git commit (one shell command per line;
                           blank lines and # comments ignored)
   --extra-timeout SECONDS per-command timeout for --extra-commands (default 30)
+  --git-exclude LIST      comma-separated subsystems to omit from --format git
+                          snapshots (e.g. processes,services,naming); aliases such
+                          as procs/svc/fs/hw are accepted
   --git DIR               load a snapshot from this Git history repo instead of
                           scanning the live system (works with report, export,
                           info, tui and gui; combine with --commit REF)
@@ -206,6 +209,17 @@ func normalizeFormat(f string) string {
 	return ""
 }
 
+func gitWriteMessage(res gitstore.WriteResult) string {
+	msg := fmt.Sprintf("wrote git snapshot %s to %s (branch %s, %d files", res.Commit, res.Repo, res.Branch, res.Files)
+	if res.Extras > 0 {
+		msg += fmt.Sprintf(", %d extra outputs", res.Extras)
+	}
+	if len(res.Excluded) > 0 {
+		msg += ", excluding " + strings.Join(res.Excluded, ", ")
+	}
+	return msg + ")"
+}
+
 // collectExtraCommands loads a command-list file/directory and runs all
 // commands with timeoutSeconds per command. Returns nil when path is empty.
 func collectExtraCommands(path string, timeoutSeconds int) ([]extras.Data, error) {
@@ -274,6 +288,7 @@ func cmdReport(args []string) int {
 	gitDir := fs.String("git-dir", "", "destination git repository for --format git (or use --output)")
 	extraCommands := fs.String("extra-commands", "", "file or directory of shell command lists to run and save with --format git")
 	extraTimeout := fs.Int("extra-timeout", 30, "per-command timeout in seconds for --extra-commands")
+	gitExclude := fs.String("git-exclude", "", "comma-separated subsystems to omit from --format git snapshots (e.g. processes,services)")
 	gitRepo := fs.String("git", "", "load a snapshot from this git history repository instead of scanning the live system")
 	gitCommit := fs.String("commit", "", "commit or ref to load with --git (default HEAD)")
 	colorMode := fs.String("color", "auto", "colorize output: auto, always, never")
@@ -313,25 +328,30 @@ func cmdReport(args []string) int {
 			fmt.Fprintln(os.Stderr, "wire:", err)
 			return 1
 		}
+		excludeGroups, err := gitstore.ParseExcludeGroups(*gitExclude)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "wire:", err)
+			return 2
+		}
 		extraData, err := collectExtraCommands(*extraCommands, *extraTimeout)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "wire:", err)
 			return 1
 		}
-		res, err := gitstore.WriteSnapshot(dest, g, gitstore.WriteOptions{Extras: extraData})
+		res, err := gitstore.WriteSnapshot(dest, g, gitstore.WriteOptions{Extras: extraData, ExcludeGroups: excludeGroups})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "wire:", err)
 			return 1
 		}
-		if res.Extras > 0 {
-			fmt.Printf("wrote git snapshot %s to %s (branch %s, %d files, %d extra outputs)\n", res.Commit, res.Repo, res.Branch, res.Files, res.Extras)
-		} else {
-			fmt.Printf("wrote git snapshot %s to %s (branch %s, %d files)\n", res.Commit, res.Repo, res.Branch, res.Files)
-		}
+		fmt.Println(gitWriteMessage(res))
 		return 0
 	}
 	if strings.TrimSpace(*extraCommands) != "" {
 		fmt.Fprintln(os.Stderr, "wire: --extra-commands is only used with --format git")
+		return 2
+	}
+	if strings.TrimSpace(*gitExclude) != "" {
+		fmt.Fprintln(os.Stderr, "wire: --git-exclude is only used with --format git")
 		return 2
 	}
 	g, err := loadGraph(*gitRepo, *gitCommit, *root, *noCommands, *flipModuleChain, *timeout)
@@ -375,6 +395,7 @@ func cmdExport(args []string) int {
 	formats := fs.String("formats", "text,json,dot,mermaid", "comma-separated formats to export (text,json,dot,mermaid,git)")
 	extraCommands := fs.String("extra-commands", "", "file or directory of shell command lists to run and save with the git format")
 	extraTimeout := fs.Int("extra-timeout", 30, "per-command timeout in seconds for --extra-commands")
+	gitExclude := fs.String("git-exclude", "", "comma-separated subsystems to omit from git snapshots (e.g. processes,services)")
 	gitRepo := fs.String("git", "", "load a snapshot from this git history repository instead of scanning the live system")
 	gitCommit := fs.String("commit", "", "commit or ref to load with --git (default HEAD)")
 	colorMode := fs.String("color", "never", "colorize text export: auto, always, never")
@@ -417,25 +438,30 @@ func cmdExport(args []string) int {
 			fmt.Fprintln(os.Stderr, "wire export: git format must be exported alone")
 			return 2
 		}
+		excludeGroups, err := gitstore.ParseExcludeGroups(*gitExclude)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "wire export:", err)
+			return 2
+		}
 		extraData, err := collectExtraCommands(*extraCommands, *extraTimeout)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "wire export:", err)
 			return 1
 		}
-		res, err := gitstore.WriteSnapshot(outDir, g, gitstore.WriteOptions{Extras: extraData})
+		res, err := gitstore.WriteSnapshot(outDir, g, gitstore.WriteOptions{Extras: extraData, ExcludeGroups: excludeGroups})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "wire export:", err)
 			return 1
 		}
-		if res.Extras > 0 {
-			fmt.Printf("wrote git snapshot %s to %s (branch %s, %d files, %d extra outputs)\n", res.Commit, res.Repo, res.Branch, res.Files, res.Extras)
-		} else {
-			fmt.Printf("wrote git snapshot %s to %s (branch %s, %d files)\n", res.Commit, res.Repo, res.Branch, res.Files)
-		}
+		fmt.Println(gitWriteMessage(res))
 		return 0
 	}
 	if strings.TrimSpace(*extraCommands) != "" {
 		fmt.Fprintln(os.Stderr, "wire export: --extra-commands is only used with the git format")
+		return 2
+	}
+	if strings.TrimSpace(*gitExclude) != "" {
+		fmt.Fprintln(os.Stderr, "wire export: --git-exclude is only used with the git format")
 		return 2
 	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {

@@ -759,6 +759,14 @@ optional `extras/` files supplied via `WriteOptions.Extras`):
   outputs from `--extra-commands` (see below). Previous `extras/` paths are
   treated as snapshot-owned paths and stale files are removed when a new
   commit omits or shrinks them.
+- `EncodeWithOptions(g, EncodeOptions{ExcludeGroups})` (used by
+  `WriteOptions.ExcludeGroups`) parses group names/aliases via
+  `ParseExcludeGroups` (canonical order from `model.GroupOrder`), drops
+  excluded nodes and any edge with an excluded endpoint, writes no file for
+  excluded groups, recomputes `Summary`/subsystems counts from the included
+  data, and records `excluded_subsystems` in `manifest`. Stale excluded
+  subsystem files are removed from new commits/worktrees like other snapshot
+  paths.
 
 `WriteSnapshot(repo, g, opts)`:
 
@@ -919,8 +927,9 @@ GUI integration (`internal/gui/extras.go`):
 - `cmdReport` parses flags with `flag.NewFlagSet` (flags must precede
   positionals), rejects unexpected positionals, builds `TextOptions`, renders
   and writes. `--format git` requires `--git-dir` or `--output`, writes a
-  gitstore commit instead, and accepts `--extra-commands`/`--extra-timeout`
-  (rejected with non-git formats); `--git`/`--commit` choose historical input.
+  gitstore commit instead, and accepts `--extra-commands`/`--extra-timeout` and
+  `--git-exclude` (rejected with non-git formats); `--git`/`--commit` choose
+  historical input.
 - `cmdExport` parses flags, takes optional positional `DIR` (overrides `--dir`),
   builds the wanted format set, creates the directory and writes in fixed order
   `text, json, dot, mermaid` with extensions `.txt`, `.json`, `.dot`, `.mmd`,

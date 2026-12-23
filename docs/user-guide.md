@@ -431,6 +431,7 @@ the current direction. The same setting can be chosen at startup with
 | `--git-dir DIR` | — | Destination Git repository for `--format git` (overrides `--output`) |
 | `--extra-commands PATH` | — | For `--format git`: run commands listed in a file or a directory of command-list files and commit their output under `extras/` |
 | `--extra-timeout SECONDS` | `30` | Per-command timeout for `--extra-commands` |
+| `--git-exclude LIST` | — | For `--format git`: comma-separated subsystems to omit from the commit (e.g. `processes,services`; aliases such as `procs`, `svc`, `fs`, `hw` accepted) |
 | `--git DIR` | — | Load a snapshot from this Git history repository instead of scanning the live system |
 | `--commit REF` | `HEAD` for report/export/info | Commit or ref to load with `--git`; omitted in GUI/TUI opens the searchable commit picker |
 | `--color MODE` | `auto` | `auto`, `always`, `never` for text output. `auto` honours `NO_COLOR`, `TERM=dumb` and TTY detection |
@@ -647,6 +648,7 @@ subsystems/tty.json
 - `snapshot.json` mirrors the graph metadata (`generator`, `generated_at`,
   `hostname`, `kernel`, `os`, `uid`, `is_root`), `warnings`, `sources`,
   `summary` and a `subsystems` list with group/title/file/node/edge counts.
+  When `--git-exclude` is used it also records `excluded_subsystems`.
 - Nodes and edges are sorted deterministically and JSON keys are stable, so Git
   deltas and diffs stay meaningful across snapshots. Commit messages default to
   `wire snapshot: <hostname> <UTC timestamp>`.
@@ -694,6 +696,37 @@ wire --format git --git-dir /srv/wire-history --extra-commands /etc/wire/checks.
   a new commit without it removes stale `extras/` files from that commit and the
   worktree, while older commits keep their own data.
 
+Excluding volatile subsystems (`--git-exclude LIST`):
+
+```sh
+# Skip processes and services so every commit only changes with real hardware,
+# storage, network, boot, module or alias changes
+wire --format git --git-dir /srv/wire-history --git-exclude processes,services
+```
+
+- `LIST` is comma-separated subsystem names or aliases: `hardware`/`hw`,
+  `boot`/`bios`/`firmware`, `services`/`service`/`svc`/`units`/`systemd`,
+  `processes`/`process`/`proc`/`procs`/`pids`, `storage`, `network`/`net`,
+  `tty`, `filesystem`/`filesystems`/`fs`, `audio`,
+  `modules`/`module`/`mods`, `naming`/`aliases`/`alias`. Unknown names are a
+  usage error (exit 2). The option is only accepted with the git format in
+  `wire --format git` and `wire export --formats git`.
+- Excluded groups get no `subsystems/<group>.json` file. Nodes in those groups
+  and every edge with an excluded endpoint are dropped from the remaining
+  subsystem files, so loaded snapshots have no dangling edges. The manifest
+  `summary` and `subsystems` index describe only what was included, and
+  `excluded_subsystems` lists the omitted groups (canonical names, ordered).
+- Excluding a group removes its old `subsystems/<group>.json` from the new
+  commit and the non-bare worktree. Earlier commits keep their own data, so
+  `wire diff` across an exclusion boundary reports the omitted subsystems as
+  changes. Re-including a group later restores its file and clears
+  `excluded_subsystems` when nothing is excluded.
+- Snapshots written with exclusions load normally with `wire --git`, reports,
+  `info`, `diff`, TUI and GUI; excluded group chips simply have no objects.
+- Common choices: `processes` (PIDs/memory/command lines change constantly),
+  `services` (runtime counters/process counts), `naming` (alias churn) or
+  `modules` (refcounts).
+
 Viewing captured data in the GUI: load a snapshot containing extras with
 `wire gui --git /srv/wire-history [--commit REF]`, click the **Data** header
 button or press `x`. The viewer lists every captured command with format badge,
@@ -732,7 +765,8 @@ Automation with cron or a systemd timer:
 
 ```cron
 # Every 15 minutes, append a snapshot commit to a dedicated history repo
-*/15 * * * * /usr/bin/wire --format git --git-dir /srv/wire-history >>/var/log/wire-history.log 2>&1
+*/15 * * * * /usr/bin/wire --format git --git-dir /srv/wire-history \
+  --git-exclude processes,services >>/var/log/wire-history.log 2>&1
 ```
 
 ```sh
@@ -824,6 +858,7 @@ Flags:
 | `--formats LIST` | `text,json,dot,mermaid` | Comma-separated subset; `git` must be selected alone and treats `DIR` as the history repository |
 | `--git DIR`, `--commit REF` | — | Read the snapshot from a Git history repo instead of collecting live data |
 | `--extra-commands PATH`, `--extra-timeout SECONDS` | — / `30` | With `git` format: run command-list file/directory and store outputs with the commit |
+| `--git-exclude LIST` | — | With `git` format: comma-separated subsystems to omit from the snapshot |
 | `--color MODE` | `never` | Colour for the text export |
 | `--no-aliases` | off | Hide aliases in the text export |
 | `--width N` | `110` | Text wrap width |

@@ -158,6 +158,19 @@ Per-command timeout for
 default 30 seconds.  Commands run in their own process group and are killed on
 timeout.
 .TP
+.BI "\-\-git\-exclude " LIST
+For
+.BR "\-\-format git" :
+comma-separated subsystem names or aliases to omit from the commit, such as
+.BR processes,services .
+Excluded groups get no subsystem file; their nodes and every edge touching
+them are dropped, the manifest records
+.B excluded_subsystems
+and its summary/index describe only included data.  Accepted names/aliases:
+hardware/hw, boot/bios/firmware, services/service/svc/units/systemd,
+processes/process/proc/procs/pids, storage, network/net, tty,
+filesystem/filesystems/fs, audio, modules/module/mods, naming/aliases/alias.
+.TP
 .BI "\-\-git " DIR
 Load a historical snapshot from the Git history repository
 .I DIR
@@ -282,9 +295,10 @@ As for report export.
 As for the report command.  Also accepts
 .BR \-\-git ,
 .BR \-\-commit ,
-.B \-\-extra\-commands
+.BR \-\-extra\-commands ,
+.BR \-\-extra\-timeout
 and
-.BR \-\-extra\-timeout .
+.BR \-\-git\-exclude .
 .SH DIFF OPTIONS AND OUTPUT
 .B wire diff
 requires
@@ -432,6 +446,18 @@ are supported.  WIRE uses the local
 .B git
 executable and never pushes or fetches.  A detached HEAD is rejected, and a
 non-bare repository with staged changes is not modified.
+.PP
+Use
+.BI "\-\-git\-exclude " LIST
+to leave volatile subsystems out of the snapshot, for example
+.BR \-\-git\-exclude " processes,services" .
+Excluded subsystem files are not written, nodes and edges touching them are
+dropped, and
+.B excluded_subsystems
+is recorded in
+.BR snapshot.json .
+Earlier commits keep their own data; a later commit with stale excluded files
+removes them from the tree and worktree.
 .PP
 Each commit contains:
 .TP
@@ -586,6 +612,8 @@ wire export \-\-no\-aliases ./out
 wire \-\-format git \-\-git\-dir /srv/wire\-history
 wire \-\-format git \-\-git\-dir /srv/wire\-history \\
   \-\-extra\-commands /etc/wire/checks.d
+wire \-\-format git \-\-git\-dir /srv/wire\-history \\
+  \-\-git\-exclude processes,services
 
 # Schedule the previous command from cron every 15 minutes
 # */15 * * * * /usr/bin/wire \-\-format git \-\-git\-dir /srv/wire\-history

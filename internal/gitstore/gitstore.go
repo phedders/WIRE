@@ -43,6 +43,7 @@ type Manifest struct {
 	Sources       []string        `json:"sources,omitempty"`
 	Summary       model.Summary   `json:"summary"`
 	Subsystems    []SubsystemInfo `json:"subsystems"`
+	Excluded      []string        `json:"excluded_subsystems,omitempty"`
 }
 
 // SubsystemInfo describes one subsystem file in the manifest.
@@ -83,20 +84,32 @@ type Loaded struct {
 	ExtrasManifest extras.Manifest
 }
 
+// EncodeOptions controls which parts of a graph are written to a snapshot.
+type EncodeOptions struct {
+	// ExcludeGroups lists subsystem groups (canonical names or aliases) to omit
+	// from the snapshot. Nodes and edges touching excluded groups are dropped
+	// and the manifest records the excluded subsystems.
+	ExcludeGroups []string
+}
+
 // WriteOptions controls how a snapshot commit is created.
 type WriteOptions struct {
 	Message string
 	// Extras are optional command outputs stored under extras/ with the commit.
 	Extras []extras.Data
+	// ExcludeGroups lists subsystem groups to omit from the commit (for example
+	// volatile processes/services lists).
+	ExcludeGroups []string
 }
 
 // WriteResult describes a successfully written snapshot commit.
 type WriteResult struct {
-	Repo   string
-	Branch string
-	Commit string
-	Files  int
-	Extras int
+	Repo     string
+	Branch   string
+	Commit   string
+	Files    int
+	Extras   int
+	Excluded []string
 }
 
 type treeEntry struct {
@@ -220,14 +233,95 @@ func safeGroupName(group string) string {
 	return b.String()
 }
 
-func summaryFor(g *model.Graph) model.Summary {
+var groupAliases = map[string]string{
+	"hw": "hardware", "hardware": "hardware",
+	"boot": "boot", "bios": "boot", "firmware": "boot", "boot-bios": "boot",
+	"services": "services", "service": "services", "svc": "services", "units": "services", "systemd": "services",
+	"processes": "processes", "process": "processes", "proc": "processes", "procs": "processes", "pids": "processes",
+	"storage": "storage",
+	"network": "network", "net": "network",
+	"tty":        "tty",
+	"filesystem": "filesystem", "filesystems": "filesystem", "fs": "filesystem",
+	"audio":   "audio",
+	"modules": "modules", "module": "modules", "mods": "modules",
+	"naming": "naming", "aliases": "naming", "alias": "naming",
+}
+
+func canonicalGroup(raw string) (string, bool) {
+	g, ok := groupAliases[strings.ToLower(strings.TrimSpace(raw))]
+	return g, ok
+}
+
+// ParseExcludeGroups parses a comma-separated --git-exclude value using
+// subsystem names or aliases and returns canonical group names in GroupOrder.
+func ParseExcludeGroups(spec string) ([]string, error) {
+	if strings.TrimSpace(spec) == "" {
+		return nil, nil
+	}
+	set := map[string]bool{}
+	var bad []string
+	for _, part := range strings.Split(spec, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		grp, ok := canonicalGroup(part)
+		if !ok {
+			bad = append(bad, part)
+			continue
+		}
+		set[grp] = true
+	}
+	if len(bad) > 0 {
+		return nil, fmt.Errorf("unknown subsystem(s) %s (want hardware, boot, services, processes, storage, network, tty, filesystem, audio, modules or naming)", strings.Join(bad, ", "))
+	}
+	return orderedGroups(set), nil
+}
+
+func normalizeExcludeGroups(groups []string) ([]string, error) {
+	if len(groups) == 0 {
+		return nil, nil
+	}
+	set := map[string]bool{}
+	var bad []string
+	for _, raw := range groups {
+		for _, part := range strings.Split(raw, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			grp, ok := canonicalGroup(part)
+			if !ok {
+				bad = append(bad, part)
+				continue
+			}
+			set[grp] = true
+		}
+	}
+	if len(bad) > 0 {
+		return nil, fmt.Errorf("unknown subsystem(s) %s", strings.Join(bad, ", "))
+	}
+	return orderedGroups(set), nil
+}
+
+func orderedGroups(set map[string]bool) []string {
+	var out []string
+	for _, grp := range model.GroupOrder {
+		if set[grp] {
+			out = append(out, grp)
+		}
+	}
+	return out
+}
+
+func summaryFor(g *model.Graph, nodes []*model.Node, edges []*model.Edge) model.Summary {
 	s := g.Summary
-	s.Nodes = len(g.Nodes)
-	s.Edges = len(g.Edges)
+	s.Nodes = len(nodes)
+	s.Edges = len(edges)
 	s.DataEdges, s.InfoEdges = 0, 0
 	s.ByGroup = map[string]int{}
 	s.ByKind = map[string]int{}
-	for _, n := range g.Nodes {
+	for _, n := range nodes {
 		grp := n.Group
 		if grp == "" {
 			grp = model.GroupForKind(n.Kind)
@@ -235,7 +329,7 @@ func summaryFor(g *model.Graph) model.Summary {
 		s.ByGroup[grp]++
 		s.ByKind[n.Kind]++
 	}
-	for _, e := range g.Edges {
+	for _, e := range edges {
 		if e.Class == model.ClassInfo {
 			s.InfoEdges++
 		} else {
@@ -250,21 +344,47 @@ func summaryFor(g *model.Graph) model.Summary {
 // Encode converts a graph into the files of one snapshot commit. Keys are
 // slash-separated paths relative to the repository root.
 func Encode(g *model.Graph) (Manifest, map[string][]byte, error) {
+	return EncodeWithOptions(g, EncodeOptions{})
+}
+
+// EncodeWithOptions converts a graph into snapshot files, optionally omitting
+// whole subsystem groups. Edges with an excluded endpoint are dropped too, and
+// the manifest summary and subsystems index reflect only the included data.
+func EncodeWithOptions(g *model.Graph, opts EncodeOptions) (Manifest, map[string][]byte, error) {
 	if g == nil {
 		return Manifest{}, nil, fmt.Errorf("nil graph")
 	}
+	excluded, err := normalizeExcludeGroups(opts.ExcludeGroups)
+	if err != nil {
+		return Manifest{}, nil, err
+	}
+	excludedSet := make(map[string]bool, len(excluded))
+	for _, grp := range excluded {
+		excludedSet[grp] = true
+	}
 	nodeGroup := make(map[string]string, len(g.Nodes))
+	includedNode := make(map[string]bool, len(g.Nodes))
 	groupNodes := map[string][]*model.Node{}
+	var includedNodes []*model.Node
 	for _, n := range g.Nodes {
 		grp := n.Group
 		if grp == "" {
 			grp = model.GroupForKind(n.Kind)
 		}
 		nodeGroup[n.ID] = grp
+		if excludedSet[grp] {
+			continue
+		}
+		includedNode[n.ID] = true
 		groupNodes[grp] = append(groupNodes[grp], n)
+		includedNodes = append(includedNodes, n)
 	}
 	groupEdges := map[string][]*model.Edge{}
+	var includedEdges []*model.Edge
 	for _, e := range g.Edges {
+		if !includedNode[e.From] || !includedNode[e.To] {
+			continue
+		}
 		grp, ok := nodeGroup[e.From]
 		if !ok {
 			grp = nodeGroup[e.To]
@@ -273,6 +393,7 @@ func Encode(g *model.Graph) (Manifest, map[string][]byte, error) {
 			grp = "other"
 		}
 		groupEdges[grp] = append(groupEdges[grp], e)
+		includedEdges = append(includedEdges, e)
 	}
 	// Canonical group order: known groups first in GroupOrder, then extras.
 	var groups []string
@@ -314,7 +435,10 @@ func Encode(g *model.Graph) (Manifest, map[string][]byte, error) {
 		IsRoot:        g.IsRoot,
 		Warnings:      append([]string(nil), g.Warnings...),
 		Sources:       append([]string(nil), g.Sources...),
-		Summary:       summaryFor(g),
+		Summary:       summaryFor(g, includedNodes, includedEdges),
+	}
+	if len(excluded) > 0 {
+		manifest.Excluded = append([]string(nil), excluded...)
 	}
 	usedNames := map[string]bool{}
 	for _, grp := range groups {
@@ -584,7 +708,7 @@ func WriteSnapshot(repo string, g *model.Graph, opts WriteOptions) (WriteResult,
 			return WriteResult{}, err
 		}
 	}
-	_, files, err := Encode(g)
+	manifest, files, err := EncodeWithOptions(g, EncodeOptions{ExcludeGroups: opts.ExcludeGroups})
 	if err != nil {
 		return WriteResult{}, err
 	}
@@ -661,7 +785,7 @@ func WriteSnapshot(repo string, g *model.Graph, opts WriteOptions) (WriteResult,
 			return WriteResult{}, err
 		}
 	}
-	return WriteResult{Repo: absRepo, Branch: branch, Commit: commit, Files: len(files), Extras: extraCount}, nil
+	return WriteResult{Repo: absRepo, Branch: branch, Commit: commit, Files: len(files), Extras: extraCount, Excluded: manifest.Excluded}, nil
 }
 
 func parseLogOutput(out []byte) []Commit {
