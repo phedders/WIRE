@@ -13,6 +13,7 @@ Source1:        wire.desktop
 Source2:        wire.png
 Source3:        README.md
 Source4:        DEJAVU-LICENSE.txt
+Source5:        wire.1.gz
 BuildArch:      %{wire_buildarch}
 
 %description
@@ -34,6 +35,7 @@ install -Dm0644 %{SOURCE1} %{buildroot}%{_datadir}/applications/wire.desktop
 install -Dm0644 %{SOURCE2} %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/wire.png
 install -Dm0644 %{SOURCE3} %{buildroot}%{_docdir}/wire/README.md
 install -Dm0644 %{SOURCE4} %{buildroot}%{_docdir}/wire/DEJAVU-LICENSE.txt
+install -Dm0644 %{SOURCE5} %{buildroot}%{_mandir}/man1/wire.1.gz
 
 %files
 %{_bindir}/wire
@@ -41,6 +43,7 @@ install -Dm0644 %{SOURCE4} %{buildroot}%{_docdir}/wire/DEJAVU-LICENSE.txt
 %{_datadir}/icons/hicolor/256x256/apps/wire.png
 %{_docdir}/wire/README.md
 %{_docdir}/wire/DEJAVU-LICENSE.txt
+%{_mandir}/man1/wire.1.gz
 
 %changelog
 * Thu Jan 01 2026 WIRE contributors - %{wire_version}-%{wire_release}

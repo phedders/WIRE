@@ -278,7 +278,7 @@ GitHub Actions builds and publishes release assets on every `v*` tag to the
 | Asset | Platform |
 |---|---|
 | `wire-linux-amd64` / `wire-linux-arm64` | Self-contained static Linux binary |
-| `wire_<version>_amd64.deb` / `..._arm64.deb` | Debian / Ubuntu package (installs `/usr/bin/wire`, desktop entry, icon and docs) |
+| `wire_<version>_amd64.deb` / `..._arm64.deb` | Debian / Ubuntu package (installs `/usr/bin/wire`, `wire(1)` man page, desktop entry, icon and docs) |
 | `wire-<version>-1.x86_64.rpm` / `...aarch64.rpm` | Fedora / RHEL-family package |
 | `wire-<version>-x86_64.AppImage` / `...aarch64.AppImage` | Portable desktop AppImage |
 | `checksums.txt` | SHA-256 checksums for all assets |
@@ -303,7 +303,8 @@ sha256sum -c checksums.txt
 ```
 
 Releases are self-contained static binaries; there is no runtime, C library or
-desktop toolkit dependency. Package maintainers can build the same artifacts
+desktop toolkit dependency. Packages include the `wire(1)` manual page
+(`man wire`). Package maintainers can build the same artifacts
 locally with `make packages VERSION=1.1.1` (see the
 [development guide](docs/development.md#packaging-and-releases)).
 

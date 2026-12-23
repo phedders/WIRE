@@ -44,7 +44,8 @@ together with `checksums.txt`. Assets:
 | `wire-<version>-1.x86_64.rpm` / `...aarch64.rpm` | `sudo dnf install ./wire-<version>-1.x86_64.rpm` |
 | `wire-<version>-x86_64.AppImage` / `...aarch64.AppImage` | `chmod +x`, run directly (e.g. `./wire-...AppImage gui`) |
 
-Each package installs `/usr/bin/wire`, the `wire gui` desktop entry, the
+Each package installs `/usr/bin/wire`, the `wire(1)` manual page at
+`/usr/share/man/man1/wire.1.gz` (`man wire`), the `wire gui` desktop entry, the
 `wire` icon under `hicolor`, README/license docs, and the Debian/RPM metadata.
 Verify downloads with `sha256sum -c checksums.txt`.
 

@@ -110,10 +110,16 @@ check_common_files() {
   [[ -f "$base/usr/share/icons/hicolor/256x256/apps/wire.png" ]] || fail "$label: missing 256px icon"
   [[ -f "$base/usr/share/doc/wire/README.md" ]] || fail "$label: missing README.md"
   [[ -f "$base/usr/share/doc/wire/DEJAVU-LICENSE.txt" ]] || fail "$label: missing DEJAVU-LICENSE.txt"
+  [[ -f "$base/usr/share/man/man1/wire.1.gz" ]] || fail "$label: missing man page usr/share/man/man1/wire.1.gz"
+  if command -v gzip >/dev/null 2>&1; then
+    gzip -t "$base/usr/share/man/man1/wire.1.gz" || fail "$label: man page is not valid gzip"
+    gzip -dc "$base/usr/share/man/man1/wire.1.gz" | grep -q '^\.TH WIRE 1' || fail "$label: man page has unexpected content"
+  fi
   if command -v desktop-file-validate >/dev/null 2>&1; then
     desktop-file-validate "$base/usr/share/applications/wire.desktop" || \
       fail "$label: desktop file validation failed"
   fi
+  pass "$label man page"
 }
 
 check_report() {
@@ -195,6 +201,10 @@ APPROOT="$TMP/appimg/squashfs-root"
 [[ -f "$APPROOT/wire.png" ]] || fail "AppImage: missing top-level wire.png"
 [[ -f "$APPROOT/usr/share/doc/wire/README.md" ]] || fail "AppImage: missing README.md"
 [[ -f "$APPROOT/usr/share/doc/wire/DEJAVU-LICENSE.txt" ]] || fail "AppImage: missing DEJAVU-LICENSE.txt"
+[[ -f "$APPROOT/usr/share/man/man1/wire.1.gz" ]] || fail "AppImage: missing usr/share/man/man1/wire.1.gz"
+if command -v gzip >/dev/null 2>&1; then
+  gzip -t "$APPROOT/usr/share/man/man1/wire.1.gz" || fail "AppImage: man page is not valid gzip"
+fi
 pass "AppImage"
 
 echo "smoke-test: all checks passed for $VERSION ($GOARCH)"

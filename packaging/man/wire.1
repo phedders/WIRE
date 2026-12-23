@@ -1,0 +1,629 @@
+.\" WIRE manual page
+.TH WIRE 1 "December 2026" "WIRE 1.1.1" "User Commands"
+.SH NAME
+wire \- Whole-system Inventory & Relationship Explorer
+.SH SYNOPSIS
+.B wire
+.RI [ report ]
+.RI [ flags ]
+.br
+.B wire export
+.RI [ flags ]
+.RI [ DIR ]
+.br
+.B wire info
+.RI [ flags ]
+.I query
+.br
+.B wire diff
+.B \-\-git
+.I DIR
+.RI [ flags ]
+.I from
+.RI [ to ]
+.br
+.B wire tui
+.RI [ flags ]
+.br
+.B wire gui
+.RI [ flags ]
+.br
+.B wire version
+.br
+.B wire help
+.SH DESCRIPTION
+.B WIRE
+discovers the hardware, storage, filesystems, mounts, network interfaces and
+routes, TTYs, audio routing, kernel modules, systemd units, processes and
+naming aliases of a Linux system, joins them into one directed flow graph, and
+presents that graph as a text report, JSON, Graphviz DOT, Mermaid, a terminal
+UI or a native Wayland/X11 desktop window.
+.PP
+Objects (nodes) are grouped into subsystems: hardware, boot, services,
+processes, storage, network, tty, filesystem, audio, modules and naming.
+Flows (edges) run upstream to downstream: hardware and backing devices feed
+logical devices, filesystems, mounts, upper network interfaces, audio streams
+and processes.  Alias edges are informational and point from the alias to its
+target.
+.PP
+WIRE is a single static Go binary.  No root daemon, database or GUI toolkit is
+required.  Running as root exposes additional kernel and SMBIOS data; without
+root WIRE records warnings and degrades gracefully.
+.SH COMMANDS
+.TP
+.BI "wire " [report|map] " [" flags ]
+Print the UTF-8 flow report to standard output (default).  Use
+.BR \-\-format
+to select text, JSON, DOT, Mermaid or the Git history format.
+.TP
+.BI "wire export " [flags] " [" DIR ]
+Write text, JSON, DOT and Mermaid files in one collection pass (default
+directory
+.BR wire-export ).
+With
+.BR "\-\-formats git" ,
+write a snapshot commit to the Git history repository at
+.IR DIR .
+.TP
+.BI "wire info " [flags] " " query
+Inspect one object and its immediate upstream/downstream flows.  The query is
+matched against IDs, labels, device paths, UUIDs, mountpoints, IP/MAC
+addresses, titles and attributes.  Use
+.B \-\-format json
+for machine-readable output.
+.TP
+.B wire diff
+.B \-\-git
+.I DIR
+.RI [ flags ]
+.I from
+.RI [ to ]
+Compare two snapshot commits in a WIRE Git history repository.  Nodes and
+edges are reported as added, removed or changed.  If
+.I to
+is omitted it defaults to
+.BR HEAD ;
+.I from..to
+and
+.I from...to
+ranges are also accepted.  Aliases:
+.BR wire\ compare .
+.TP
+.B wire tui
+Open the interactive Bubble Tea terminal UI.
+.TP
+.B wire gui
+Open the native Wayland/X11 desktop GUI.
+.TP
+.B wire version
+Print the WIRE version and JSON format version.
+.TP
+.B wire help
+Print the built-in usage summary.
+.SH REPORT AND COMMON OPTIONS
+Flags must precede positional arguments.
+.TP
+.BI "\-\-format, \-f " FORMAT
+Report format:
+.BR text ,
+.BR json ,
+.BR dot ,
+.BR mermaid
+or
+.BR git .
+Default
+.BR text .
+Aliases include
+.BR txt ,
+.BR gv ,
+.BR graphviz ,
+.BR mmd .
+For
+.B git
+the destination repository is taken from
+.B \-\-git\-dir
+or
+.BR \-\-output .
+.TP
+.BI "\-\-output, \-o " FILE
+Write output to
+.IR FILE
+instead of standard output; parent directories are created.  For
+.B \-\-format git
+this is the destination repository directory unless
+.B \-\-git\-dir
+is given.
+.TP
+.BI "\-\-git\-dir " DIR
+Destination Git history repository for
+.BR "\-\-format git" .
+.TP
+.BI "\-\-extra\-commands " PATH
+For
+.BR "\-\-format git" :
+run shell commands listed in
+.IR PATH ,
+which may be a file or a directory of files.  Each file contains one command
+per line; blank lines and lines beginning with
+.B #
+are ignored.  Command stdout, exit status, stderr, duration and detected format
+(text, Markdown, JSON, YAML or TOML) are committed under
+.BR extras/ .
+See
+.BR "GIT HISTORY" .
+.TP
+.BI "\-\-extra\-timeout " SECONDS
+Per-command timeout for
+.BR \-\-extra\-commands ;
+default 30 seconds.  Commands run in their own process group and are killed on
+timeout.
+.TP
+.BI "\-\-git " DIR
+Load a historical snapshot from the Git history repository
+.I DIR
+instead of scanning the live system.  Works with report, export,
+.BR info ,
+.B tui
+and
+.BR gui .
+Combine with
+.B \-\-commit
+to select a revision.
+.TP
+.BI "\-\-commit " REF
+With
+.BR \-\-git ,
+load commit or ref
+.I REF
+(default
+.BR HEAD ).
+In
+.B gui
+and
+.BR tui ,
+omitting
+.B \-\-commit
+starts with a searchable commit picker.
+.TP
+.BI "\-\-color " MODE
+Colorize text output:
+.BR auto ,
+.BR always
+or
+.BR never .
+Default
+.BR auto
+(honours
+.B NO_COLOR
+and
+.BR TERM=dumb ).
+.TP
+.B \-\-no\-aliases
+Hide the alias index and alias lines in text reports.
+.TP
+.BI "\-\-sections " LIST
+Comma-separated text sections:
+.BR boot ,
+.BR storage ,
+.BR network ,
+.BR tty ,
+.BR audio ,
+.BR filesystems ,
+.BR dm ,
+.BR modules ,
+.BR services ,
+.BR processes ,
+.BR aliases .
+Default is all sections.
+.TP
+.BI "\-\-width " N
+Wrap width for text reports; default 110.
+.TP
+.BI "\-\-root " DIR
+Inspect an alternate filesystem root instead of
+.BR / ;
+optional helper commands are disabled in this mode.
+.TP
+.B \-\-no\-commands
+Do not execute optional helper commands such as
+.BR dmidecode ,
+.BR efibootmgr ,
+.BR ip ,
+.BR pw\-dump ,
+.BR pactl ,
+.BR systemctl
+or
+.BR ovs\-vsctl .
+The map still works from sysfs, procfs and devfs.
+.TP
+.B \-\-flip\-module\-chain
+Reverse module links.  Default places physical hardware upstream of driver
+modules and logical nodes (PCI \-> driver \-> ALSA); flipped gives logical
+\-> driver \-> hardware.
+.TP
+.BI "\-\-timeout " SECONDS
+Timeout for optional helper commands; default 4 seconds.
+.SH EXPORT OPTIONS
+.TP
+.BI "\-\-dir " DIR
+Output directory for
+.BR "wire export" ;
+default
+.BR wire\-export .
+A positional
+.I DIR
+overrides this.  With
+.B \-\-formats git
+it is the history repository path.
+.TP
+.BI "\-\-prefix " NAME
+Filename prefix for exported files; default
+.BR wire .
+.TP
+.BI "\-\-formats " LIST
+Comma-separated subset of
+.BR text ,
+.BR json ,
+.BR dot ,
+.BR mermaid ,
+.BR git .
+Default is all four file formats.
+.B git
+must be selected alone.
+.TP
+.BI "\-\-color " MODE
+Colour mode for exported text; default
+.BR never .
+.TP
+.B "\-\-no\-aliases, \-\-width N"
+As for report export.
+.TP
+.BI "\-\-root " DIR ", \-\-no\-commands, \-\-flip\-module\-chain, \-\-timeout " SECONDS
+As for the report command.  Also accepts
+.BR \-\-git ,
+.BR \-\-commit ,
+.B \-\-extra\-commands
+and
+.BR \-\-extra\-timeout .
+.SH DIFF OPTIONS AND OUTPUT
+.B wire diff
+requires
+.BR "\-\-git " DIR .
+It accepts
+.BR "\-\-format/\-f text|json|dot|mermaid" ,
+.BR "\-\-output/\-o" ,
+and
+.BR \-\-color .
+.PP
+Nodes are matched by ID.  A node is changed when its kind, group, label, title,
+subtitle, status or an attribute value differs; attribute fields are named
+.BR attr.<key> .
+Layout-derived ranks are ignored.  Edges are matched by upstream node,
+downstream node, class and label; an edge whose kind changed is reported as
+changed.
+.PP
+Text output prints the two commits/snapshot metadata, a summary with per-group
+node deltas, and non-empty
+.BR "NODES ADDED" ,
+.BR REMOVED ,
+.BR CHANGED ,
+.BR "EDGES ADDED" ,
+.BR REMOVED
+and
+.B CHANGED
+sections.  Multi-line attribute values use
+.B from:
+and
+.B to:
+blocks.  JSON output contains
+.BR from ,
+.BR to ,
+.BR summary ,
+and
+.B nodes
+and
+.B edges
+objects with
+.BR added ,
+.B removed
+and
+.B changed
+arrays.  DOT and Mermaid output draw changed entities plus grey context
+endpoints, with added green, removed red, changed amber, and removed/changed
+edges dashed.
+.SH TUI OPTIONS
+.B wire tui
+accepts
+.BR \-\-root ,
+.BR \-\-no\-commands ,
+.BR \-\-flip\-module\-chain ,
+.BR \-\-timeout ,
+.BR \-\-no\-aliases ,
+.BR \-\-no\-settings ,
+.BR \-\-reset\-settings ,
+.BR \-\-git
+and
+.BR \-\-commit .
+It requires at least a 70x16 terminal.  View tabs are cycled with Tab/Shift+Tab
+or digits 1\-9 and 0; Services and Procs follow Boot.  Common keys:
+.BR u / d
+walk upstream/downstream,
+.B / 
+search,
+.B f
+cycle flow lens,
+.B i / I
+toggle/cycle isolation stops,
+.B l
+Linked selector,
+.B m
+flip driver priority,
+.B s
+subsystem zoom tree,
+.B h
+git commit picker,
+.B a
+aliases,
+.B r
+refresh/reload,
+.BR e / E
+export full/visible view,
+.B ?
+help and
+.B q
+quit.
+.SH GUI OPTIONS
+.TP
+.BI "\-\-backend " auto|wayland|x11
+Display backend; default
+.BR auto
+(Wayland when available, otherwise X11).
+.TP
+.BI "\-\-width " N ", \-\-height " N
+Initial window size in logical pixels; defaults 1440x900.  Saved sizes are
+restored unless explicitly overridden.
+.TP
+.BI "\-\-snapshot " FILE
+Render one frame to PNG and exit without opening a window (documentation and
+debugging).  Snapshot-only
+.B WIRE_SNAPSHOT_*
+environment variables apply in this mode.
+.TP
+.B \-\-no\-aliases
+Start with aliases hidden.
+.TP
+.B \-\-no\-settings
+Do not load or save persistent GUI preferences.
+.TP
+.B \-\-reset\-settings
+Delete saved GUI preferences before starting.
+.TP
+.BI "\-\-git " DIR ", \-\-commit " REF
+Explore Git snapshots.  Without
+.BR \-\-commit ,
+the searchable commit picker opens on startup; press
+.B h
+or use the
+.B History
+button to reopen it.
+.TP
+.B "\-\-root, \-\-no\-commands, \-\-flip\-module\-chain, \-\-timeout"
+As for the report command.
+.PP
+The inspector has an Isolation slider (Off, Related, Direct, Dependencies,
+Only selected) and the Linked selector is additive.  The header has Export,
+Export view, Reload, Back, History (when a git repository is loaded) and Data
+(when the snapshot contains extra command output).  The Data viewer
+.RB ( x )
+shows captured command outputs as text, Markdown, JSON, YAML or TOML; use
+.B t
+or the View chips to switch format, arrow keys to choose an output, PgUp/PgDn
+or wheel to scroll, and Esc to close.
+.SH GIT HISTORY
+.SS Writing snapshots
+.B wire \-\-format git \-\-git\-dir REPO
+or
+.B wire export \-\-formats git \-\-dir REPO
+commits the current system snapshot on the repository's current branch.  A
+missing or empty directory is initialised as a Git repository on
+.BR main .
+Existing commits and unrelated tracked files are preserved; bare repositories
+are supported.  WIRE uses the local
+.B git
+executable and never pushes or fetches.  A detached HEAD is rejected, and a
+non-bare repository with staged changes is not modified.
+.PP
+Each commit contains:
+.TP
+.B snapshot.json
+format version, generator, timestamp, hostname, kernel, OS, uid/root flag,
+warnings, sources, summary and a subsystem index.
+.TP
+.B subsystems/<group>.json
+one JSON object per non-empty subsystem (hardware, boot, services, processes,
+storage, network, tty, filesystem, audio, modules, naming) with its nodes and
+edges.  Each edge is stored once under its upstream node's group.
+.TP
+.B extras/manifest.json
+command metadata captured by
+.BR \-\-extra\-commands .
+.TP
+.B extras/<id>.<ext>
+raw stdout from each captured command, with extension
+.BR .txt ,
+.BR .md ,
+.BR .json ,
+.BR .yaml
+or
+.BR .toml .
+This keeps the history repository compact, line-diffable and directly readable
+with
+.B git show
+and
+.BR jq .
+.SS Reading and exploring snapshots
+.B wire \-\-git REPO
+loads HEAD (or
+.BR \-\-commit " REF" )
+for reports, exports and
+.BR info .
+.B wire tui \-\-git REPO
+and
+.B wire gui \-\-git REPO
+open a searchable commit picker when
+.B \-\-commit
+is omitted; filter by hash, date, author, email or subject, select with arrows
+and Enter or click, and close with Esc.
+.SS Extra command data
+.B \-\-extra\-commands PATH
+runs trusted shell commands from a file or directory of files using
+.BR /bin/sh " \-c"
+with the invoking user's privileges.  Stdout is saved as output content;
+stderr, exit code, duration, source line and detected format are recorded in the
+manifest.  Output is viewable in the GUI Data viewer.  Commands that time out
+are killed as a process group and recorded with an error and exit code \-1.
+.SH FILES
+.TP
+.I /sys, /proc, /dev, /run/udev/data
+Live kernel, device, process, mount and udev information read by the collectors.
+.TP
+.I /etc/systemd/system, /run/systemd/system, /usr/lib/systemd/system, /lib/systemd/system
+systemd unit files and wants/requires directories.
+.TP
+.I /etc/passwd
+Numeric UID to user-name mapping for process nodes.
+.TP
+.I $XDG_CONFIG_HOME/wire/gui.json
+Persistent GUI preferences (groups, flow lens, spacing, driver priority, window
+size).  Default
+.IR ~/.config/wire/gui.json .
+.TP
+.I $XDG_CONFIG_HOME/wire/tui.json
+Persistent TUI preferences (tab, aliases, flow lens, driver priority).
+.TP
+.I ./wire-export/
+Default directory for
+.B wire export
+and GUI/TUI exports.
+.TP
+.I /usr/share/doc/wire/README.md, /usr/share/doc/wire/DEJAVU-LICENSE.txt
+Installed documentation and embedded font license.
+.SH ENVIRONMENT
+.TP
+.B NO_COLOR
+Disables automatic ANSI colour when set to a non-empty value.
+.TP
+.BR TERM=dumb
+Disables automatic ANSI colour.
+.TP
+.B WAYLAND_DISPLAY, WAYLAND_SOCKET, XDG_RUNTIME_DIR
+Locate the Wayland compositor for
+.BR "wire gui" .
+.TP
+.B DISPLAY
+Locate the X11 server for
+.BR "wire gui" .
+.TP
+.B WIRE_DEBUG=1
+Write diagnostics to standard error with a
+.B [wire gui]
+or
+.B [wire tui]
+prefix.
+.TP
+.B WIRE_SNAPSHOT_*
+Snapshot-only GUI overrides (ignored unless
+.B \-\-snapshot
+is used):
+.BR WIRE_SNAPSHOT_GROUPS ,
+.BR WIRE_SNAPSHOT_SELECT ,
+.BR WIRE_SNAPSHOT_FLOW ,
+.BR WIRE_SNAPSHOT_ISOLATION ,
+.BR WIRE_SNAPSHOT_ISOLATE ,
+.BR WIRE_SNAPSHOT_LINKED ,
+.BR WIRE_SNAPSHOT_SPACING ,
+.BR WIRE_SNAPSHOT_OVERLAY ,
+.BR WIRE_SNAPSHOT_SUBSYSTEM ,
+.BR WIRE_SNAPSHOT_SEARCH ,
+.BR WIRE_SNAPSHOT_SEARCH_INDEX ,
+.BR WIRE_SNAPSHOT_CONTEXT ,
+.BR WIRE_SNAPSHOT_HOVER ,
+.BR WIRE_SNAPSHOT_SCALE ,
+.BR WIRE_SNAPSHOT_EXTRA_INDEX ,
+.BR WIRE_SNAPSHOT_EXTRA_FORMAT .
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+Runtime error: collection, rendering, Git/history load, export or write failure,
+or no match for
+.BR "wire info" .
+.TP
+.B 2
+Usage error: unknown flag or format, missing required argument, unexpected
+positional argument, or flag misuse.
+.TP
+.B 3
+.B wire info
+query matched multiple objects and no exact match resolved it.
+.SH EXAMPLES
+.nf
+# Human-readable map and machine-readable outputs
+wire
+wire \-\-no\-aliases \-\-color never \-\-sections boot,storage
+wire \-\-format json \-o /tmp/wire.json
+wire \-\-format dot | dot \-Tsvg \-o map.svg
+wire \-\-format mermaid > map.mmd
+
+# Inspect one object
+wire info /dev/sda
+wire info \-\-format json 'disk/by\-uuid/598b96bf\-940b\-4afb\-81fd\-b3d9e219d96d'
+
+# Export files or a Git history snapshot
+wire export \-\-no\-aliases ./out
+wire \-\-format git \-\-git\-dir /srv/wire\-history
+wire \-\-format git \-\-git\-dir /srv/wire\-history \\
+  \-\-extra\-commands /etc/wire/checks.d
+
+# Schedule the previous command from cron every 15 minutes
+# */15 * * * * /usr/bin/wire \-\-format git \-\-git\-dir /srv/wire\-history
+
+# Explore history in reports and interfaces
+wire \-\-git /srv/wire\-history \-\-format json | jq .summary
+wire \-\-git /srv/wire\-history \-\-commit HEAD~1 info blk:sda
+wire diff \-\-git /srv/wire\-history HEAD~1 HEAD
+wire gui \-\-git /srv/wire\-history
+wire tui \-\-git /srv/wire\-history
+
+# Interactive and snapshot modes
+wire tui
+wire gui \-\-backend x11 \-\-width 1600 \-\-height 1000
+wire gui \-\-snapshot /tmp/wire.png \-\-width 1440 \-\-height 900
+.fi
+.SH SECURITY AND PERMISSIONS
+Live collection reads sysfs, procfs, devfs, udev data and optional helper
+commands.  Full SMBIOS details require
+.B dmidecode
+as root; EFI entries and other processes' namespaces may also be restricted
+unprivileged.  WIRE records explicit warnings and keeps going when data is
+hidden.
+.PP
+.B \-\-extra\-commands
+executes arbitrary shell command lines with the privileges of the user running
+WIRE.  Only use trusted command-list files, especially when installing it in a
+cron job or systemd timer.  WIRE never pushes a history repository to a remote;
+use ordinary Git tooling if remote publication is required.
+.SH SEE ALSO
+.BR git (1),
+.BR systemctl (1),
+.BR dmidecode (8)
+.PP
+Full documentation, guides and screenshots are installed in
+.I /usr/share/doc/wire/README.md
+and published at
+.UR https://github.com/phedders/WIRE
+.UE .
+.SH AUTHOR
+WIRE contributors.

@@ -33,7 +33,8 @@ fi
 
 rm -rf "$BUILD_DIR"
 mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/bin" "$STAGE/usr/share/applications" \
-  "$STAGE/usr/share/icons/hicolor/256x256/apps" "$STAGE/usr/share/doc/wire" "$OUT"
+  "$STAGE/usr/share/icons/hicolor/256x256/apps" "$STAGE/usr/share/doc/wire" \
+  "$STAGE/usr/share/man/man1" "$OUT"
 
 install -m 0755 "$BINARY" "$STAGE/usr/bin/wire"
 install -m 0644 "$ROOT/packaging/linux/wire.desktop" "$STAGE/usr/share/applications/wire.desktop"
@@ -41,6 +42,8 @@ install -m 0644 "$ROOT/packaging/icons/wire.png" "$STAGE/usr/share/icons/hicolor
 install -m 0644 "$ROOT/README.md" "$STAGE/usr/share/doc/wire/README.md"
 install -m 0644 "$ROOT/packaging/linux/copyright" "$STAGE/usr/share/doc/wire/copyright"
 install -m 0644 "$ROOT/internal/gui/assets/fonts/DEJAVU-LICENSE.txt" "$STAGE/usr/share/doc/wire/DEJAVU-LICENSE.txt"
+gzip -9nc "$ROOT/packaging/man/wire.1" > "$STAGE/usr/share/man/man1/wire.1.gz"
+chmod 0644 "$STAGE/usr/share/man/man1/wire.1.gz"
 
 INSTALLED_SIZE="$(du -sk "$STAGE/usr" | cut -f1)"
 cat > "$STAGE/DEBIAN/control" <<CONTROL

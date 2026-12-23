@@ -39,6 +39,8 @@ install -m 0644 "$ROOT/packaging/linux/wire.desktop" "$TOP/SOURCES/wire.desktop"
 install -m 0644 "$ROOT/packaging/icons/wire.png" "$TOP/SOURCES/wire.png"
 install -m 0644 "$ROOT/README.md" "$TOP/SOURCES/README.md"
 install -m 0644 "$ROOT/internal/gui/assets/fonts/DEJAVU-LICENSE.txt" "$TOP/SOURCES/DEJAVU-LICENSE.txt"
+gzip -9nc "$ROOT/packaging/man/wire.1" > "$TOP/SOURCES/wire.1.gz"
+chmod 0644 "$TOP/SOURCES/wire.1.gz"
 
 if ! rpmbuild -bb \
   --define "_topdir $TOP" \

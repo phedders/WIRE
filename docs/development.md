@@ -139,6 +139,7 @@ packaging/                Linux packaging metadata and build scripts
   linux/wire.desktop      desktop entry (Exec=wire gui)
   linux/copyright         Debian copyright file
   icons/wire.png|svg      application icon
+  man/wire.1              wire(1) manual page (installed gzip-compressed in packages)
   rpm/wire.spec           RPM spec (version/release/build arch passed via rpmbuild --define)
   build-deb.sh            .deb builder (dpkg-deb, root-owned staging)
   build-rpm.sh            .rpm builder (rpmbuild)
@@ -839,11 +840,15 @@ fields. Architecture mapping: `amd64→amd64/x86_64/x86_64`,
 Package contents:
 
 - `/usr/bin/wire` — static binary
+- `/usr/share/man/man1/wire.1.gz` — `wire(1)` manual page from
+  `packaging/man/wire.1` (validate with `man -l packaging/man/wire.1` or
+  `groff -man -Tutf8`)
 - `/usr/share/applications/wire.desktop` — `Exec=wire gui`
 - `/usr/share/icons/hicolor/256x256/apps/wire.png` (and scalable SVG in AppImage)
 - `/usr/share/doc/wire/README.md`, `DEJAVU-LICENSE.txt`, Debian `copyright`
 - `.deb` `postinst` refreshes desktop/icon caches best-effort; no runtime
-  `Depends` are required.
+  `Depends` are required. `smoke-test.sh` checks `gzip -t` and the man page
+  content after installing/extracting each package and in the AppDir.
 
 ### GitHub Actions release flow
 

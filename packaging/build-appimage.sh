@@ -61,7 +61,7 @@ APPDIR="$BUILD_DIR/WIRE.AppDir"
 rm -rf "$BUILD_DIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" \
   "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPDIR/usr/share/icons/hicolor/scalable/apps" \
-  "$APPDIR/usr/share/doc/wire" "$OUT"
+  "$APPDIR/usr/share/doc/wire" "$APPDIR/usr/share/man/man1" "$OUT"
 install -m 0755 "$BINARY" "$APPDIR/usr/bin/wire"
 install -m 0644 "$ROOT/packaging/linux/wire.desktop" "$APPDIR/wire.desktop"
 install -m 0644 "$ROOT/packaging/linux/wire.desktop" "$APPDIR/usr/share/applications/wire.desktop"
@@ -71,6 +71,8 @@ install -m 0644 "$ROOT/packaging/icons/wire.png" "$APPDIR/usr/share/icons/hicolo
 install -m 0644 "$ROOT/packaging/icons/wire.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/wire.svg"
 install -m 0644 "$ROOT/README.md" "$APPDIR/usr/share/doc/wire/README.md"
 install -m 0644 "$ROOT/internal/gui/assets/fonts/DEJAVU-LICENSE.txt" "$APPDIR/usr/share/doc/wire/DEJAVU-LICENSE.txt"
+gzip -9nc "$ROOT/packaging/man/wire.1" > "$APPDIR/usr/share/man/man1/wire.1.gz"
+chmod 0644 "$APPDIR/usr/share/man/man1/wire.1.gz"
 cat > "$APPDIR/AppRun" <<'APPRUN'
 #!/bin/sh
 HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
