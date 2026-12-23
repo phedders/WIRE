@@ -1,0 +1,6 @@
+[wire]
+name=WIRE
+baseurl=https://phedders.github.io/WIRE/rpm/$basearch
+enabled=1
+gpgcheck=0
+repo_gpgcheck=0

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>WIRE package repositories</title>
+<style>body{font-family:system-ui,sans-serif;max-width:820px;margin:3rem auto;padding:0 1rem;line-height:1.5}pre{background:#f4f4f4;padding:1rem;overflow:auto}</style>
+</head>
+<body>
+<h1>WIRE package repositories</h1>
+<p>Current release: <strong>1.2.2</strong> · <a href="https://github.com/phedders/WIRE">GitHub repository</a></p>
+<h2>Debian / Ubuntu (APT)</h2>
+<pre>curl -fsSL https://phedders.github.io/WIRE/apt/wire.list | sudo tee /etc/apt/sources.list.d/wire.list
+sudo apt update
+sudo apt install wire</pre>
+<p>The APT repository is unsigned; the source line uses <code>[trusted=yes]</code>.</p>
+<h2>Fedora / RHEL-family (DNF/YUM)</h2>
+<pre>sudo curl -fsSL -o /etc/yum.repos.d/wire.repo https://phedders.github.io/WIRE/wire.repo
+sudo dnf install wire</pre>
+<p>The repo file uses <code>baseurl=https://phedders.github.io/WIRE/rpm/$basearch</code>; packages are unsigned (<code>gpgcheck=0</code>).</p>
+</body>
+</html>

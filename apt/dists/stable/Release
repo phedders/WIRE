@@ -1,0 +1,28 @@
+Architectures: amd64 arm64
+Codename: stable
+Components: main
+Date: Wed, 23 Dec 2026 21:06:43 +0000
+Description: WIRE Debian/Ubuntu package repository
+Label: WIRE
+Origin: WIRE
+Suite: stable
+MD5Sum:
+ eda152dde756c7a42f1557a8ba462fd7              880 main/binary-amd64/Packages
+ d586afa608c3bde66ffbff82f3e11fb8              614 main/binary-amd64/Packages.gz
+ 34de00f0f74a3cfc41bcddbb961adb4a              880 main/binary-arm64/Packages
+ 83db06df77825eb31a572711bc495fe6              617 main/binary-arm64/Packages.gz
+SHA1:
+ ef33f53e6f7c1ea9e7db0107d092729fb4cc22ee              880 main/binary-amd64/Packages
+ add314add0955ab6b07993a468acaf8967cc83b4              614 main/binary-amd64/Packages.gz
+ 7d0e108b5f01e07ed9e8dd4c76a1a641b0b33f09              880 main/binary-arm64/Packages
+ aed899ad398693ae30d006280a89928615829850              617 main/binary-arm64/Packages.gz
+SHA256:
+ c9d1c1f23bef9f584ec931fc61b31af892cec0c606eb4caa45046443ec92bcf6              880 main/binary-amd64/Packages
+ ec911f5ee963a5bdf860092e0cc82bc18d81ff99c32c592900ebf54f713a0807              614 main/binary-amd64/Packages.gz
+ e46a2fe2ea84e37d119f6aeae3092c22bb24f5648e772d5e3b2b5398e7038c01              880 main/binary-arm64/Packages
+ c77cfd109c3ddd8c91c7be41640d5121038ff8c096c78364fffe4994d1028e50              617 main/binary-arm64/Packages.gz
+SHA512:
+ afdccbc23ca6878b99786db6049c316cb5325ffffcefa445f511283c7eb89b7ec33bbadeb2cacef0026f27af82f925f7bf04982cfc1f7175edd87f3f507be047              880 main/binary-amd64/Packages
+ 63860171a9e687d01bdb0a0eddde6faa541c73d35165d09ca60bc19baa22bc8df8c1a51a8e477579081180f2bc0b61fa04b05aa1d3b4e7dd27a8cb92695d1bba              614 main/binary-amd64/Packages.gz
+ ed610ddd3ec78912315d5b3521ca2264c11de108cb1df1a3107ba702734aaea92550620523684125f1a1b28ee20a0f014f601d375e44e09ce14c847ef2b0717a              880 main/binary-arm64/Packages
+ 5e99ca2a075e6cdcf95b22ea995e31172304fba63b21e355eca7993145962d9d8c7007869a0b7801fb02c77dd7d1c2c914e930a66ea338c214f35acafd716637              617 main/binary-arm64/Packages.gz

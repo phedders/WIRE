@@ -1,0 +1,20 @@
+Package: wire
+Version: 1.2.2
+Architecture: amd64
+Maintainer: WIRE contributors <phedders@users.noreply.github.com>
+Installed-Size: 8992
+Filename: pool/main/w/wire/wire_1.2.2_amd64.deb
+Size: 3134636
+MD5sum: 80d4f9a678cbe73416d8ed83718cc1c2
+SHA1: 11e8f75b78e94079fe4c3ee2d12839d34c273654
+SHA256: ea208f57aff669be2856ad463e778d80aafbc6c45f51f3644e85a99badb8dbdc
+Section: utils
+Priority: optional
+Homepage: https://github.com/phedders/WIRE
+Description: Whole-system Inventory & Relationship Explorer
+ WIRE builds one directed flow map of a running Linux system: hardware bus
+ topology, driver modules, storage stacks, filesystems and mounts, network
+ interfaces and routes, TTYs, audio routing, systemd units and naming aliases.
+ It includes a CLI report, Bubble Tea TUI and a native Wayland/X11 desktop GUI.
+ The binary is statically linked and has no runtime library dependencies.
+
