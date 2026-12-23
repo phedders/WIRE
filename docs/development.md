@@ -124,6 +124,7 @@ packaging/                Linux packaging metadata and build scripts
   build-deb.sh            .deb builder (dpkg-deb, root-owned staging)
   build-rpm.sh            .rpm builder (rpmbuild)
   build-appimage.sh       AppImage builder (AppDir + appimagetool auto-download)
+  smoke-test.sh           package smoke tests (real installs on CI; extraction locally)
 
 .github/workflows/        GitHub Actions pipelines
   ci.yml                  test, vet, static build and CI package artifacts (amd64 + arm64)
@@ -753,8 +754,19 @@ make deb VERSION=1.1.0
 make rpm VERSION=1.1.0
 make appimage VERSION=1.1.0
 make checksums
+make smoke-packages VERSION=1.1.0 GOARCH=amd64   # build + smoke-test dist/
 make clean-dist
 ```
+
+`packaging/smoke-test.sh` (also run via `make smoke-packages`) checks
+`checksums.txt`, runs the static binary and each packaged `wire version`, and
+exercises a real `--no-commands --format mermaid` report from the binary inside
+each artifact. It validates the installed/extracted desktop file (with
+`desktop-file-validate` when available), icon and docs, and when run as root or
+with passwordless `sudo` it actually installs and removes the `.deb` and `.rpm`
+and checks the AppImage runtime via `--appimage-extract-and-run`. Without those
+privileges it extracts the `.deb`/`.rpm` payloads and tests them in a temporary
+directory, so the same script works locally.
 
 `make build` injects `Version` with
 `-ldflags "-X wire/internal/model.Version=$(VERSION)"`; the default `VERSION` is
@@ -768,6 +780,7 @@ make clean-dist
 | `appimage` | `wire-<version>-<appimage arch>.AppImage` (AppRun, desktop, icon, docs) |
 | `checksums` | `dist/checksums.txt` (SHA-256 of all `wire*` assets) |
 | `packages` | all of the above |
+| `smoke-packages` | `packages`, then runs `packaging/smoke-test.sh` against `dist/` |
 
 Version metadata accepts semantic tags like `v1.2.3` (`1.2.3` after stripping
 `v`). Hyphens in prerelease versions are mapped to `~` for Debian/RPM version
@@ -788,14 +801,17 @@ Package contents:
 
 - **`ci.yml`** runs on pushes to `main` and pull requests: `gofmt` check,
   `go test -count=1 ./...`, `go vet ./...`, static build, and amd64 + arm64
-  package builds uploaded as workflow artifacts (14-day retention).
-- **`release.yml`** runs on `v*` tags or manual **workflow_dispatch** with a
-  tag input:
+  package builds smoke-tested with `packaging/smoke-test.sh` and uploaded as
+  workflow artifacts (14-day retention).
+- **`release.yml`** runs on `v*` tags or manual **workflow_dispatch** with an
+  optional tag input (defaulting to the selected ref's tag):
   1. test/vet job runs first;
   2. matrix builds on `ubuntu-latest` (amd64) and `ubuntu-24.04-arm` (arm64):
-     installs `rpm`, `squashfs-tools`, `desktop-file-utils`, `zsync`, runs
-     `make packages VERSION=<tag without v>`, verifies `file`/`ldd`/`wire version`
-     and `sha256sum -c checksums.txt`, and uploads `dist/*`;
+     installs `rpm`, `squashfs-tools`, `desktop-file-utils`, runs
+     `make packages VERSION=<tag without v>`, smoke-tests the artifacts
+     (including real `.deb`/`.rpm` install-and-remove and AppImage execution),
+     verifies `file`/`ldd`/`wire version` and `sha256sum -c checksums.txt`, and
+     uploads `dist/*`;
   3. the release job downloads all artifacts and uses the preinstalled `gh` CLI
      with `GITHUB_TOKEN` (`contents: write`) to create or update the GitHub
      Release for the tag and upload every asset with `--clobber`.

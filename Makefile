@@ -7,7 +7,7 @@ APPIMAGETOOL ?=
 GOFLAGS := -trimpath
 LDFLAGS := -s -w -X wire/internal/model.Version=$(VERSION)
 
-.PHONY: all build static test vet run run-tui run-gui snapshot snapshots export clean fmt         package-bin deb rpm appimage packages checksums clean-dist
+.PHONY: all build static test vet run run-tui run-gui snapshot snapshots export clean fmt         package-bin deb rpm appimage packages smoke-packages checksums clean-dist
 
 all: build
 
@@ -94,6 +94,9 @@ checksums:
 
 packages: package-bin deb rpm appimage
 	$(MAKE) checksums DIST="$(DIST)"
+
+smoke-packages: packages
+	VERSION="$(VERSION)" GOARCH="$(GOARCH)" bash packaging/smoke-test.sh "$(DIST)" "$(VERSION)" "$(GOARCH)"
 
 clean-dist:
 	rm -rf $(DIST) build

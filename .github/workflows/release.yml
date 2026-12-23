@@ -81,6 +81,8 @@ jobs:
           echo "Building WIRE $version (${{ matrix.goarch }})"
       - name: Build static binary, deb, rpm and AppImage
         run: make packages GOARCH="${{ matrix.goarch }}" VERSION="$VERSION"
+      - name: Smoke-test packages
+        run: bash packaging/smoke-test.sh dist "$VERSION" "${{ matrix.goarch }}"
       - name: Verify static binary and packages
         run: |
           file bin/wire
