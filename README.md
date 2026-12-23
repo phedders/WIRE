@@ -319,6 +319,32 @@ desktop toolkit dependency. Packages include the `wire(1)` manual page
 locally with `make packages VERSION=1.2.2` (see the
 [development guide](docs/development.md#packaging-and-releases)).
 
+### APT and DNF package repositories
+
+Every release also updates the APT and RPM package repositories hosted on
+GitHub Pages at **<https://phedders.github.io/WIRE/>**. They contain `.deb`
+packages for `amd64`/`arm64` and `.rpm` packages for `x86_64`/`aarch64`, keep
+older versions available for rollback, and are rebuilt by GitHub Actions from
+the same release artifacts:
+
+```sh
+# Debian / Ubuntu (APT)
+curl -fsSL https://phedders.github.io/WIRE/apt/wire.list | sudo tee /etc/apt/sources.list.d/wire.list
+sudo apt update
+sudo apt install wire
+
+# Fedora / RHEL-family (DNF/YUM)
+sudo curl -fsSL -o /etc/yum.repos.d/wire.repo https://phedders.github.io/WIRE/wire.repo
+sudo dnf install wire
+```
+
+The repository page lists the exact commands, including the archive keyring
+when the APT repository is signed with the maintainer's `GPG_PRIVATE_KEY`
+secret. RPM packages are currently unsigned (`gpgcheck=0`). The repository
+contents are stored on the `gh-pages` branch; the workflow source is
+`packaging/repo/build-package-repo.sh` and the `repo` job in
+`.github/workflows/release.yml`.
+
 ### Container image (GHCR)
 
 GitHub Actions builds and pushes a multi-architecture (`linux/amd64` and

@@ -154,11 +154,12 @@ packaging/                Linux packaging metadata and build scripts
   build-rpm.sh            .rpm builder (rpmbuild)
   build-appimage.sh       AppImage builder (AppDir + appimagetool auto-download)
   smoke-test.sh           package smoke tests (real installs on CI; extraction locally)
+  repo/build-package-repo.sh  APT + DNF repository generator (gh-pages site tree)
   systemd/                example wire-snapshot.service + .timer for scheduled git history
 
 .github/workflows/        GitHub Actions pipelines
   ci.yml                  test, vet, static build and CI package artifacts (amd64 + arm64)
-  release.yml             tag/manual release build matrix + GitHub Releases publish
+  release.yml             tag/manual release build matrix, GitHub Releases and package repositories
   container.yml           multi-arch GHCR image build/push on main, tags and dispatch
 
 docs/                     user, GUI, TUI, development and internals docs
@@ -869,6 +870,50 @@ Package contents:
   `Depends` are required. `smoke-test.sh` checks `gzip -t` and the man page
   content after installing/extracting each package and in the AppDir.
 
+### APT and DNF package repositories
+
+`packaging/repo/build-package-repo.sh INCOMING_DIR SITE_DIR` merges release
+`.deb`/`.rpm` files from `INCOMING_DIR` into a package repository tree at
+`SITE_DIR`, preserving packages already there (older versions stay available).
+It uses `dpkg-scanpackages` + `apt-ftparchive` to create a signed/unsigned APT
+repository under `apt/` (flat `stable main` suite, `pool/main/w/wire/`,
+per-architecture `Packages`/`Packages.gz`, `Release`) and `createrepo_c` for
+RPM repositories under `rpm/x86_64/` and `rpm/aarch64/`. It also writes
+`apt/wire.list`, `wire.repo`, `index.html` and `.nojekyll`.
+
+- **Base URL** defaults to `https://<owner>.github.io/<repo>` (derived from
+  `GITHUB_REPOSITORY`); set `REPO_BASE_URL` to override, e.g. for a local test.
+- **Signing** is optional: set the `GPG_PRIVATE_KEY` Actions secret (armored
+  secret key; optionally `GPG_KEY_ID` and `GPG_PASSPHRASE`) to have the script
+  sign `Release` as `InRelease`/`Release.gpg`, export
+  `apt/wire-archive-keyring.gpg`/`.asc`, and emit a `signed-by=` source line.
+  Without the secret, `apt/wire.list` uses `[trusted=yes]`. RPM packages are
+  not GPG-signed and `wire.repo` sets `gpgcheck=0`.
+- **Local test** (needs `dpkg-dev`, `apt-utils` and `createrepo-c`):
+
+  ```sh
+  make deb rpm VERSION=1.2.2 GOARCH=amd64 DIST=/tmp/wire-incoming
+  VERSION=1.2.2 GITHUB_REPOSITORY=phedders/WIRE \
+    bash packaging/repo/build-package-repo.sh /tmp/wire-incoming /tmp/wire-site
+  python3 -m http.server 8099 --directory /tmp/wire-site
+  ```
+
+  The repository files then use `https://phedders.github.io/WIRE` unless
+  `REPO_BASE_URL=http://127.0.0.1:8099` is set; a local APT source line can
+  point at `http://127.0.0.1:8099/apt stable main` and DNF at
+  `http://127.0.0.1:8099/rpm/$basearch`.
+
+The `repo` job in `.github/workflows/release.yml` runs after the release job
+with `contents: write`, `pages: write` and `id-token: write`. It downloads the
+`wire-release-*` artifacts from both architectures, checks out the persistent
+`gh-pages` branch into a worktree (creating an orphan branch on first run),
+runs `build-package-repo.sh incoming site`, commits/pushes the updated site to
+`gh-pages`, then deploys the same tree with `actions/upload-pages-artifact` and
+`actions/deploy-pages` to the `github-pages` environment. GitHub Pages for the
+repository uses **Settings → Pages → Source: GitHub Actions**; the site is
+served at <https://phedders.github.io/WIRE/>. The `gh-pages` branch is the
+persistent package store (older `.deb`/`.rpm` files are kept across releases).
+
 ### Container image (GHCR)
 
 `Dockerfile` builds a static `wire` binary in a Go 1.26 build stage
@@ -919,9 +964,14 @@ to the repository via `org.opencontainers.image.source`.
      uploads `dist/*`;
   3. the release job downloads all artifacts and uses the preinstalled `gh` CLI
      with `GITHUB_TOKEN` (`contents: write`) to create or update the GitHub
-     Release for the tag and upload every asset with `--clobber`.
+     Release for the tag and upload every asset with `--clobber`;
+  4. the repo job (after `build` and `release`) rebuilds the APT and DNF
+     repositories from all downloaded artifacts, pushes the updated site to
+     `gh-pages` and deploys it to GitHub Pages.
 - Published assets: `wire-linux-amd64/arm64`, `.deb` (amd64/arm64), `.rpm`
   (x86_64/aarch64), `.AppImage` (x86_64/aarch64) and `checksums.txt`.
+- Package repositories: <https://phedders.github.io/WIRE/> (`apt/wire.list`,
+  `wire.repo`; packages retained on the `gh-pages` branch).
 
 To cut a release:
 

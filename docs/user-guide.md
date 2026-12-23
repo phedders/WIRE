@@ -53,6 +53,43 @@ The release binary is statically linked and stripped (`CGO_ENABLED=0`). It has
 no shared-library, C compiler, GTK/Qt, Cairo or display-server library
 dependency; the GUI draws its own frames and embeds its fonts.
 
+### APT and DNF package repositories
+
+GitHub Actions also publishes static package repositories for WIRE on GitHub
+Pages at <https://phedders.github.io/WIRE/> on every release. They carry both
+architectures of the release packages (`amd64`/`arm64` `.deb` and
+`x86_64`/`aarch64` `.rpm`), retain earlier versions, and can be used as normal
+package sources.
+
+**Debian / Ubuntu (APT):**
+
+```sh
+curl -fsSL https://phedders.github.io/WIRE/apt/wire.list | sudo tee /etc/apt/sources.list.d/wire.list
+sudo apt update
+sudo apt install wire
+```
+
+If the repository is signed (the maintainer configured the `GPG_PRIVATE_KEY`
+Actions secret), install the archive keyring first and use the generated
+`wire.list`, which contains `signed-by=/usr/share/keyrings/wire-archive-keyring.gpg`:
+
+```sh
+sudo curl -fsSL https://phedders.github.io/WIRE/apt/wire-archive-keyring.gpg \
+  -o /usr/share/keyrings/wire-archive-keyring.gpg
+```
+
+**Fedora / RHEL-family (DNF/YUM):**
+
+```sh
+sudo curl -fsSL -o /etc/yum.repos.d/wire.repo https://phedders.github.io/WIRE/wire.repo
+sudo dnf install wire
+```
+
+The RPM repository is unsigned (`gpgcheck=0`). The generated repository files
+(`apt/wire.list`, `wire.repo`, keyrings and `index.html`) and all packages live
+on the `gh-pages` branch and are served from the Pages site; the workflow runs
+in the `repo` job of `release.yml`.
+
 ### Container image (GHCR)
 
 GitHub Actions builds and publishes a multi-architecture (`linux/amd64`,
