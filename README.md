@@ -18,11 +18,12 @@ It answers the questions that normally require jumping between a dozen tools:
 - *Which audio node, JACK port or application stream is connected to this card?*
 - *What does this network interface feed, or what is it enslaved to?*
 
-WIRE is a **single static Go binary** with four ways to explore the same graph:
-a UTF-8 CLI report, a Bubble Tea TUI, a native Wayland/X11 desktop GUI, and
-machine-readable JSON, Graphviz DOT, Mermaid and Git-history exports. Snapshots
-can be committed as subsystem objects in a Git repository from cron or a systemd
-timer and replayed later with a searchable commit picker.
+WIRE is a **single static Go binary** with five ways to explore the same graph:
+a UTF-8 CLI report, a Bubble Tea TUI, a native Wayland/X11 desktop GUI, a
+password-protected local web UI, and machine-readable JSON, Graphviz DOT,
+Mermaid and Git-history exports. Snapshots can be committed as subsystem
+objects in a Git repository from cron or a systemd timer and replayed later
+with a searchable commit picker.
 
 **[Latest release](https://github.com/phedders/wire/releases/latest)** ·
 **[All releases](https://github.com/phedders/wire/releases)** ·
@@ -198,6 +199,27 @@ live driver-priority toggle (`m`) and the `/sys`-modeled subsystem zoom tree
 (`s`) in any 70×16+ terminal — handy over SSH. See the
 [TUI guide](docs/tui-guide.md), including the isolation stops, subsystem tree
 and driver-priority toggle.
+
+### Explore in a browser — Web UI
+
+`wire --web` serves the same interactive map on a local loopback web server,
+prints a unique one-time password to the terminal and opens your default
+browser. It needs no extra packages, display libraries or external assets:
+
+```sh
+wire --web               # random free port + one-time password in the terminal
+wire --web=8080          # bind 127.0.0.1:8080
+wire web                 # equivalent subcommand (--port N)
+wire --web --git /srv/wire-history   # browse a Git snapshot in the browser
+```
+
+The browser UI includes search, group chips, the **All/Data/Info** flow lens,
+**Linked**, isolation stops (Related, Direct, Dependencies, Only selected),
+spacing, pan/zoom, an inspector with attributes and clickable
+upstream/downstream walks, the full text report and text/JSON/DOT/Mermaid
+downloads. The server listens on `127.0.0.1` only and requires the printed
+password for every page and API request; see the
+[user guide](docs/user-guide.md#web-ui) for controls and security details.
 
 ### Read or pipe the report — CLI
 
@@ -477,6 +499,10 @@ wire gui --backend x11                  # force X11 (also works under Xwayland)
 wire gui --backend wayland              # force Wayland
 wire gui --git ./history                # start with the searchable commit picker
 wire tui --git ./history                # same picker in the terminal UI
+wire --web                              # local browser UI: random port + unique password
+wire --web=8080                         # local browser UI on 127.0.0.1:8080
+wire --web --git ./history              # inspect a Git snapshot in the browser
+wire web --no-commands                  # same web UI as a subcommand
 ```
 
 > Flags must come **before** positional arguments (`wire info --format json

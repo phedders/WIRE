@@ -20,6 +20,7 @@ use WIRE see the [User guide](user-guide.md).
 - [Extending renderers and output formats](#extending-renderers-and-output-formats)
 - [Working on the GUI](#working-on-the-gui)
 - [Working on the TUI](#working-on-the-tui)
+- [Working on the web UI](#working-on-the-web-ui)
 - [Debugging](#debugging)
 - [Documentation screenshots](#documentation-screenshots)
 - [Dependencies and licenses](#dependencies-and-licenses)
@@ -61,6 +62,7 @@ cmd/wire/                 CLI entry point and subcommands
   cmd_gui.go              `wire gui` flags -> internal/gui
   cmd_diff.go             `wire diff` command: compare two git snapshot commits
   cmd_tui.go              `wire tui` flags -> internal/tui
+  cmd_web.go              `wire web` and `--web[=PORT]` flag handling -> internal/web
 
 internal/model/           graph model shared by every front-end
   model.go                Node/Edge/Graph, indexing, search, flow helpers, groups, Subgraph
@@ -125,6 +127,14 @@ internal/tui/             Bubble Tea terminal UI
   help_scroll_test.go     help scrolling and search arrow navigation tests
   isolation_test.go       all isolation stops, Linked additive, Esc order, flow lens, flipped deps
   subsystem_test.go       live driver-priority toggle, subsystem tree/zoom/alias/intersection tests
+
+internal/web/             local browser UI (loopback HTTP server + embedded SPA)
+  web.go                  options, random password, sessions/login/logout, auth middleware, Host/CSP checks, API + export handlers, browser launch, Run
+  assets/index.html       single-page app shell (toolbar, chips, canvas, inspector, report modal)
+  assets/login.html       password form (html/template)
+  assets/app.css          dark theme, layout, inspector, modal and login styling
+  assets/app.js           graph indexing, client layout, canvas map, search, chips, flow lens, Linked/isolation, inspector, report/export, keyboard shortcuts
+  web_test.go             password generation, login/session/logout, API/export, security headers, Host validation, --no-aliases, random/fixed port binding, browser env
 
 internal/gui/             native desktop UI
   gui.go                  public Options / Run
@@ -259,6 +269,8 @@ What is covered:
 | `cmd/wire/cmd_diff_test.go` | `wire diff` JSON/text/DOT/Mermaid end-to-end with a temp history repo, ranges, and error exit codes |
 | `cmd/wire/cmd_exclude_test.go` | `--git-exclude` via `wire --format git` and `wire export --formats git`, manifest/loaded graph checks, invalid/non-git usage errors |
 | `cmd/wire/cmd_pager_test.go` | `--pager` with `--output` bypass, `--format git` rejection, `--pager=false` acceptance |
+| `cmd/wire/cmd_web_test.go` | `--web[=PORT]` optional port parsing, usage text, incompatible-flag errors, `wire web` validation and missing Git repo errors |
+| `internal/web/web_test.go` | Random password format/uniqueness, password normalisation, login/session/logout and cookie flags, auth-protected `/api/*`, graph/meta/report/export responses, CSP/security headers, Host-header rejection, `--no-aliases`, random and fixed port binding, `WIRE_NO_BROWSER`/`BROWSER` handling |
 | `internal/model/subgraph_test.go` | Subgraph copies visible nodes/attrs/edges, nil allow copies all, original graph untouched |
 | `internal/layout/layout_test.go` | Rank assignment (cycles, aliases), filtered layout, alias target-visibility pruning (storage+aliases vs aliases-only vs allow-map), spacing gap changes, adaptive per-tier spacing (crowded tiers expand, sparse tiers stay compact, cap/monotonicity, base multiplier), empty graph |
 | `internal/subsystem/subsystem_test.go` | Shared `/sys` tree counts, ID/path/parent lookup, ExpandAll/VisibleRows collapse, SetFor and FirstMatching |
@@ -627,6 +639,49 @@ Tests live in `internal/tui/linked_test.go`, `isolation_test.go`,
 with a synthetic graph).
 For visual checks, run inside tmux at a known size and capture
 `tmux capture-pane -p -e` (see below).
+
+## Working on the web UI
+
+`internal/web` embeds a dependency-free single-page app (`assets/index.html`,
+`app.css`, `app.js`) with `go:embed`. `web.go` serves it on `127.0.0.1` only:
+`--web`/`wire web --port 0` binds a random free port and generates a fresh
+16-character password (four groups of four, unambiguous alphabet, 93 bits),
+which is printed to the terminal; `BROWSER` can override the browser command
+and `WIRE_NO_BROWSER=1` disables auto-launch. The browser logs in via
+`POST /login`; successful logins get an in-memory `HttpOnly`, `SameSite=Strict`
+session token (12-hour TTL) and logout revokes it. Every app page and
+`/api/*` request requires that session; static CSS/JS assets are public and
+contain no snapshot data. Responses set a strict CSP, `nosniff`,
+`X-Frame-Options: DENY`, `Referrer-Policy: same-origin` and `no-store`;
+requests with non-loopback `Host` headers and cross-origin POSTs are rejected.
+
+Server endpoints:
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /`, `GET /login`, `POST /login`, `POST /logout` | Login flow and embedded app shell |
+| `GET /static/app.css`, `GET /static/app.js` | Embedded assets |
+| `GET /api/meta` | Version, host/snapshot metadata, group order/titles/colours/counts, kind glyphs, defaults (`no_aliases`, flow, spacing, groups) |
+| `GET /api/graph` | Complete graph JSON (same schema as `wire --format json`) |
+| `GET /api/report` | Plain text report respecting `--sections`, `--width`, `--no-aliases` |
+| `GET /api/export?format=text|json|dot|mermaid` | Attachment download generated from the preloaded graph/report |
+
+`app.js` builds its own client-side layered layout from each node's `rank`
+(barycenter sweeps, adaptive dense-tier spacing, spacing slider) and implements
+the same visibility rules as the GUI: group chips with alias-target pruning,
+All/Data/Info flow lens, Linked closure, and isolation stops (Related, Direct,
+Dependencies with module-provides handling and containment exclusion, Only).
+The canvas handles pan/wheel zoom/hover/click/double-click; the DOM inspector
+renders attributes and clickable upstream/downstream lists. Keep `app.js`
+free of third-party dependencies and escape data by using `textContent`
+(`el()` helper) rather than interpolating graph strings into HTML.
+
+`go test ./internal/web ./cmd/wire` covers the server, auth and flag paths.
+`app.js` syntax can be checked with `node --check internal/web/assets/app.js`;
+for an end-to-end browser check run `WIRE_NO_BROWSER=1 ./bin/wire --web
+--no-commands`, log in with the printed password, and exercise search, chips,
+Link/Isolate, the inspector, Report and Export (headless Chromium works via the
+DevTools protocol).
 
 ## Debugging
 

@@ -28,6 +28,9 @@ wire \- Whole-system Inventory & Relationship Explorer
 .B wire gui
 .RI [ flags ]
 .br
+.B wire web
+.RI [ flags ]
+.br
 .B wire version
 .br
 .B wire help
@@ -37,7 +40,8 @@ discovers the hardware, storage, filesystems, mounts, network interfaces and
 routes, TTYs, audio routing, kernel modules, systemd units, processes and
 naming aliases of a Linux system, joins them into one directed flow graph, and
 presents that graph as a text report, JSON, Graphviz DOT, Mermaid, a terminal
-UI or a native Wayland/X11 desktop window.
+UI, a native Wayland/X11 desktop window or a password-protected local browser
+UI.
 .PP
 Objects (nodes) are grouped into subsystems: hardware, boot, services,
 processes, storage, network, tty, filesystem, audio, modules and naming.
@@ -94,6 +98,17 @@ Open the interactive Bubble Tea terminal UI.
 .TP
 .B wire gui
 Open the native Wayland/X11 desktop GUI.
+.TP
+.B wire web
+Serve the interactive web UI on loopback and open a local browser.  Equivalent
+to
+.BR "wire \-\-web" ;
+accepts
+.BI "\-\-port " N
+plus the common collection and
+.BR \-\-git /\-\-commit
+options.  See
+.BR "WEB OPTIONS" .
 .TP
 .B wire version
 Print the WIRE version and JSON format version.
@@ -167,6 +182,36 @@ to a named file bypasses paging.  Not used with
 or
 .BR "wire export" .
 .TP
+.BI "\-\-web" [ =PORT ]
+Serve the interactive flow map on
+.BR 127.0.0.1:PORT
+and open a local browser; bare
+.B \-\-web
+or
+.B =0
+selects a random free port.  Prints the URL and a unique one-time password to
+the terminal.  Works with
+.BR \-\-git /\-\-commit ,
+.BR \-\-root ,
+.BR \-\-no\-commands ,
+.BR \-\-flip\-module\-chain ,
+.BR \-\-timeout ,
+.BR \-\-no\-aliases ,
+.B \-\-sections
+and
+.BR \-\-width .
+Not used with
+.BR \-\-output ,
+.BR \-\-pager ,
+non-text
+.BR \-\-format ,
+.BR \-\-git\-dir ,
+.B \-\-extra\-commands
+or
+.BR \-\-git\-exclude .
+See
+.BR "WEB OPTIONS" .
+.TP
 .BI "\-\-git\-dir " DIR
 Destination Git history repository for
 .BR "\-\-format git" .
@@ -209,9 +254,10 @@ Load a historical snapshot from the Git history repository
 .I DIR
 instead of scanning the live system.  Works with report, export,
 .BR info ,
-.B tui
+.BR tui ,
+.B gui
 and
-.BR gui .
+.BR web .
 Combine with
 .B \-\-commit
 to select a revision.
@@ -500,6 +546,70 @@ shows captured command outputs as text, Markdown, JSON, YAML or TOML; use
 .B t
 or the View chips to switch format, arrow keys to choose an output, PgUp/PgDn
 or wheel to scroll, and Esc to close.
+.SH WEB OPTIONS
+.B wire \-\-web
+and
+.B wire web
+start a loopback-only HTTP server
+.RB ( 127.0.0.1 )
+serving WIRE's interactive browser UI.  Each start generates a unique
+16-character password (displayed in four groups of four; hyphens are optional
+when typing) and prints it with the URL to the terminal.  The default browser
+is opened when a graphical session or
+.B BROWSER
+is available; set
+.B WIRE_NO_BROWSER=1
+to only print the URL and password.
+.TP
+.BI "\-\-port " N
+For
+.BR "wire web" ,
+bind TCP port
+.I N
+on 127.0.0.1; default 0 chooses a random free port.  Equivalent to
+.BR "\-\-web=" N .
+.TP
+.B "\-\-root, \-\-no\-commands, \-\-flip\-module\-chain, \-\-timeout, \-\-no\-aliases, \-\-sections, \-\-width"
+As for the report command; the text report in the web UI respects
+.BR \-\-sections ,
+.B \-\-width
+and
+.BR \-\-no\-aliases .
+.TP
+.BI "\-\-git " DIR ", \-\-commit " REF
+Load one snapshot from a Git history repository and show its commit in the UI
+header (default
+.BR HEAD ).
+.PP
+The browser opens on a password form.  A successful login sets an in-memory,
+.B HttpOnly
+and
+.B SameSite=Strict
+session cookie valid for 12 hours; Logout or stopping the server revokes
+sessions.  The app page and every
+.B /api/*
+endpoint require the session.  The server rejects non-loopback
+.B Host
+headers and cross-origin form posts, and sends a restrictive Content Security
+Policy and
+.BR Cache\-Control: " no\-store" .
+It is intended for local use; use SSH port forwarding instead of exposing the
+port.
+.PP
+The web UI provides a pan/zoom flow map canvas, search with a multi-match
+dropdown
+.RB ( / ),
+group chips, the All/Data/Info flow lens
+.RB ( f ),
+Linked
+.RB ( l ),
+isolation stops Off/Related/Direct/Dependencies/Only selected
+.RB ( i
+toggles Off and the last stop), a spacing slider, and an inspector with
+attributes plus clickable upstream/downstream flow lists.  Double-click centers
+an object.  Report opens the rendered text report; Export downloads text, JSON,
+Graphviz DOT or Mermaid.  Selecting a hidden object through search enables its
+group, and chips are suspended while isolation is active.
 .SH GIT HISTORY
 .SS Writing snapshots
 .B wire \-\-format git \-\-git\-dir REPO
@@ -627,6 +737,18 @@ Locate the Wayland compositor for
 Locate the X11 server for
 .BR "wire gui" .
 .TP
+.B WIRE_NO_BROWSER
+When non-empty, disables browser auto-launch for
+.BR "wire \-\-web" ;
+the URL and password are still printed.
+.TP
+.B BROWSER
+Browser command used by
+.BR "wire \-\-web" ;
+may be a colon-separated list of candidates.  Without
+.B BROWSER
+or a graphical session the URL is printed only.
+.TP
 .B WIRE_DEBUG=1
 Write diagnostics to standard error with a
 .B [wire gui]
@@ -710,6 +832,12 @@ wire tui \-\-git /srv/wire\-history
 wire tui
 wire gui \-\-backend x11 \-\-width 1600 \-\-height 1000
 wire gui \-\-snapshot /tmp/wire.png \-\-width 1440 \-\-height 900
+
+# Local browser UI (unique one-time password printed in the terminal)
+wire \-\-web
+wire \-\-web=8080
+wire web \-\-no\-commands
+wire \-\-web \-\-git /srv/wire\-history \-\-commit HEAD~1
 .fi
 .SH SECURITY AND PERMISSIONS
 Live collection reads sysfs, procfs, devfs, udev data and optional helper

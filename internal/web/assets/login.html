@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>WIRE — unlock web UI</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="login-body">
+  <main class="login-shell">
+    <form class="login-card" method="post" action="/login">
+      <div class="login-logo" aria-hidden="true">⬡</div>
+      <h1>WIRE <span class="login-lite">web UI</span></h1>
+      <p class="login-lede">Whole-system Inventory &amp; Relationship Explorer</p>
+      {{if .Error}}<div class="login-error" role="alert">{{.Error}}</div>{{end}}
+      <label for="password">Password from the terminal</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" autofocus required>
+      <button type="submit" class="login-btn">Unlock flow map</button>
+      <p class="login-note">This server listens on <code>127.0.0.1</code> only. The one-time password was printed when <code>wire --web</code> started; stop the process with <code>Ctrl+C</code> to invalidate it.</p>
+    </form>
+  </main>
+</body>
+</html>

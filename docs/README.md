@@ -4,13 +4,14 @@ WIRE (**Whole-system Inventory & Relationship Explorer**) builds one directed
 flow map of a running Linux system — BIOS/UEFI firmware and boot chain,
 devices, storage stacks, filesystems and mounts, network interfaces and
 addresses, TTYs, audio routing, kernel modules and naming aliases — and exposes
-it through a CLI, a TUI, a native GUI and machine-readable exports.
+it through a CLI, a TUI, a native GUI, a local browser UI and machine-readable
+exports.
 
 This directory contains the full documentation. Pick a starting point:
 
 | Document | Audience | What it covers |
 |---|---|---|
-| [User guide](user-guide.md) | Everyone | Installation, core concepts, every CLI command and output format, selectors, scanning and permissions, environment variables, troubleshooting and limits |
+| [User guide](user-guide.md) | Everyone | Installation, core concepts, every CLI command and output format, selectors, the local web UI, scanning and permissions, environment variables, troubleshooting and limits |
 | [GUI guide](gui-guide.md) | Desktop users | Window layout, complete mouse/keyboard reference, right-click menu, search dropdown, Linked/Isolate/combined modes, spacing slider, persistent settings, Wayland/X11 backends, snapshots and GUI troubleshooting |
 | [TUI guide](tui-guide.md) | Terminal users | Views (including Services), navigation, mouse support, searching, chooser, history, Linked/isolation stops, subsystem zoom tree, live driver priority, persistent settings, full/view export and key reference |
 | [Development guide](development.md) | Contributors | Repository layout, build and test loop, Make targets, conventions, adding collectors/rendering features, documentation screenshots and release steps |

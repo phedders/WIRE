@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>WIRE — flow map</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="app-body">
+  <div id="app" class="app" hidden>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-logo" aria-hidden="true">⬡</span>
+        <div class="brand-text">
+          <h1>WIRE <span id="version" class="version"></span></h1>
+          <div id="snapshot-line" class="brand-sub"></div>
+        </div>
+      </div>
+      <div class="hostline" id="hostline"></div>
+      <div class="top-actions">
+        <button id="btn-report" class="btn" type="button" title="Show the full text report">Report</button>
+        <div class="menu-wrap">
+          <button id="btn-export" class="btn" type="button" aria-haspopup="true" aria-expanded="false" title="Download the graph or report">Export ▾</button>
+          <div id="export-menu" class="menu" hidden>
+            <a href="/api/export?format=text" download>Text report (.txt)</a>
+            <a href="/api/export?format=json" download>JSON snapshot (.json)</a>
+            <a href="/api/export?format=dot" download>Graphviz DOT (.dot)</a>
+            <a href="/api/export?format=mermaid" download>Mermaid (.mmd)</a>
+          </div>
+        </div>
+        <form method="post" action="/logout">
+          <button class="btn ghost" type="submit" title="End this web session">Logout</button>
+        </form>
+      </div>
+    </header>
+
+    <section class="toolbar" aria-label="Map controls">
+      <div class="search-wrap">
+        <span class="search-icon" aria-hidden="true">⌕</span>
+        <input id="search" type="search" placeholder="Search objects  ( / )" autocomplete="off" spellcheck="false" aria-label="Search objects">
+        <div id="search-results" class="search-results" hidden></div>
+      </div>
+
+      <div class="seg" id="flow-seg" role="group" aria-label="Flow lens">
+        <button type="button" data-flow="all" class="active" title="Show data and info/alias flows">All</button>
+        <button type="button" data-flow="data" title="Show only data / logical flows">Data</button>
+        <button type="button" data-flow="info" title="Show only info / alias flows">Info</button>
+      </div>
+
+      <button id="btn-linked" class="btn toggle" type="button" title="Keep the selected object and its full relevant closure visible (l)">Linked</button>
+
+      <label class="select-wrap" title="Isolate the selected object">
+        <span>Isolate</span>
+        <select id="iso-select">
+          <option value="off">Off</option>
+          <option value="related">Related</option>
+          <option value="direct">Direct</option>
+          <option value="deps">Dependencies</option>
+          <option value="only">Only selected</option>
+        </select>
+      </label>
+
+      <label class="range-wrap" title="Spread or tighten the layout">
+        <span>Spacing</span>
+        <input id="spacing" type="range" min="0.4" max="2.5" step="0.05" value="1.6">
+      </label>
+
+      <div class="zoom-btns" role="group" aria-label="Zoom">
+        <button id="btn-fit" class="btn" type="button" title="Fit the visible map (0)">Fit</button>
+        <button id="btn-zin" class="btn icon" type="button" title="Zoom in (+)">+</button>
+        <button id="btn-zout" class="btn icon" type="button" title="Zoom out (−)">−</button>
+      </div>
+    </section>
+
+    <section class="chips" id="chips" aria-label="Object groups"></section>
+
+    <main class="main">
+      <div id="canvas-wrap" class="canvas-wrap">
+        <canvas id="canvas" aria-label="WIRE flow map"></canvas>
+        <div id="tooltip" class="tooltip" hidden></div>
+        <div id="empty-note" class="empty-note" hidden>No objects are visible in this scope.<br><span>Enable a group chip or turn isolation off.</span></div>
+        <div id="zoom-label" class="zoom-label"></div>
+      </div>
+      <aside id="inspector" class="inspector" aria-label="Object inspector">
+        <div id="insp-empty" class="insp-empty">
+          <div class="insp-empty-icon">⌁</div>
+          <p>Select an object on the map or use search to inspect its attributes and flows.</p>
+        </div>
+        <div id="insp-body" hidden></div>
+      </aside>
+    </main>
+
+    <footer class="statusbar">
+      <span id="status" class="status-text"></span>
+      <span class="hints">Drag to pan · wheel to zoom · click to inspect · <kbd>/</kbd> search · <kbd>Esc</kbd> clear</span>
+    </footer>
+  </div>
+
+  <div id="report-modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="report-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="report-title">WIRE text report</h2>
+        <div class="modal-actions">
+          <button id="btn-copy-report" class="btn" type="button">Copy</button>
+          <a class="btn" href="/api/export?format=text" download>Download</a>
+          <button id="btn-close-report" class="btn ghost" type="button">Close</button>
+        </div>
+      </div>
+      <pre id="report-text" class="report-text"></pre>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

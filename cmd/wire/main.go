@@ -1,6 +1,6 @@
 // Command wire examines a Linux system and produces a flow map of devices,
-// aliases and mappings as UTF-8 text, JSON, Graphviz DOT, Mermaid, a TUI or a
-// native Wayland/X11 desktop window.
+// aliases and mappings as UTF-8 text, JSON, Graphviz DOT, Mermaid, a TUI, a
+// native Wayland/X11 desktop window or a local browser UI.
 package main
 
 import (
@@ -33,6 +33,7 @@ USAGE
                                    compare two snapshot commits (text/json/dot/mermaid)
   wire tui [flags]                 interactive terminal UI
   wire gui [flags]                 native Wayland/X11 window
+  wire web [flags]                 local browser UI (alias for wire --web)
   wire version
   wire help
 
@@ -46,6 +47,12 @@ REPORT / EXPORT FORMATS
 
 COMMON FLAGS
   --format, -f FORMAT     text | json | dot | mermaid | git   (report; default text)
+  --web[=PORT]            serve the interactive flow map on 127.0.0.1:PORT
+                          and open a local browser; bare --web (or =0) picks a
+                          random free port and prints a unique one-time password
+                          to the terminal. Works with --git/--commit, --root,
+                          --no-commands, --flip-module-chain, --no-aliases,
+                          --sections and --width. Not with --output/--pager.
   --output, -o FILE       write output to FILE instead of stdout
   --pager[=MODE]          page stdout: bare/auto picks glow for Markdown, else
                           $PAGER/less -R/more (only on a terminal); also glow,
@@ -89,6 +96,17 @@ DIFF FLAGS
   --color MODE            auto | always | never             (default auto)
   --pager[=MODE]          page stdout with glow/less/$PAGER (see COMMON FLAGS)
   FROM [TO]               commits/refs to compare; TO defaults to HEAD; FROM..TO accepted
+
+WEB MODE
+  wire --web starts the web UI on 127.0.0.1 with a random free port and a
+  unique password printed to the terminal, and opens the default browser when
+  a graphical session is available (set WIRE_NO_BROWSER=1 to skip, BROWSER to
+  override). wire --web=8080 binds port 8080; wire web [--port N] is the same
+  mode. The browser UI offers the flow map, search, group chips, All/Data/Info
+  flow lens, Linked, isolation stops, spacing, an object inspector with
+  upstream/downstream walks, the full text report and text/JSON/DOT/Mermaid
+  exports. The server listens on loopback only and requires the password for
+  every page and API request.
 
 TUI / GUI
   See 'wire tui --help' and 'wire gui --help'.
@@ -168,6 +186,8 @@ func run(args []string) int {
 			return cmdTUI(args[1:])
 		case "gui", "window":
 			return cmdGUI(args[1:])
+		case "web":
+			return cmdWeb(args[1:])
 		case "report", "map":
 			return cmdReport(args[1:])
 		}
@@ -338,6 +358,8 @@ func cmdReport(args []string) int {
 	fs.StringVar(outPath, "o", "", "write output to file (shorthand)")
 	pagerOpt := &optionalStringFlag{}
 	fs.Var(pagerOpt, "pager", "page stdout with glow/less/$PAGER: --pager[=auto|glow|less|more|always|never|COMMAND]")
+	webOpt := &optionalPortFlag{}
+	fs.Var(webOpt, "web", "serve the web UI on 127.0.0.1:PORT and open a browser (bare --web picks a random port)")
 	gitDir := fs.String("git-dir", "", "destination git repository for --format git (or use --output)")
 	extraCommands := fs.String("extra-commands", "", "file or directory of shell command lists to run and save with --format git")
 	extraTimeout := fs.Int("extra-timeout", 30, "per-command timeout in seconds for --extra-commands")
@@ -366,6 +388,38 @@ func cmdReport(args []string) int {
 	if f == "" {
 		fmt.Fprintf(os.Stderr, "wire: unknown format %q (want text, json, dot, mermaid or git)\n", *format)
 		return 2
+	}
+	if webOpt.set {
+		if f != "text" {
+			fmt.Fprintf(os.Stderr, "wire: --web cannot be combined with --format %q (want text)\n", *format)
+			return 2
+		}
+		if strings.TrimSpace(*outPath) != "" {
+			fmt.Fprintln(os.Stderr, "wire: --web is not used with --output")
+			return 2
+		}
+		if pagerRequested(pagerOpt) {
+			fmt.Fprintln(os.Stderr, "wire: --web is not used with --pager")
+			return 2
+		}
+		if strings.TrimSpace(*extraCommands) != "" {
+			fmt.Fprintln(os.Stderr, "wire: --extra-commands is only used with --format git")
+			return 2
+		}
+		if strings.TrimSpace(*gitExclude) != "" {
+			fmt.Fprintln(os.Stderr, "wire: --git-exclude is only used with --format git")
+			return 2
+		}
+		if strings.TrimSpace(*gitDir) != "" {
+			fmt.Fprintln(os.Stderr, "wire: --git-dir is only used with --format git")
+			return 2
+		}
+		g, snap, err := loadWebGraph(*gitRepo, *gitCommit, *root, *noCommands, *flipModuleChain, *timeout)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "wire:", err)
+			return 1
+		}
+		return startWebUI(g, snap, webOpt.port, *noAliases, *sections, *width, *flipModuleChain, "")
 	}
 	if f == "git" {
 		if pagerRequested(pagerOpt) {

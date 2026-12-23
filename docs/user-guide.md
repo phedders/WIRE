@@ -496,6 +496,7 @@ the current direction. The same setting can be chosen at startup with
 | `wire diff --git DIR [flags] <from> [<to>]` | Compare two snapshot commits: added/removed/changed nodes and edges (aliases: `compare`) |
 | `wire tui [flags]` | Interactive terminal UI |
 | `wire gui [flags]` | Native Wayland/X11 window. Alias: `window` |
+| `wire web [flags]` | Local password-protected browser UI (same mode as `wire --web[=PORT]`; `--port N`) |
 | `wire version`, `--version` | Print version and JSON format version |
 | `wire help`, `--help`, `-h` | Print top-level usage |
 
@@ -505,6 +506,7 @@ the current direction. The same setting can be chosen at startup with
 |---|---|---|
 | `-f`, `--format FORMAT` | `text` | `text`, `json`, `dot`, `mermaid` or `git` (aliases: `txt`/`report`/`utf8`, `gv`/`graphviz`, `mmd`/`md`) |
 | `-o`, `--output FILE` | stdout | Write output to `FILE`; `-` means stdout. Parent directories are created. For `git`, the destination repo when `--git-dir` is unset |
+| `--web[=PORT]` | — | Serve the browser UI on `127.0.0.1:PORT` and open a local browser; bare `--web` or `--web=0` picks a random free port and prints a unique one-time password. Works with `--git`/`--commit`, `--root`, `--no-commands`, `--flip-module-chain`, `--timeout`, `--no-aliases`, `--sections` and `--width`; not with `--output`, `--pager`, non-text `--format`, `--git-dir`, `--extra-commands` or `--git-exclude` |
 | `--git-dir DIR` | — | Destination Git repository for `--format git` (overrides `--output`) |
 | `--extra-commands PATH` | — | For `--format git`: run commands listed in a file or a directory of command-list files and commit their output under `extras/` |
 | `--extra-timeout SECONDS` | `30` | Per-command timeout for `--extra-commands` |
@@ -1123,6 +1125,76 @@ flow lens and driver priority are saved on exit and restored next launch
 [Persistent settings](tui-guide.md#persistent-settings)). See the
 [TUI guide](tui-guide.md).
 
+### Web UI
+
+`wire --web` starts WIRE's interactive browser front-end on a loopback-only HTTP
+server, opens the default browser when a graphical session is available, and
+prints the URL and a unique one-time password to the terminal:
+
+```sh
+wire --web                 # random free port + password
+wire --web=8080            # fixed port 127.0.0.1:8080
+wire web                   # equivalent subcommand; --port 8080
+wire --web --git /srv/wire-history --commit HEAD~1
+wire --web --no-commands --no-aliases --sections boot,storage --width 120
+```
+
+```text
+  WIRE web UI  http://127.0.0.1:43123/
+  Password     aB3d-E5fG-hJ7k-Lm9n
+
+  Opening the local browser… Enter the password above to unlock the UI.
+  Listening on 127.0.0.1 only. Press Ctrl+C to stop.
+```
+
+The browser opens on a password form; enter the password printed in the
+terminal. A new random 16-character password is generated on every start (shown
+in four groups; hyphens are optional when typing). Sessions last 12 hours or
+until **Logout** / `Ctrl+C`. The server binds to `127.0.0.1` only, rejects
+non-loopback `Host` headers and cross-origin form posts, and requires the
+session cookie for the app page and all `/api/*` endpoints. Static app
+assets are served without secrets. Set `WIRE_NO_BROWSER=1` to skip launching a
+browser (for example on a headless host or when using SSH port forwarding);
+`BROWSER` overrides the browser command (it may be a colon-separated list).
+
+The web UI includes:
+
+- **Flow map canvas:** pan by dragging the background, zoom with the mouse
+  wheel or **+**/**−**/**Fit**, click an object to inspect it, double-click to
+  center it, and hover for a tooltip. **Spacing** (0.40×–2.50×) relayouts the
+  map with adaptive dense-tier expansion.
+- **Search (`/`):** multi-match dropdown over labels, IDs, titles, attributes
+  and kinds; `↑`/`↓` move through results, `Enter` selects, `Esc` clears.
+  Selecting a hidden object auto-enables its group.
+- **Group chips:** Hardware, Boot & BIOS, Services, Processes, Storage,
+  Network, TTY & Serial, Filesystems, Audio, Modules and Aliases; defaults
+  match the GUI (Modules/Services/Processes/Aliases off, Aliases hidden with
+  `--no-aliases`). Chips are suspended while isolation is active.
+- **Flow lens:** **All**, **Data** and **Info** (alias) flows; shortcut `f`
+  cycles them. **Linked** (`l`) keeps the selected object's full relevant
+  closure visible even when its groups are off.
+- **Isolation:** **Off**, **Related** (full closure), **Direct** (immediate
+  neighbours), **Dependencies** (backing data-only chain: devices, buses and
+  driver modules, excluding parent mounts/aliases) and **Only selected**.
+  `i` toggles Off ↔ last stop; `Esc` clears search, then turns isolation off,
+  then Linked.
+- **Inspector:** group/kind/status badges, node ID, all attributes and
+  clickable **Upstream** and **Downstream** flow lists in the active lens.
+  Buttons center the object, toggle Linked/isolation, or copy its ID.
+- **Report and export:** **Report** opens the rendered text report (limited by
+  `--sections`/`--width`, aliases respecting `--no-aliases`); **Export**
+  downloads the text report, JSON snapshot, Graphviz DOT or Mermaid from
+  `/api/export?format=…`.
+- **Snapshots:** `--web` accepts `--git DIR [--commit REF]` and displays the
+  snapshot commit in the header; `--root`, `--no-commands`,
+  `--flip-module-chain` and `--timeout` control collection exactly as in other
+  modes.
+
+`--web` cannot be combined with `--output`, `--pager`, `--format` other than
+`text`, `--git-dir`, `--extra-commands` or `--git-exclude`. The server is
+intended for local use; use SSH port forwarding rather than exposing the port,
+and stop the process with `Ctrl+C` when finished.
+
 ## Boot and BIOS information
 
 WIRE collects firmware, system-identity and boot data into the **Boot & BIOS**
@@ -1283,6 +1355,8 @@ is hidden:
 | `TERM=dumb` | CLI | Disables automatic ANSI colour |
 | `WAYLAND_DISPLAY`, `WAYLAND_SOCKET`, `XDG_RUNTIME_DIR` | GUI | Locate the Wayland compositor |
 | `DISPLAY` | GUI | Locate the X11 server |
+| `BROWSER` | Web | Browser command for `wire --web` (colon-separated list allowed) |
+| `WIRE_NO_BROWSER=1` | Web | Do not launch a browser from `wire --web`; URL and password are still printed |
 | `WIRE_DEBUG=1` | GUI | Write backend/setup diagnostics to stderr with a `[wire gui]` prefix |
 | `WIRE_SNAPSHOT_GROUPS` | `gui --snapshot` | `all` or comma list of `hw,boot,services,processes,storage,net,tty,fs,audio,modules,aliases` (`svc`, `procs`/`pids` accepted) |
 | `WIRE_SNAPSHOT_SELECT` | `gui --snapshot` | Node ID to select (also enables its group if needed) |
@@ -1336,6 +1410,9 @@ on top of that base (the slider tooltip reports the resulting adaptive scale).
 | `wire info` says multiple objects match | Use an exact node ID (`blk:sda`), full `/dev` path, UUID, IP or mountpoint shown in the candidate list |
 | Piped report has no colour | `auto` mode disables ANSI when stdout is not a TTY. Use `--color always` |
 | `wire --format json` includes aliases despite `--no-aliases` | Expected: `--no-aliases` affects text output only |
+| `wire --web=PORT` says address already in use | Choose another port, use bare `wire --web` for a random free port, or stop the process using that port |
+| `wire --web` does not open a browser | No graphical session or browser launcher found; open the printed URL manually (or set `BROWSER=...`). `WIRE_NO_BROWSER=1` intentionally disables auto-open |
+| Browser shows the password form again | Session expired/restarted, or the server was restarted (a new password is printed each start); enter the current terminal password |
 | `wire export` files missing | Check the positional `DIR`/`--dir` argument and permissions; each written path is reported on stdout |
 | Snapshot env vars do nothing | They only apply together with `wire gui --snapshot FILE` |
 | TUI shows “needs at least 70×16 cells” | Enlarge the terminal; the TUI refuses to draw an unusable layout below that size |
