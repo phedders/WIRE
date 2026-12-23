@@ -26,6 +26,7 @@ timer and replayed later with a searchable commit picker.
 
 **[Latest release](https://github.com/phedders/wire/releases/latest)** ·
 **[All releases](https://github.com/phedders/wire/releases)** ·
+**[Package repositories](https://phedders.github.io/WIRE/)** ·
 **[Container image](https://github.com/phedders/WIRE/pkgs/container/wire)** ·
 **[Documentation](docs/README.md)** ·
 **[User guide](docs/user-guide.md)** ·
@@ -319,31 +320,74 @@ desktop toolkit dependency. Packages include the `wire(1)` manual page
 locally with `make packages VERSION=1.2.2` (see the
 [development guide](docs/development.md#packaging-and-releases)).
 
-### APT and DNF package repositories
+### APT and RPM package repositories
 
-Every release also updates the APT and RPM package repositories hosted on
-GitHub Pages at **<https://phedders.github.io/WIRE/>**. They contain `.deb`
-packages for `amd64`/`arm64` and `.rpm` packages for `x86_64`/`aarch64`, keep
-older versions available for rollback, and are rebuilt by GitHub Actions from
-the same release artifacts:
+WIRE ships hosted Debian/Ubuntu (APT) and Fedora/RHEL-family (DNF/YUM)
+repositories at **<https://phedders.github.io/WIRE/>**. Every release updates
+them automatically from the same `.deb` and `.rpm` artifacts attached to the
+GitHub release, so `apt upgrade` and `dnf upgrade` pick up new versions.
+Earlier versions stay in the repository for rollback or version pinning.
+
+| Repository | URL | Architectures |
+|---|---|---|
+| APT source line (`wire.list`) | `https://phedders.github.io/WIRE/apt/wire.list` | `amd64`, `arm64` |
+| APT repository base | `https://phedders.github.io/WIRE/apt` (`stable main`) | `amd64`, `arm64` |
+| APT archive keyring (if signed) | `https://phedders.github.io/WIRE/apt/wire-archive-keyring.gpg` | — |
+| DNF/YUM repo file (`wire.repo`) | `https://phedders.github.io/WIRE/wire.repo` | `x86_64`, `aarch64` |
+| DNF/YUM repository base | `https://phedders.github.io/WIRE/rpm/$basearch` | `x86_64`, `aarch64` |
+| Landing page with copy-paste commands | `https://phedders.github.io/WIRE/` | — |
+
+**Debian / Ubuntu (APT):**
 
 ```sh
-# Debian / Ubuntu (APT)
-curl -fsSL https://phedders.github.io/WIRE/apt/wire.list | sudo tee /etc/apt/sources.list.d/wire.list
-sudo apt update
-sudo apt install wire
+# Add the repository
+curl -fsSL https://phedders.github.io/WIRE/apt/wire.list \
+  | sudo tee /etc/apt/sources.list.d/wire.list
 
-# Fedora / RHEL-family (DNF/YUM)
-sudo curl -fsSL -o /etc/yum.repos.d/wire.repo https://phedders.github.io/WIRE/wire.repo
-sudo dnf install wire
+# If the repository is signed, also install its archive keyring first
+# (the generated wire.list selects it with signed-by=...):
+sudo curl -fsSL https://phedders.github.io/WIRE/apt/wire-archive-keyring.gpg \
+  -o /usr/share/keyrings/wire-archive-keyring.gpg
+
+sudo apt update
+sudo apt install wire        # installs /usr/bin/wire and the wire(1) man page
+wire version
 ```
 
-The repository page lists the exact commands, including the archive keyring
-when the APT repository is signed with the maintainer's `GPG_PRIVATE_KEY`
-secret. RPM packages are currently unsigned (`gpgcheck=0`). The repository
-contents are stored on the `gh-pages` branch; the workflow source is
-`packaging/repo/build-package-repo.sh` and the `repo` job in
-`.github/workflows/release.yml`.
+**Fedora / RHEL / Rocky / AlmaLinux (DNF/YUM):**
+
+```sh
+sudo curl -fsSL -o /etc/yum.repos.d/wire.repo https://phedders.github.io/WIRE/wire.repo
+sudo dnf install wire
+wire version
+```
+
+**How the repositories are laid out and maintained:**
+
+- **APT:** a flat `stable main` suite under `apt/` with
+  `dists/stable/main/binary-amd64/` and `binary-arm64/` `Packages` indexes,
+  `Release`, and signed `InRelease`/`Release.gpg` files when signing is
+  enabled; packages live in `apt/pool/main/w/wire/`. `apt/wire.list` contains
+  either `[signed-by=/usr/share/keyrings/wire-archive-keyring.gpg]` (signed) or
+  `[trusted=yes]` (unsigned).
+- **RPM:** per-architecture repositories under `rpm/x86_64/` and
+  `rpm/aarch64/` with `createrepo_c`-generated `repodata/` metadata;
+  `wire.repo` points `baseurl` at `https://phedders.github.io/WIRE/rpm/$basearch`.
+- **Signing:** the APT repository is GPG-signed when the repository defines the
+  `GPG_PRIVATE_KEY` Actions secret (optionally `GPG_KEY_ID` and
+  `GPG_PASSPHRASE`); without it, `wire.list` uses `[trusted=yes]`. RPM packages
+  are currently unsigned and `wire.repo` sets `gpgcheck=0`.
+- **Automation:** the `repo` job in `.github/workflows/release.yml` runs after
+  the release build, merges both architecture artifacts with
+  `packaging/repo/build-package-repo.sh`, commits the updated site to the
+  persistent `gh-pages` branch, and deploys it to GitHub Pages. The repository
+  is live at <https://phedders.github.io/WIRE/>.
+- **Verification:** the package contents and `wire version` output are
+  smoke-tested in the release workflow; `sha256sum` checksums for the raw
+  release assets remain available on the GitHub release page.
+- Maintainer details (local repository builds, signing secrets and Pages setup)
+  are in the
+  [development guide](docs/development.md#apt-and-dnf-package-repositories).
 
 ### Container image (GHCR)
 
