@@ -57,6 +57,7 @@ Optional tools for docs and manual verification:
 cmd/wire/                 CLI entry point and subcommands
   main.go                 argument dispatch, report/export/info, help text
   cmd_gui.go              `wire gui` flags -> internal/gui
+  cmd_diff.go             `wire diff` command: compare two git snapshot commits
   cmd_tui.go              `wire tui` flags -> internal/tui
 
 internal/model/           graph model shared by every front-end
@@ -90,11 +91,17 @@ internal/render/          output formats
   json.go                 JSON snapshot
   dot.go                  Graphviz DOT
   mermaid.go              Mermaid flowchart
+  diff.go                 text/JSON/DOT/Mermaid snapshot diff renderers
   render_test.go          renderer tests
+  diff_test.go            diff text/JSON/DOT/Mermaid output tests
 
 internal/gitstore/        git history format and --git input
   gitstore.go             snapshot.json + subsystems/*.json encode/load, git plumbing, commit listing
   gitstore_test.go        encode/round-trip, history/rev selection, bare/preserved files, staged-change safety
+
+internal/diff/            snapshot comparison model
+  diff.go                 Compare, field/edge change detection, summaries, group counts
+  diff_test.go            added/removed/changed nodes/edges/attrs, rank ignore, nil/identical graphs
 
 internal/tui/             Bubble Tea terminal UI
   model.go                model, update, view, list/search/chooser/sys/focus modes, priority flip
@@ -228,6 +235,9 @@ What is covered:
 | `internal/collect/systemd_test.go` | Unit-file parsing, dependency edges (Requires/Wants/BindsTo/WantedBy/wants dirs), mount-unit links, status/attrs and systemctl/parser helpers |
 | `internal/collect/processes_test.go` | Rooted `/proc` process tree parsing (status/comm/cmdline/cgroup), user lookup, state/cgroup helpers, process-tree edges and service -> root-process links via cgroup/ControlGroup/MainPID with `process_count` |
 | `internal/gitstore/gitstore_test.go` | Encode/round-trip of manifest + subsystem JSON, cross-group edge ownership, git commit history and revision loading, worktree cleanliness, preservation of unrelated files, bare repos, staged-change rejection, invalid/non-WIRE commits |
+| `internal/diff/diff_test.go` | Node/edge added/removed/changed detection, attribute and multi-line fields, edge kind changes, rank ignored, group counts, nil/identical graphs |
+| `internal/render/diff_test.go` | Diff text sections/multi-line values/colors, JSON schema, DOT/Mermaid classes/context and edge styles |
+| `cmd/wire/cmd_diff_test.go` | `wire diff` JSON/text/DOT/Mermaid end-to-end with a temp history repo, ranges, and error exit codes |
 | `internal/model/subgraph_test.go` | Subgraph copies visible nodes/attrs/edges, nil allow copies all, original graph untouched |
 | `internal/layout/layout_test.go` | Rank assignment (cycles, aliases), filtered layout, alias target-visibility pruning (storage+aliases vs aliases-only vs allow-map), spacing gap changes, adaptive per-tier spacing (crowded tiers expand, sparse tiers stay compact, cap/monotonicity, base multiplier), empty graph |
 | `internal/subsystem/subsystem_test.go` | Shared `/sys` tree counts, ID/path/parent lookup, ExpandAll/VisibleRows collapse, SetFor and FirstMatching |

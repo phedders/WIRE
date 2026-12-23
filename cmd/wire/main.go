@@ -27,6 +27,8 @@ USAGE
   wire [report] [flags]            UTF-8 flow map to stdout (default)
   wire export [flags] [DIR]        write text, JSON, DOT, Mermaid or Git snapshot files
   wire info [flags] <query>        inspect one object and its flows
+  wire diff [flags] --git DIR <from> [<to>]
+                                   compare two snapshot commits (text/json/dot/mermaid)
   wire tui [flags]                 interactive terminal UI
   wire gui [flags]                 native Wayland/X11 window
   wire version
@@ -66,6 +68,13 @@ EXPORT FLAGS
   --prefix NAME           file prefix (default wire)
   --formats LIST          text,json,dot,mermaid,git (default all four; git must
                           be selected alone)
+
+DIFF FLAGS
+  --git DIR               history repository containing both commits (required)
+  --format, -f FORMAT     text | json | dot | mermaid       (default text)
+  --output, -o FILE       write output to FILE instead of stdout
+  --color MODE            auto | always | never             (default auto)
+  FROM [TO]               commits/refs to compare; TO defaults to HEAD; FROM..TO accepted
 
 TUI / GUI
   See 'wire tui --help' and 'wire gui --help'.
@@ -111,7 +120,9 @@ TUI / GUI
   'wire --format git --git-dir /path/to/repo'; explore them later with
   'wire --git /path/to/repo [--commit REF]' for reports and info, or
   'wire tui|gui --git /path/to/repo' to open the searchable commit picker
-  (reopen it with h; a History header button appears in the GUI).
+  (reopen it with h; a History header button appears in the GUI). Compare two
+  commits with 'wire diff --git /path/to/repo FROM TO' (text, JSON, DOT or
+  Mermaid).
 
 FLOW DIRECTION
   upstream   ← where an object comes from: hardware, backing devices, lower
@@ -137,6 +148,8 @@ func run(args []string) int {
 			return cmdExport(args[1:])
 		case "info", "show", "inspect":
 			return cmdInfo(args[1:])
+		case "diff", "compare":
+			return cmdDiff(args[1:])
 		case "tui":
 			return cmdTUI(args[1:])
 		case "gui", "window":

@@ -800,14 +800,48 @@ for schema/round-trip checks.
   selection/search/isolation/Linked/subsystem-zoom/module flip while keeping
   view preferences.
 
+### Snapshot diff (`internal/diff`, `render/diff.go`, `cmd_diff.go`)
+
+`internal/diff.Compare(fromMeta, toMeta, fromGraph, toGraph)` builds a
+`diff.Report`:
+
+- nodes matched by ID: `Nodes.Added`, `Nodes.Removed`, and `Nodes.Changed`
+  (`NodeChange` with `Before`/`After` and `Changes []{Field,From,To}`). Fixed
+  fields `kind`, `group`, `label`, `title`, `subtitle`, `status` and sorted
+  attribute keys (`attr.<key>`) are compared; `rank` and all other fields are
+  ignored. Only changed nodes with at least one field difference are emitted.
+- edges matched by identity `edgeIdentity = from\0to\0class\0label`: added,
+  removed, and changed (`EdgeChange` with `kind` change only). Added/removed
+  edges are sorted by identity+kind; nodes by ID.
+- `Summary` holds the six counts; `GroupCounts()` returns per-group node
+  deltas in canonical `GroupOrder`; `NodeFor(id, fromSide)` resolves endpoint
+  nodes from unexported context maps (kept out of JSON) for DOT/Mermaid
+  context nodes; `Empty()` handles identical reports.
+
+`render.DiffText`, `DiffJSON`, `DiffDOT` and `DiffMermaid` render the report.
+Text prints snapshot headers, summary, per-group deltas and non-empty
+added/removed/changed node and edge sections with green/red/amber markers;
+multi-line attribute values use `from:`/`to:` blocks. DOT emits `digraph
+wire_diff` with `diff-added`/`diff-removed`/`diff-changed` classes and grey
+context nodes; Mermaid emits `flowchart LR` with matching `classDef`s and
+per-edge `linkStyle` colours.
+
+`cmd/wire/cmd_diff.go` (`wire diff`, alias `compare`) requires `--git DIR`,
+accepts `<from> [<to>]` (TO defaults to `HEAD`) or `<from>..<to>`/`...`
+ranges, loads both commits with `gitstore.Load`, builds snapshot metadata
+(commit hash/short/subject/date and graph host/kernel/OS/generator/generated
+time/node/edge counts), and renders text/JSON/DOT/Mermaid to stdout or
+`--output`. Unknown revisions exit 1; usage errors exit 2.
+
 ## CLI dispatch
 
 `cmd/wire/main.go`:
 
 - `main` → `run(args)` → `os.Exit`.
 - `run` handles top-level `help`/`--help`/`-h`, `version`/`--version`, and
-  subcommands `export`, `info` (aliases `show`, `inspect`), `tui`, `gui`/`window`,
-  `report`/`map`; otherwise treats args as a report invocation.
+  subcommands `export`, `info` (aliases `show`, `inspect`), `diff`/`compare`,
+  `tui`, `gui`/`window`, `report`/`map`; otherwise treats args as a report
+  invocation.
 - `collectGraph(root, noCommands, timeoutSec)` calls `collect.Collect` then
   `layout.AssignRanks`. `loadGraph(gitRepo, gitCommit, ...)` loads
   `gitstore.Load` when `--git` is non-empty and otherwise calls
@@ -838,6 +872,9 @@ for schema/round-trip checks.
   Multiple matches with exactly one exact match resolve to it; otherwise list
   candidates and exit 3. Output is text detail or a JSON `{node, upstream,
   downstream, warnings}` object; neighbours use `FlowAll`.
+- `cmdDiff` (`cmd_diff.go`) loads two git snapshots via `gitstore.Load`,
+  compares them with `internal/diff`, and renders `render.DiffText`/`DiffJSON`/
+  `DiffDOT`/`DiffMermaid` to `--output`/stdout.
 - `cmdGUI` and `cmdTUI` (`cmd_gui.go`, `cmd_tui.go`) parse flags, convert to
   package `Options`, and map errors to exit code 1.
 

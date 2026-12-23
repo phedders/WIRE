@@ -60,7 +60,9 @@ timer and replayed later with a searchable commit picker.
   history efficiently and scripts can query it with `git show`/`jq`. Load any
   commit with `--git REPO` (and `--commit REF`); the GUI and TUI start with a
   searchable list of commits to jump to when `--commit` is omitted, and can
-  reopen it with `h` or the **History** button.
+  reopen it with `h` or the **History** button. `wire diff --git REPO FROM [TO]`
+  compares two snapshots and reports added/removed/changed nodes and edges
+  (text, JSON, DOT or Mermaid).
 - **Remembers preferences.** GUI group chips, flow lens, base spacing, driver
   priority and window size are saved to `$XDG_CONFIG_HOME/wire/gui.json`; TUI
   tab, alias visibility, flow lens and driver priority are saved to
@@ -210,6 +212,11 @@ wire --git /srv/wire-history --commit v1.0.0~10 info blk:sda
 wire gui --git /srv/wire-history
 wire tui --git /srv/wire-history
 
+# Compare two snapshots (text, JSON, DOT or Mermaid)
+wire diff --git /srv/wire-history HEAD~1 HEAD
+wire diff --git /srv/wire-history --format json HEAD~1..HEAD | jq '.summary'
+wire diff --git /srv/wire-history --format dot HEAD~10 HEAD | dot -Tsvg -o diff.svg
+
 # Scripts can read one subsystem directly from Git
 git -C /srv/wire-history show HEAD:subsystems/storage.json | \
   jq -r '.nodes[] | select(.kind=="disk") | .label'
@@ -328,7 +335,9 @@ wire --format json > snapshot.json      # complete machine-readable snapshot
 wire --format dot > map.dot             # dot -Tsvg map.dot -o map.svg
 wire --format mermaid > map.mmd         # paste into a Mermaid renderer
 wire --format git --git-dir ./history   # commit snapshot as subsystem objects
+wire diff --git ./history HEAD~1 HEAD   # added/removed/changed nodes + edges
 wire --git ./history --format json      # read a historical snapshot back
+wire diff --git ./history HEAD~1 HEAD   # compare two snapshot commits
 wire export --no-aliases ./out          # txt + json + dot + mmd in one pass
 
 wire info /dev/dm-3                     # inspect one object and its flows

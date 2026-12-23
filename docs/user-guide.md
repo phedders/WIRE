@@ -415,6 +415,7 @@ the current direction. The same setting can be chosen at startup with
 | `wire [report] [flags]` | UTF-8 flow report to stdout (default). Alias: `wire report`, `wire map` |
 | `wire export [flags] [DIR]` | Write text, JSON, DOT, Mermaid or Git snapshot files |
 | `wire info [flags] <query>` | Inspect one object and its immediate flows. Aliases: `show`, `inspect` |
+| `wire diff --git DIR [flags] <from> [<to>]` | Compare two snapshot commits: added/removed/changed nodes and edges (aliases: `compare`) |
 | `wire tui [flags]` | Interactive terminal UI |
 | `wire gui [flags]` | Native Wayland/X11 window. Alias: `window` |
 | `wire version`, `--version` | Print version and JSON format version |
@@ -697,6 +698,55 @@ git -C /srv/wire-history show HEAD~1:subsystems/network.json | jq '.edges[] | se
 If the repository has no commits or the selected commit has no `snapshot.json`,
 the command exits with an error. WIRE snapshots are read-only history: use
 `wire --git` to inspect them, and `--format git` to commit new live snapshots.
+
+### Comparing commits (`wire diff`)
+
+`wire diff` compares two snapshot commits and reports what changed:
+
+```sh
+wire diff --git /srv/wire-history HEAD~1 HEAD
+wire diff --git /srv/wire-history --format json HEAD~1..HEAD | jq '.summary'
+wire diff --git /srv/wire-history --format dot HEAD~24 HEAD | dot -Tsvg -o diff.svg
+wire diff --git /srv/wire-history --format mermaid --output diff.mmd HEAD~24 HEAD
+```
+
+Usage and flags:
+
+```text
+wire diff --git DIR [flags] <from> [<to>]
+wire diff --git DIR [flags] <from>..<to>      # .. or ... ranges are accepted
+
+  --git DIR               history repository containing both commits (required)
+  --format, -f FORMAT     text | json | dot | mermaid       (default text)
+  --output, -o FILE       write output to FILE instead of stdout
+  --color MODE            auto | always | never             (default auto)
+```
+
+- `TO` defaults to `HEAD` when only one revision is given. Flags must precede
+  revisions, like every WIRE command (`wire diff --format json --git REPO A B`).
+- Nodes are matched by ID. A node is **added** when only in `to`, **removed**
+  when only in `from`, and **changed** when any of `kind`, `group`, `label`,
+  `title`, `subtitle`, `status` or an attribute value differs. Attribute
+  changes use field names `attr.<key>`; layout-derived `rank` is ignored.
+- Edges are matched by identity `(from, to, class, label)`; added/removed
+  edges are classified directly and an edge whose `kind` changed is reported as
+  changed (`kind: old → new`).
+- Text output prints commits, snapshot metadata, a count summary with per-group
+  node deltas, then `NODES ADDED/REMOVED/CHANGED` and
+  `EDGES ADDED/REMOVED/CHANGED` sections (colour: green/red/amber markers;
+  multi-line attribute values are shown as `from:`/`to:` blocks). If the
+  snapshots are identical it prints `No differences between the two snapshots.`
+- JSON output has `from`/`to` snapshot metadata, `summary` counts, and
+  `nodes`/`edges` objects each with `added`, `removed` and `changed` arrays.
+  Node changes include `before`, `after` and a `changes` list of
+  `{field, from, to}`; edge changes include `before`, `after` and `changes`.
+  Unchanged nodes referenced by changed edges are available to graph renderers
+  but are not emitted as extra JSON fields.
+- DOT and Mermaid outputs draw only changed nodes/edges plus grey context
+  endpoints: added nodes/edges green, removed red, changed amber; removed and
+  changed edges are dashed/dotted.
+- Unknown revisions or a repository without snapshot commits fail with exit
+  code `1`; missing `--git`, missing/extra revisions or bad formats exit `2`.
 
 ## File export
 
