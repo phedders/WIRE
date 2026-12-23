@@ -1,0 +1,410 @@
+// Command wire examines a Linux system and produces a flow map of devices,
+// aliases and mappings as UTF-8 text, JSON, Graphviz DOT, Mermaid, a TUI or a
+// native Wayland/X11 desktop window.
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"wire/internal/collect"
+	"wire/internal/layout"
+	"wire/internal/model"
+	"wire/internal/render"
+)
+
+const usageText = `WIRE — Whole-system Inventory & Relationship Explorer
+Device, alias & mapping flow map for Linux
+
+USAGE
+  wire [report] [flags]            UTF-8 flow map to stdout (default)
+  wire export [flags] [DIR]        write text, JSON, DOT and Mermaid files
+  wire info [flags] <query>        inspect one object and its flows
+  wire tui [flags]                 interactive terminal UI
+  wire gui [flags]                 native Wayland/X11 window
+  wire version
+  wire help
+
+REPORT / EXPORT FORMATS
+  text      UTF-8 flow report with trees, tables and alias index (default)
+  json      complete machine-readable snapshot (nodes, edges, attrs, summary)
+  dot       Graphviz DOT digraph (rankdir=LR; dashed = alias/info edges)
+  mermaid   Mermaid flowchart LR (solid = data, dotted = alias/info)
+
+COMMON FLAGS
+  --format, -f FORMAT     text | json | dot | mermaid       (report; default text)
+  --output, -o FILE       write output to FILE instead of stdout
+  --color MODE            auto | always | never             (default auto)
+  --no-aliases            hide alias index and alias lines in text reports
+  --sections LIST         comma-separated text sections: storage,network,tty,
+                          audio,filesystems,dm,modules,aliases
+  --width N               wrap width for text reports (default 110)
+  --root DIR              inspect an alternate filesystem root (testing)
+  --no-commands           do not run optional helpers (pw-dump, pactl, ip, ...)
+  --timeout SECONDS       timeout for optional helper commands (default 4)
+
+EXPORT FLAGS
+  --dir DIR               output directory (default wire-export)
+  --prefix NAME           file prefix (default wire)
+  --formats LIST          text,json,dot,mermaid (default all four)
+
+TUI / GUI
+  See 'wire tui --help' and 'wire gui --help'.
+  GUI: click any object; Upstream/Downstream (u/d) walk the graph; 'f' switches
+  All/Data/Info. The 'Linked' selector (l) keeps the selected object and every
+  object relevant to it (full upstream + downstream closure) visible even when
+  their group chips are off; the 'Isolate' toolbar chip / inspector button (i)
+  shows ONLY the selected object and its direct links. Linked and Isolate
+  combine: with both on, Isolate shows only the full relevant closure. Drag the
+  footer Spacing slider (or use [ / ]; \ resets) to tighten or spread the
+  layout from 0.40x to 2.50x.
+  TUI: the same flow walk with u/d/f, l linked selector, i isolate, / search.
+
+FLOW DIRECTION
+  upstream   ← where an object comes from: hardware, backing devices, lower
+               interfaces, module dependencies, and names/aliases that refer to it
+  downstream → what it provides or resolves to: filesystems, mounts, upper
+               interfaces, addresses, consuming streams, and alias targets
+`
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "help", "--help", "-h":
+			fmt.Print(usageText)
+			return 0
+		case "version", "--version":
+			fmt.Printf("wire %s (format %d)\n", model.Version, model.FormatVersion)
+			return 0
+		case "export":
+			return cmdExport(args[1:])
+		case "info", "show", "inspect":
+			return cmdInfo(args[1:])
+		case "tui":
+			return cmdTUI(args[1:])
+		case "gui", "window":
+			return cmdGUI(args[1:])
+		case "report", "map":
+			return cmdReport(args[1:])
+		}
+	}
+	return cmdReport(args)
+}
+
+func collectGraph(root string, noCommands bool, timeoutSec int) *model.Graph {
+	opts := collect.Options{Root: root, DisableCommands: noCommands}
+	if timeoutSec > 0 {
+		opts.CommandTimeout = time.Duration(timeoutSec) * time.Second
+	}
+	g := collect.Collect(opts)
+	layout.AssignRanks(g)
+	return g
+}
+
+func autoColor(mode string) bool {
+	switch strings.ToLower(mode) {
+	case "always", "yes", "on", "true":
+		return true
+	case "never", "no", "off", "false":
+		return false
+	}
+	if os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
+		return false
+	}
+	st, err := os.Stdout.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice != 0
+}
+
+func normalizeFormat(f string) string {
+	switch strings.ToLower(strings.TrimSpace(f)) {
+	case "", "text", "txt", "tree", "report", "utf8", "utf-8":
+		return "text"
+	case "json":
+		return "json"
+	case "dot", "gv", "graphviz":
+		return "dot"
+	case "mermaid", "mmd", "md":
+		return "mermaid"
+	}
+	return ""
+}
+
+func renderFormat(g *model.Graph, format string, textOpt render.TextOptions) ([]byte, error) {
+	switch normalizeFormat(format) {
+	case "text":
+		return []byte(render.Text(g, textOpt)), nil
+	case "json":
+		return render.JSON(g)
+	case "dot":
+		return []byte(render.DOT(g)), nil
+	case "mermaid":
+		return []byte(render.Mermaid(g)), nil
+	}
+	return nil, fmt.Errorf("unknown format %q (want text, json, dot or mermaid)", format)
+}
+
+func writeOutput(outPath string, data []byte) error {
+	if outPath == "" || outPath == "-" {
+		_, err := os.Stdout.Write(data)
+		return err
+	}
+	if dir := filepath.Dir(outPath); dir != "." && dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(outPath, data, 0o644)
+}
+
+func cmdReport(args []string) int {
+	fs := flag.NewFlagSet("wire report", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	fs.Usage = func() { fmt.Fprintf(os.Stderr, "Usage: wire [report] [flags]\n\nFlags:\n"); fs.PrintDefaults() }
+	format := fs.String("format", "text", "output format: text, json, dot, mermaid")
+	fs.StringVar(format, "f", "text", "output format (shorthand)")
+	outPath := fs.String("output", "", "write output to file (default stdout)")
+	fs.StringVar(outPath, "o", "", "write output to file (shorthand)")
+	colorMode := fs.String("color", "auto", "colorize output: auto, always, never")
+	noAliases := fs.Bool("no-aliases", false, "hide alias index and alias lines in text output")
+	sections := fs.String("sections", "", "comma-separated text sections to show")
+	width := fs.Int("width", 110, "wrap width for text output")
+	root := fs.String("root", "", "alternate filesystem root")
+	noCommands := fs.Bool("no-commands", false, "do not run optional helper commands")
+	timeout := fs.Int("timeout", 4, "timeout in seconds for helper commands")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "wire: unexpected argument %q\n", fs.Arg(0))
+		return 2
+	}
+	f := normalizeFormat(*format)
+	if f == "" {
+		fmt.Fprintf(os.Stderr, "wire: unknown format %q (want text, json, dot or mermaid)\n", *format)
+		return 2
+	}
+	g := collectGraph(*root, *noCommands, *timeout)
+	textOpt := render.TextOptions{
+		Color:       autoColor(*colorMode) && f == "text",
+		Width:       *width,
+		ShowAliases: !*noAliases,
+	}
+	if *sections != "" {
+		for _, s := range strings.Split(*sections, ",") {
+			if s = strings.TrimSpace(s); s != "" {
+				textOpt.Sections = append(textOpt.Sections, s)
+			}
+		}
+	}
+	data, err := renderFormat(g, f, textOpt)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "wire:", err)
+		return 1
+	}
+	if err := writeOutput(*outPath, data); err != nil {
+		fmt.Fprintln(os.Stderr, "wire:", err)
+		return 1
+	}
+	return 0
+}
+
+func cmdExport(args []string) int {
+	fs := flag.NewFlagSet("wire export", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	fs.Usage = func() {
+		fmt.Fprintf(os.Stderr, "Usage: wire export [flags] [DIR]\n\nFlags:\n")
+		fs.PrintDefaults()
+	}
+	dir := fs.String("dir", "wire-export", "output directory")
+	prefix := fs.String("prefix", "wire", "output filename prefix")
+	formats := fs.String("formats", "text,json,dot,mermaid", "comma-separated formats to export")
+	colorMode := fs.String("color", "never", "colorize text export: auto, always, never")
+	noAliases := fs.Bool("no-aliases", false, "hide alias index and alias lines in text export")
+	width := fs.Int("width", 110, "wrap width for text export")
+	root := fs.String("root", "", "alternate filesystem root")
+	noCommands := fs.Bool("no-commands", false, "do not run optional helper commands")
+	timeout := fs.Int("timeout", 4, "timeout in seconds for helper commands")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	outDir := *dir
+	if fs.NArg() > 0 {
+		outDir = fs.Arg(0)
+	}
+	if fs.NArg() > 1 {
+		fmt.Fprintln(os.Stderr, "wire export: too many arguments")
+		return 2
+	}
+	want := map[string]bool{}
+	for _, f := range strings.Split(*formats, ",") {
+		f = normalizeFormat(f)
+		if f == "" {
+			fmt.Fprintf(os.Stderr, "wire export: unknown format in %q\n", *formats)
+			return 2
+		}
+		want[f] = true
+	}
+	g := collectGraph(*root, *noCommands, *timeout)
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		fmt.Fprintln(os.Stderr, "wire export:", err)
+		return 1
+	}
+	textOpt := render.TextOptions{Color: autoColor(*colorMode), Width: *width, ShowAliases: !*noAliases}
+	exts := map[string]string{"text": ".txt", "json": ".json", "dot": ".dot", "mermaid": ".mmd"}
+	order := []string{"text", "json", "dot", "mermaid"}
+	for _, f := range order {
+		if !want[f] {
+			continue
+		}
+		data, err := renderFormat(g, f, textOpt)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "wire export:", err)
+			return 1
+		}
+		path := filepath.Join(outDir, *prefix+exts[f])
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, "wire export:", err)
+			return 1
+		}
+		abs, _ := filepath.Abs(path)
+		fmt.Printf("wrote %s (%d bytes)\n", abs, len(data))
+	}
+	return 0
+}
+
+type infoOutput struct {
+	Node       *model.Node    `json:"node"`
+	Upstream   []infoNeighbor `json:"upstream"`
+	Downstream []infoNeighbor `json:"downstream"`
+	Warnings   []string       `json:"warnings,omitempty"`
+}
+
+type infoNeighbor struct {
+	Node *model.Node `json:"node"`
+	Edge *model.Edge `json:"edge"`
+}
+
+func cmdInfo(args []string) int {
+	fs := flag.NewFlagSet("wire info", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	fs.Usage = func() {
+		fmt.Fprintf(os.Stderr, "Usage: wire info [flags] <id | name | uuid | path | ip | mountpoint | search>\n\nFlags:\n")
+		fs.PrintDefaults()
+	}
+	format := fs.String("format", "text", "text or json")
+	fs.StringVar(format, "f", "text", "text or json (shorthand)")
+	colorMode := fs.String("color", "auto", "colorize text output: auto, always, never")
+	root := fs.String("root", "", "alternate filesystem root")
+	noCommands := fs.Bool("no-commands", false, "do not run optional helper commands")
+	timeout := fs.Int("timeout", 4, "timeout in seconds for helper commands")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() == 0 {
+		fmt.Fprintln(os.Stderr, "wire info: a query is required")
+		return 2
+	}
+	q := strings.Join(fs.Args(), " ")
+	g := collectGraph(*root, *noCommands, *timeout)
+	matches := matchNodes(g, q)
+	if len(matches) == 0 {
+		fmt.Fprintf(os.Stderr, "wire info: no object matches %q\n", q)
+		return 1
+	}
+	if len(matches) > 1 {
+		// If there is an exact match, use it; otherwise list candidates.
+		var exact []*model.Node
+		for _, n := range matches {
+			if strings.EqualFold(n.ID, q) || strings.EqualFold(n.Label, q) || strings.EqualFold(n.Attrs["dev"], q) || strings.EqualFold(n.Title, q) {
+				exact = append(exact, n)
+			}
+		}
+		if len(exact) == 1 {
+			matches = exact
+		} else {
+			fmt.Fprintf(os.Stderr, "%d objects match %q:\n", len(matches), q)
+			for i, n := range matches {
+				if i >= 30 {
+					fmt.Fprintf(os.Stderr, "  … and %d more\n", len(matches)-i)
+					break
+				}
+				fmt.Fprintf(os.Stderr, "  %-8s %-46s %s\n", n.Kind, n.ID, n.Label)
+			}
+			fmt.Fprintln(os.Stderr, "Use a more specific query (an exact id, /dev path, UUID, IP or mountpoint).")
+			return 3
+		}
+	}
+	n := matches[0]
+	if strings.EqualFold(*format, "json") {
+		up := g.Upstream(n.ID, model.FlowAll)
+		down := g.Downstream(n.ID, model.FlowAll)
+		out := infoOutput{Node: n}
+		for _, x := range up {
+			out.Upstream = append(out.Upstream, infoNeighbor{x.Node, x.Edge})
+		}
+		for _, x := range down {
+			out.Downstream = append(out.Downstream, infoNeighbor{x.Node, x.Edge})
+		}
+		b, _ := json.MarshalIndent(out, "", "  ")
+		fmt.Println(string(b))
+		return 0
+	}
+	fmt.Print(render.Detail(g, n, autoColor(*colorMode)))
+	return 0
+}
+
+// matchNodes finds nodes by exact ID, label, dev path or attribute, then falls
+// back to a general search.
+func matchNodes(g *model.Graph, q string) []*model.Node {
+	q = strings.TrimSpace(q)
+	if q == "" {
+		return nil
+	}
+	ql := strings.ToLower(q)
+	var exact []*model.Node
+	var partial []*model.Node
+	for _, n := range g.Nodes {
+		dev := strings.ToLower(n.Attrs["dev"])
+		if strings.ToLower(n.ID) == ql || strings.ToLower(n.Label) == ql || dev == ql || "/dev/"+ql == dev ||
+			strings.ToLower(n.Attrs["kernel"]) == ql || strings.ToLower(n.Attrs["dm_name"]) == ql ||
+			strings.ToLower(n.Attrs["title"]) == ql || strings.ToLower(n.Title) == ql || strings.ToLower(n.Attrs["mountpoint"]) == ql ||
+			strings.ToLower(n.Attrs["uuid"]) == ql || strings.ToLower(n.Attrs["partuuid"]) == ql ||
+			strings.ToLower(n.Attrs["pv_uuid"]) == ql || strings.ToLower(n.Attrs["address"]) == ql ||
+			strings.ToLower(n.Attrs["mac"]) == ql {
+			exact = append(exact, n)
+			continue
+		}
+		for _, k := range []string{"uuid", "partuuid", "address", "mac", "mountpoints", "pv_uuid", "dm_uuid"} {
+			if v := n.Attrs[k]; v != "" && (strings.EqualFold(v, q) || strings.Contains(strings.ToLower(v), ql)) {
+				partial = append(partial, n)
+				break
+			}
+		}
+	}
+	if len(exact) > 0 {
+		return exact
+	}
+	if len(partial) > 0 {
+		return partial
+	}
+	return g.Search(q)
+}
