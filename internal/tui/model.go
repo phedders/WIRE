@@ -13,6 +13,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"wire/internal/collect"
+	"wire/internal/diff"
+	"wire/internal/extras"
 	"wire/internal/gitstore"
 	"wire/internal/layout"
 	"wire/internal/model"
@@ -104,12 +106,29 @@ type tuiModel struct {
 	chooseItems []model.Neighbor
 	chooseIndex int
 
-	gitRepo        string
-	gitCommit      string
-	historyCommits []gitstore.Commit
-	historyQuery   string
-	historySel     int
-	historyOffset  int
+	gitRepo         string
+	gitCommit       string
+	historyCommits  []gitstore.Commit
+	historyQuery    string
+	historySel      int
+	historyOffset   int
+	historyBase     string
+	historyDiffPick bool
+
+	extras           []extras.Data
+	extrasSel        int
+	extrasFormat     string
+	extrasScroll     int
+	extrasListOffset int
+	extrasLayoutKey  string
+	extrasLines      []string
+	extrasVisible    int
+
+	diffReport  *diff.Report
+	diffScroll  int
+	diffVisible int
+	diffLines   []string
+	diffWidth   int
 
 	sysExpanded map[string]bool
 	sysCursor   string
@@ -126,7 +145,7 @@ type tuiModel struct {
 // loadTUIInput loads either a live collection or a Git history snapshot.
 // openPicker is true when --git was given without an explicit --commit, so
 // the TUI should start in the searchable commit picker.
-func loadTUIInput(opts Options) (g *model.Graph, commits []gitstore.Commit, currentCommit string, openPicker bool, err error) {
+func loadTUIInput(opts Options) (g *model.Graph, commits []gitstore.Commit, currentCommit string, extraData []extras.Data, openPicker bool, err error) {
 	if strings.TrimSpace(opts.GitRepo) == "" {
 		copts := collect.Options{Root: opts.Root, DisableCommands: opts.NoCommands, FlipModuleChain: opts.FlipModuleChain}
 		if opts.TimeoutSeconds > 0 {
@@ -134,31 +153,31 @@ func loadTUIInput(opts Options) (g *model.Graph, commits []gitstore.Commit, curr
 		}
 		g = collect.Collect(copts)
 		layout.AssignRanks(g)
-		return g, nil, "", false, nil
+		return g, nil, "", nil, false, nil
 	}
 	commits, err = gitstore.ListCommits(opts.GitRepo)
 	if err != nil {
-		return nil, nil, "", false, err
+		return nil, nil, "", nil, false, err
 	}
 	rev := strings.TrimSpace(opts.GitCommit)
 	openPicker = rev == ""
 	if rev == "" {
 		if len(commits) == 0 {
-			return nil, nil, "", false, fmt.Errorf("git repository %s has no snapshots", opts.GitRepo)
+			return nil, nil, "", nil, false, fmt.Errorf("git repository %s has no snapshots", opts.GitRepo)
 		}
 		rev = commits[0].Hash
 	}
 	loaded, err := gitstore.Load(opts.GitRepo, rev)
 	if err != nil {
-		return nil, nil, "", false, err
+		return nil, nil, "", nil, false, err
 	}
-	return loaded.Graph, commits, loaded.Commit.Hash, openPicker, nil
+	return loaded.Graph, commits, loaded.Commit.Hash, append([]extras.Data(nil), loaded.Extras...), openPicker, nil
 }
 
 func run(opts Options) error {
 	start := time.Now()
 	opts = applyTUISettings(opts)
-	g, commits, currentCommit, openPicker, err := loadTUIInput(opts)
+	g, commits, currentCommit, extraData, openPicker, err := loadTUIInput(opts)
 	if err != nil {
 		return err
 	}
@@ -167,6 +186,7 @@ func run(opts Options) error {
 		m.gitRepo = opts.GitRepo
 		m.gitCommit = currentCommit
 		m.historyCommits = commits
+		m.extras = extraData
 		if openPicker {
 			m.openHistory()
 		} else if c := m.currentHistoryCommit(); c != nil {
@@ -867,6 +887,10 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateSys(msg)
 		case "history":
 			return m.updateHistory(msg)
+		case "extras":
+			return m.updateExtras(msg)
+		case "diff":
+			return m.updateDiff(msg)
 		case "search":
 			return m.updateSearch(msg)
 		}
@@ -901,6 +925,10 @@ func (m *tuiModel) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "h":
 		m.openHistory()
+	case "x":
+		m.openExtras()
+	case "D", "shift+d":
+		m.openHistoryForDiff()
 	case "up", "k":
 		if idx := m.indexOfSelected(); idx > 0 {
 			m.selected = m.visible[idx-1].ID
@@ -1567,6 +1595,12 @@ func (m *tuiModel) refresh() {
 			m.historyCommits = commits
 		}
 		m.g = loaded.Graph
+		m.extras = append([]extras.Data(nil), loaded.Extras...)
+		m.extrasLayoutKey = ""
+		m.extrasLines = nil
+		if m.extrasSel >= len(m.extras) {
+			m.extrasSel = 0
+		}
 		layout.AssignRanks(m.g)
 		m.initDur = time.Since(start)
 		if m.g.Node(m.selected) == nil {
@@ -1753,7 +1787,17 @@ func (m *tuiModel) View() string {
 		ctx += "   " + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fbbf24")).Render("subsystem zoom ↑↓ ←→ Enter zoom Esc cancel")
 	}
 	if m.mode == "history" {
-		ctx += "   " + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fbbf24")).Render("history: type to filter ↑↓ Enter load Esc close")
+		hint := "history: type to filter ↑↓ Enter load Esc close"
+		if m.historyDiffPick {
+			hint = "history: choose commit for diff · Enter show · Ctrl+B base · Esc cancel"
+		} else {
+			hint = "history: type to filter ↑↓ Enter load · Ctrl+D diff · Esc close"
+		}
+		ctx += "   " + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fbbf24")).Render(hint)
+	} else if m.mode == "extras" {
+		ctx += "   " + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fbbf24")).Render("extra data: ↑↓ output · t format · PgUp/PgDn scroll · Esc close")
+	} else if m.mode == "diff" {
+		ctx += "   " + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fbbf24")).Render("diff: ↑↓ PgUp/PgDn scroll · Esc close")
 	} else if m.gitRepo != "" {
 		short := m.gitCommit
 		if len(short) > 8 {
@@ -1778,63 +1822,69 @@ func (m *tuiModel) View() string {
 
 	// Left pane: object list.
 	var leftLines []string
-	listTitle := fmt.Sprintf(" Objects · %s · %d shown ", tabs[m.tabIndex].label, len(m.visible))
-	if m.subsystemID != "" {
-		path := m.subsystemPath()
-		if path == "" {
-			path = m.subsystemID
-		}
-		prefix := "Subsystem"
-		switch {
-		case m.isolated() && m.linked:
-			prefix = fmt.Sprintf("Isolation (%s) + Linked + Subsystem", tuiIsoShort(m.isolation))
-		case m.isolated():
-			prefix = fmt.Sprintf("Isolation (%s) + Subsystem", tuiIsoShort(m.isolation))
-		case m.linked:
-			prefix = "Linked + Subsystem"
-		}
-		listTitle = fmt.Sprintf(" %s · %s · %d shown ", prefix, path, len(m.visible))
-		if m.query != "" {
-			listTitle += fmt.Sprintf("· filter %q ", m.query)
-		}
-	} else if m.linked || m.isolated() {
-		label := m.selected
-		if sn := m.g.Node(m.selected); sn != nil {
-			label = sn.Label
-		}
-		switch {
-		case m.isolated() && m.linked:
-			listTitle = fmt.Sprintf(" Isolation (%s) + Linked · %s · %d relevant shown ", tuiIsoShort(m.isolation), label, maxInt(0, len(m.visible)-1))
-		case m.isolated():
-			listTitle = fmt.Sprintf(" Isolation (%s) · %s · %d shown ", tuiIsoShort(m.isolation), label, len(m.visible))
-		default:
-			listTitle = fmt.Sprintf(" Linked selector · %s · %d relevant shown ", label, maxInt(0, len(m.visible)-1))
-		}
-	} else if m.query != "" {
-		listTitle = fmt.Sprintf(" Objects · %s · filter %q · %d shown ", tabs[m.tabIndex].label, m.query, len(m.visible))
-	}
-	leftLines = append(leftLines, lipgloss.NewStyle().Bold(true).Foreground(accent).Render(ansi.Truncate(listTitle, leftW, "…")))
-	m.ensureListVisible()
-	if len(m.visible) == 0 {
-		leftLines = append(leftLines, lipgloss.NewStyle().Foreground(muted).Render("  (no objects in this view)"))
-	}
-	for i := m.listOffset; i < len(m.visible) && len(leftLines) < contentH; i++ {
-		n := m.visible[i]
-		glyph := lipgloss.NewStyle().Foreground(groupLip(n.Group)).Render(render.KindGlyph(n.Kind))
-		label := n.Label
-		suffix := ""
-		if n.Kind == "alias" {
-			if t := m.g.Node(n.Attrs["target"]); t != nil {
-				suffix = " → " + t.Label
+	if m.mode == "extras" {
+		leftLines = m.extrasListLines(leftW, contentH)
+	} else if m.mode == "diff" {
+		leftLines = m.diffOverviewLines(leftW, contentH)
+	} else {
+		listTitle := fmt.Sprintf(" Objects · %s · %d shown ", tabs[m.tabIndex].label, len(m.visible))
+		if m.subsystemID != "" {
+			path := m.subsystemPath()
+			if path == "" {
+				path = m.subsystemID
 			}
-		} else if n.Subtitle != "" {
-			suffix = "  " + n.Subtitle
+			prefix := "Subsystem"
+			switch {
+			case m.isolated() && m.linked:
+				prefix = fmt.Sprintf("Isolation (%s) + Linked + Subsystem", tuiIsoShort(m.isolation))
+			case m.isolated():
+				prefix = fmt.Sprintf("Isolation (%s) + Subsystem", tuiIsoShort(m.isolation))
+			case m.linked:
+				prefix = "Linked + Subsystem"
+			}
+			listTitle = fmt.Sprintf(" %s · %s · %d shown ", prefix, path, len(m.visible))
+			if m.query != "" {
+				listTitle += fmt.Sprintf("· filter %q ", m.query)
+			}
+		} else if m.linked || m.isolated() {
+			label := m.selected
+			if sn := m.g.Node(m.selected); sn != nil {
+				label = sn.Label
+			}
+			switch {
+			case m.isolated() && m.linked:
+				listTitle = fmt.Sprintf(" Isolation (%s) + Linked · %s · %d relevant shown ", tuiIsoShort(m.isolation), label, maxInt(0, len(m.visible)-1))
+			case m.isolated():
+				listTitle = fmt.Sprintf(" Isolation (%s) · %s · %d shown ", tuiIsoShort(m.isolation), label, len(m.visible))
+			default:
+				listTitle = fmt.Sprintf(" Linked selector · %s · %d relevant shown ", label, maxInt(0, len(m.visible)-1))
+			}
+		} else if m.query != "" {
+			listTitle = fmt.Sprintf(" Objects · %s · filter %q · %d shown ", tabs[m.tabIndex].label, m.query, len(m.visible))
 		}
-		plain := ansi.Truncate(glyph+" "+label+lipgloss.NewStyle().Foreground(muted).Render(suffix), leftW-2, "…")
-		if n.ID == m.selected {
-			leftLines = append(leftLines, lipgloss.NewStyle().Background(bgSel).Foreground(textCol).Bold(true).Width(leftW).Render("▸ "+plain))
-		} else {
-			leftLines = append(leftLines, lipgloss.NewStyle().Width(leftW).Render("  "+plain))
+		leftLines = append(leftLines, lipgloss.NewStyle().Bold(true).Foreground(accent).Render(ansi.Truncate(listTitle, leftW, "…")))
+		m.ensureListVisible()
+		if len(m.visible) == 0 {
+			leftLines = append(leftLines, lipgloss.NewStyle().Foreground(muted).Render("  (no objects in this view)"))
+		}
+		for i := m.listOffset; i < len(m.visible) && len(leftLines) < contentH; i++ {
+			n := m.visible[i]
+			glyph := lipgloss.NewStyle().Foreground(groupLip(n.Group)).Render(render.KindGlyph(n.Kind))
+			label := n.Label
+			suffix := ""
+			if n.Kind == "alias" {
+				if t := m.g.Node(n.Attrs["target"]); t != nil {
+					suffix = " → " + t.Label
+				}
+			} else if n.Subtitle != "" {
+				suffix = "  " + n.Subtitle
+			}
+			plain := ansi.Truncate(glyph+" "+label+lipgloss.NewStyle().Foreground(muted).Render(suffix), leftW-2, "…")
+			if n.ID == m.selected {
+				leftLines = append(leftLines, lipgloss.NewStyle().Background(bgSel).Foreground(textCol).Bold(true).Width(leftW).Render("▸ "+plain))
+			} else {
+				leftLines = append(leftLines, lipgloss.NewStyle().Width(leftW).Render("  "+plain))
+			}
 		}
 	}
 	for len(leftLines) < contentH {
@@ -1856,6 +1906,10 @@ func (m *tuiModel) View() string {
 		rightLines = m.subsystemLines(rightW, contentH)
 	case "history":
 		rightLines = m.historyLines(rightW, contentH)
+	case "extras":
+		rightLines = m.extrasDetailLines(rightW, contentH)
+	case "diff":
+		rightLines = m.diffContentLines(rightW, contentH)
 	default:
 		rightLines = m.detailLines(rightW, contentH)
 	}
@@ -1867,7 +1921,7 @@ func (m *tuiModel) View() string {
 	body := lipgloss.JoinHorizontal(lipgloss.Top, leftBox, rightBox)
 
 	// Footer.
-	hints := "↑↓ · PgUp/Dn · Shift/Ctrl+↑↓ detail · u/d · i iso · I stop · l link · f flow · m prio · s sys · h hist · Tab · / find · a · Bksp · r · e export · ?/q"
+	hints := "↑↓ · PgUp/Dn · Shift/Ctrl+↑↓ detail · u/d · i iso · I stop · l link · f flow · m prio · s sys · h hist · x data · D diff · Tab · / find · a · Bksp · r · e export · ?/q"
 	footer1 := lipgloss.NewStyle().Foreground(muted).Render(ansi.Truncate(hints, m.width, "…"))
 	line2 := ""
 	if m.mode == "help" {
@@ -1881,7 +1935,17 @@ func (m *tuiModel) View() string {
 	} else if m.mode == "sys" {
 		line2 = lipgloss.NewStyle().Foreground(accent).Render("↑↓/j/k move · ←/→ or h/l expand/collapse · Home/End · PgUp/PgDn · Enter zoom · Esc/s close")
 	} else if m.mode == "history" {
-		line2 = lipgloss.NewStyle().Foreground(accent).Render("Type to filter commits · ↑↓/PgUp/PgDn select · Enter load snapshot · Esc close")
+		hint := "Type to filter commits · ↑↓/PgUp/PgDn select · Enter load snapshot · Esc close"
+		if m.historyDiffPick {
+			hint = "Type to filter · ↑↓/PgUp/PgDn select · Enter diff · Ctrl+B base · Esc close"
+		} else {
+			hint = "Type to filter · ↑↓/PgUp/PgDn select · Enter load · Ctrl+D diff · Ctrl+B base · Esc close"
+		}
+		line2 = lipgloss.NewStyle().Foreground(accent).Render(hint)
+	} else if m.mode == "extras" {
+		line2 = lipgloss.NewStyle().Foreground(accent).Render("↑↓ choose output · t cycles format · PgUp/PgDn scroll · Esc close")
+	} else if m.mode == "diff" {
+		line2 = lipgloss.NewStyle().Foreground(accent).Render("↑↓/PgUp/PgDn/Home/End scroll diff · h history · Esc close (returns to snapshot)")
 	} else if m.status != "" {
 		line2 = lipgloss.NewStyle().Foreground(lipgloss.Color("#fde68a")).Render(m.status)
 	} else if m.selected != "" {
@@ -2091,6 +2155,9 @@ func (m *tuiModel) helpLines(w int) []string {
 		"  m                 driver priority: hardware → module → logical / reverse",
 		"  s                 subsystem zoom tree (/sys/modeled); Esc exits zoom",
 		"  h                 git history: searchable commit picker (when started with --git)",
+		"                    Ctrl+B marks diff base; Ctrl+D compares base/current with highlighted commit",
+		"  x                 extra command data viewer (when snapshot has --extra-commands); t cycles format",
+		"  D                 compare current snapshot with another commit (opens diff picker)",
 		"  i                 isolate Off <-> last stop (default Direct); ignores filters",
 		"  I                 cycle isolation stop: Related → Direct → Deps → Only",
 		"  l                 linked: selected + ALL relevant objects; ignores filters",

@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
+	"wire/internal/extras"
 	"wire/internal/gitstore"
 	"wire/internal/layout"
 )
@@ -83,6 +84,8 @@ func (m *tuiModel) openHistory() {
 	m.historyQuery = ""
 	m.historyOffset = 0
 	m.historySel = 0
+	m.historyBase = m.gitCommit
+	m.historyDiffPick = false
 	if len(m.historyCommits) == 0 {
 		m.status = "Snapshot history: repository has no commits."
 		return
@@ -93,7 +96,23 @@ func (m *tuiModel) openHistory() {
 			break
 		}
 	}
-	m.status = "Snapshot history: type to filter commits, ↑↓/PgUp/PgDn move, Enter load snapshot, Esc close."
+	m.status = "Snapshot history: type to filter commits, ↑↓ move, Enter load, Ctrl+D diff, Ctrl+B base, Esc close."
+}
+
+// openHistoryForDiff opens the commit picker to choose a commit to compare
+// with the currently displayed snapshot (D key).
+func (m *tuiModel) openHistoryForDiff() {
+	if m.gitRepo == "" {
+		m.status = "No Git history loaded — start WIRE with --git DIR to compare commits."
+		return
+	}
+	m.openHistory()
+	if m.mode != "history" {
+		return
+	}
+	m.historyBase = m.gitCommit
+	m.historyDiffPick = true
+	m.status = fmt.Sprintf("Choose a commit to diff with %s (Enter show diff, Ctrl+B change base, Esc cancel).", shortCommit(m.gitCommit))
 }
 
 // loadHistoryCommitHash loads a snapshot commit into the TUI, keeping the
@@ -109,6 +128,15 @@ func (m *tuiModel) loadHistoryCommitHash(hash string) {
 		m.historyCommits = commits
 	}
 	m.g = loaded.Graph
+	m.extras = append([]extras.Data(nil), loaded.Extras...)
+	m.extrasSel = 0
+	m.extrasFormat = ""
+	m.extrasScroll = 0
+	m.extrasListOffset = 0
+	m.extrasLayoutKey = ""
+	m.extrasLines = nil
+	m.diffReport = nil
+	m.diffLines = nil
 	layout.AssignRanks(m.g)
 	m.gitCommit = loaded.Commit.Hash
 	m.mode = "normal"
@@ -157,6 +185,30 @@ func (m *tuiModel) updateHistory(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.historySel = len(filtered) - 1
 		m.clampHistorySel(len(filtered))
 		return m, nil
+	case "ctrl+b":
+		m.clampHistorySel(len(filtered))
+		if len(filtered) > 0 {
+			m.historyBase = filtered[m.historySel].Hash
+			m.status = "Diff base set to " + shortCommit(m.historyBase) + "."
+		}
+		return m, nil
+	case "ctrl+d":
+		m.clampHistorySel(len(filtered))
+		if len(filtered) == 0 {
+			m.status = "No commits match the history filter."
+			return m, nil
+		}
+		base := m.historyBase
+		if base == "" {
+			base = m.gitCommit
+		}
+		target := filtered[m.historySel].Hash
+		if base == target {
+			m.status = "Diff base and selected commit are the same; choose another commit (Ctrl+B sets base)."
+			return m, nil
+		}
+		m.openDiff(base, target)
+		return m, nil
 	}
 	if isPageDownKey(msg) {
 		m.historySel += page
@@ -178,6 +230,19 @@ func (m *tuiModel) updateHistory(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.clampHistorySel(len(filtered))
+		if m.historyDiffPick {
+			base := m.historyBase
+			if base == "" {
+				base = m.gitCommit
+			}
+			target := filtered[m.historySel].Hash
+			if base == target {
+				m.status = "Diff base and selected commit are the same; choose another commit (Ctrl+B sets base)."
+				return m, nil
+			}
+			m.openDiff(base, target)
+			return m, nil
+		}
 		m.loadHistoryCommitHash(filtered[m.historySel].Hash)
 	case tea.KeyBackspace:
 		r := []rune(m.historyQuery)
@@ -205,7 +270,7 @@ func (m *tuiModel) historyLines(w, h int) []string {
 	m.clampHistorySel(len(filtered))
 	lines := []string{
 		bold.Render(ansi.Truncate(" Snapshot history — git commit picker", w, "…")),
-		muted.Render(ansi.Truncate(fmt.Sprintf(" %s · %d/%d commits · current %s", m.gitRepo, len(filtered), len(m.historyCommits), shortCommit(m.gitCommit)), w, "…")),
+		muted.Render(ansi.Truncate(fmt.Sprintf(" %s · %d/%d commits · current %s · base %s", m.gitRepo, len(filtered), len(m.historyCommits), shortCommit(m.gitCommit), shortCommit(m.historyBase)), w, "…")),
 		accent.Render(ansi.Truncate(" Filter: "+m.historyQuery+"█", w, "…")),
 	}
 	if len(filtered) == 0 {
@@ -242,6 +307,8 @@ func (m *tuiModel) historyLines(w, h int) []string {
 		mark := "  "
 		if c.Hash == m.gitCommit {
 			mark = "● "
+		} else if c.Hash == m.historyBase {
+			mark = "◆ "
 		}
 		plain := fmt.Sprintf("%s%-8s %s  %s", mark, c.Short, date, c.Subject)
 		if i == m.historySel {

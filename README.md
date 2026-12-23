@@ -62,12 +62,14 @@ timer and replayed later with a searchable commit picker.
   searchable list of commits to jump to when `--commit` is omitted, and can
   reopen it with `h` or the **History** button. `wire diff --git REPO FROM [TO]`
   compares two snapshots and reports added/removed/changed nodes and edges
-  (text, JSON, DOT or Mermaid). Add `--extra-commands FILE_OR_DIR` to run your
+  (text, JSON, DOT or Mermaid); in the TUI press `D` (or `Ctrl+B`/`Ctrl+D` in
+  the commit picker) to open the scrollable diff viewer. Add
+  `--extra-commands FILE_OR_DIR` to run your
   own command lists and commit their outputs as viewable extra data.
 - **View captured command output.** Snapshots created with `--extra-commands`
   carry `extras/manifest.json` and raw output files. In the GUI click **Data**
   (or press `x`) to browse them and switch between text, Markdown, JSON, YAML
-  and TOML views.
+  and TOML views; the TUI has the same viewer on `x`.
 - **Page long output.** Add `--pager` (or `--pager=glow`, `--pager=less`,
   `--pager="less -RFX"`) to report, `info` and `diff` commands. Auto mode uses
   glow for Markdown when available, otherwise `$PAGER`, `less -R` or `more`,

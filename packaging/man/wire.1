@@ -416,10 +416,27 @@ aliases,
 refresh/reload,
 .BR e / E
 export full/visible view,
+.B x
+extra command data viewer (when the snapshot contains
+.B \-\-extra\-commands
+output; formats cycle with
+.BR t ),
+.B D
+choose a commit to diff against the current snapshot,
 .B ?
 help and
 .B q
 quit.
+In the commit picker,
+.B Ctrl+B
+marks a diff base and
+.B Ctrl+D
+opens the diff against the highlighted commit;
+.B D
+opens a diff-pick picker.  The diff viewer scrolls with arrows/PgUp/PgDn/
+Home/End or the mouse wheel;
+.B Esc
+closes it.
 .SH GUI OPTIONS
 .TP
 .BI "\-\-backend " auto|wayland|x11
@@ -534,6 +551,16 @@ open a searchable commit picker when
 .B \-\-commit
 is omitted; filter by hash, date, author, email or subject, select with arrows
 and Enter or click, and close with Esc.
+In the TUI, press
+.B D
+(or
+.B Ctrl+B
+/
+.B Ctrl+D
+in the commit picker) to open the scrollable snapshot diff viewer; press
+.B x
+to view extra command outputs (text/Markdown/JSON/YAML/TOML, cycle with
+.BR t ).
 .SS Extra command data
 .B \-\-extra\-commands PATH
 runs trusted shell commands from a file or directory of files using

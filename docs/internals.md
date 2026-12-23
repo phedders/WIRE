@@ -1415,11 +1415,26 @@ the subsystem zoom selector and `internal/gitstore` for history input.
 - `tuiModel` state: graph/options/dimensions/init duration; `tabIndex`,
   `showAliases`, `flow`, `linked`, `isolation` (`tuiIsoOff`..`tuiIsoOnly`),
   `isolationLast`, `flipModules`, `subsystemID`, `query`, `mode`
-  (`normal`/`search`/`choose`/`sys`/`history`/`help`), `helpOffset`; git
-  `gitRepo`/`gitCommit`/`historyCommits`/`historyQuery`/`historySel`/
-  `historyOffset`; `selected`; `visible []*model.Node`; list/detail scroll
-  offsets and detail max; chooser title/items/index; subsystem
-  `sysExpanded`/`sysCursor`/`sysOffset`; 30-entry history; status.
+  (`normal`/`search`/`choose`/`sys`/`history`/`extras`/`diff`/`help`),
+  `helpOffset`; git `gitRepo`/`gitCommit`/`historyCommits`/`historyQuery`/
+  `historySel`/`historyOffset`/`historyBase`/`historyDiffPick`; extras viewer
+  `extras`/`extrasSel`/`extrasFormat`/`extrasScroll`/`extrasListOffset`/
+  `extrasLayoutKey`/`extrasLines`/`extrasVisible` (`extras.go`); diff viewer
+  `diffReport`/`diffScroll`/`diffVisible`/`diffLines`/`diffWidth` (`diff.go`);
+  `selected`; `visible []*model.Node`; list/detail scroll offsets and detail
+  max; chooser title/items/index; subsystem `sysExpanded`/`sysCursor`/
+  `sysOffset`; 30-entry history; status.
+- `loadTUIInput` returns loaded git extras as well as graph/commits/current
+  commit; history load and refresh update `extras` and clear viewer state.
+  `x`/`openExtras` uses `extras.go`: left-pane list + right-pane renderer with
+  text/JSON/Markdown/YAML/TOML formatting (same conservative formats as GUI;
+  JSON via `json.Indent`, Markdown heading/list/code rendering, preserved-space
+  wrapping) and `t` format cycling. `D`/`openHistoryForDiff` and picker
+  `Ctrl+B`/`Ctrl+D`/Enter drive `diff.go` (`openDiff` loads both commits with
+  `gitstore.Load`, compares with `internal/diff`, builds styled scrollable
+  lines and overview, supports keys/wheel/Esc/h). Mouse handling in
+  `mouse.go` handles extras list click/wheel, extras content scroll and diff
+  wheel.
 - History picker (`history.go`): `openHistory`/`h`, typing filters
   `historyCommits` by hash/date/author/email/subject, arrows/Page/Home/End and
   mouse wheel move `historySel`, Enter/row click loads the commit via

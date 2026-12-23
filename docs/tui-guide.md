@@ -38,6 +38,8 @@ message instead of the UI.
 - [Flow lenses and trail](#flow-lenses-and-trail)
 - [Export and refresh](#export-and-refresh)
 - [Git snapshot history](#git-snapshot-history)
+- [Extra command data viewer](#extra-command-data-viewer)
+- [Diff viewer](#diff-viewer)
 - [Persistent settings](#persistent-settings)
 - [Differences from the GUI](#differences-from-the-gui)
 
@@ -82,6 +84,8 @@ noise). TUI mouse actions mirror the keyboard:
 | Detail pane | Wheel scrolls the detail/inspector by 3 lines (same range status as keyboard paging) |
 | Chooser | Click a row to jump to that neighbour; wheel moves the highlight |
 | Subsystem tree (`s`) | Click a row label to zoom to that branch; click the `▸`/`▾` twisty to expand/collapse; wheel moves the tree cursor by 3 rows |
+| Extra data (`x`) | Click a command row in the left pane to view it; wheel scrolls content over the right pane (or moves selection over the left pane) |
+| Diff (`D` / diff view) | Wheel scrolls the diff content (right pane or window) |
 | Help (`?`) | Any click closes the help overlay |
 
 Clicking an object row while in search mode leaves search input mode but keeps
@@ -149,6 +153,8 @@ inside the selected subsystem.
 | `m` | Flip **driver priority** live: hardware → module → logical ↔ logical → module → hardware (re-ranks the graph) |
 | `s` | Open the `/sys`-modeled **subsystem zoom tree** (same tree as the GUI) |
 | `h` | Open the searchable **Git commit picker** when started with `--git` |
+| `D` | Open the commit picker to **diff** the current snapshot against another commit |
+| `x` | Open the **extra command data** viewer when the snapshot has `--extra-commands` output |
 | `Backspace` | Back in walk history |
 | `Tab` / `Shift+Tab` | Cycle views |
 | `1` … `9`, `0` | Jump to view (`0` = Boot & BIOS; see table above) |
@@ -393,10 +399,59 @@ wire tui --git /srv/wire-history --commit HEAD~1 # starts on that commit
 - Press `h` in normal mode to reopen the commit picker; `Esc` there closes it.
   In git mode `r`/refresh re-reads the current commit and refreshes the commit
   list instead of collecting live data.
+- In the picker, `Ctrl+B` marks the highlighted commit as the diff base (shown
+  with a `◆` marker and `base <short>` in the header) and `Ctrl+D` opens the
+  diff between that base (or the current snapshot if no base was changed) and
+  the highlighted commit. `D` in normal mode opens the picker in diff-pick mode
+  where Enter compares the highlighted commit against the current snapshot.
 - With an explicit `--commit REF`, the picker does not open at startup; the
   named commit loads directly and `h` still opens the picker.
 - The context line shows `snapshot <short>` while exploring git history, and
   the footer shows history-mode key hints.
+
+## Extra command data viewer
+
+When the loaded snapshot contains output captured by `--extra-commands`, the
+left pane on `x` becomes the **Extra command data** list and the right pane
+shows the selected output.
+
+- Left list: format badge (`[JSON]`, `[MD]`, `[YAML]`, `[TOML]`, `[TXT]`),
+  error marker `!` for non-zero exit/error, command id and command text. The
+  current selection is highlighted; `↑`/`↓` or mouse click/wheel selects an
+  output.
+- Right pane: full command, id/source/line/exit/duration/bytes metadata,
+  detected or overridden format, optional error/stderr summary, a `View:`
+  selector line and the rendered content.
+- Format rendering mirrors the GUI: plain text (wrapped monospace with
+  preserved indentation), rendered Markdown (headings, bullets, quotes, fenced
+  code, links/inline markers), pretty-printed JSON (parse error plus raw text
+  on invalid JSON), tinted YAML/TOML comments and sections.
+- Keys: `t` cycles Auto → Text → Markdown → JSON → YAML → TOML for the selected
+  output; `PgUp`/`PgDn`, `Home`/`End`, or mouse wheel over the right pane
+  scroll long content; `Esc`, `q` or `x` closes the viewer.
+- Loading another commit from the history picker or reloading (`r`) refreshes
+  the available extras (or clears them and refuses to open the viewer when the
+  new commit has none).
+
+## Diff viewer
+
+Press `D` in normal mode (with `--git`) or `Ctrl+D` in the history picker to
+open the scrollable snapshot diff. Entering diff does not change the loaded
+snapshot graph.
+
+- **Left pane:** diff overview with base/target short commits and subjects,
+  node/edge `+`/`-`/`~` totals, per-group deltas, legend and key hints.
+- **Right pane:** scrollable coloured diff — from/to commits, summary, groups,
+  then `NODES ADDED/REMOVED/CHANGED` and `EDGES ADDED/REMOVED/CHANGED` sections
+  with green `+`, red `-` and amber `~` markers, node/group/kind glyphs,
+  field-level changes, multiline `from:`/`to:` blocks and edge kind changes.
+- Keys: `↑`/`↓` or `k`/`j` scroll one line; `PgUp`/`PgDn` scroll a page;
+  `Home`/`End` jump to top/bottom; mouse wheel scrolls; `h` opens the history
+  picker; `Esc`, `q` or `D` closes the diff and returns to the snapshot. The
+  scroll footer shows the visible line range when the diff overflows.
+- The diff uses the same node/edge matching and field rules as `wire diff`
+  (nodes by ID, fixed fields + `attr.<key>`, edges by from/to/class/label with
+  kind-change detection; layout rank ignored).
 
 ## Persistent settings
 
@@ -449,6 +504,8 @@ intentionally **not** persisted.
 | Systemd services | `Tab` → Services view | **Svc** chip |
 | Process tree | `Tab` → Procs view | **Procs** chip |
 | Git history | `--git DIR`; commit picker opens on startup (or `h`); mouse rows/wheel | `--git DIR`; commit picker overlay opens on startup (or `h` / **History** button) |
+| Extra command data | `x` opens split list/output viewer; `t` cycles format; mouse list/wheel | **Data** button or `x` opens modal viewer; format chips/`t`; mouse list/wheel |
+| Commit diff | `D` diff-pick or picker `Ctrl+B` base + `Ctrl+D`; scrollable coloured diff view | CLI `wire diff` only |
 | Persistent settings | `tui.json` (tab/aliases/flow/priority; reset with `--reset-settings`) | `gui.json` (groups/flow/spacing/priority/window size; reset with `--reset-settings`) |
 | Help | `?` replaces the detail pane | Modal overlay |
 | Mouse | Click tabs/list/chooser/subsystem-tree rows and wheel-scroll list/detail | Full pointer interaction, hover, drag/pan, sliders and tooltips |

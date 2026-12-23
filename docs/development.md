@@ -114,7 +114,9 @@ internal/pager/           output pager selection and execution
 internal/tui/             Bubble Tea terminal UI
   model.go                model, update, view, list/search/chooser/sys/focus modes, priority flip
   history.go              searchable git commit picker, commit loading, refresh from git
-  mouse.go                mouse geometry, tab/list/chooser/sys/history clicks, wheel scrolling
+  extras.go               extra command data viewer (list/content, text/md/json/yaml/toml)
+  diff.go                 scrollable commit diff viewer and history diff-pick flow
+  mouse.go                mouse geometry, tab/list/chooser/sys/history/extras/diff clicks, wheel scrolling
   settings.go             persistent TUI preferences (tab/aliases/flow/priority)
   tui.go                  public Run(opts) wrapper
   linked_test.go          Linked/Isolate/list tests
@@ -268,6 +270,8 @@ What is covered:
 | `internal/gui/export_test.go` | Export visible view writes `wire-view.*` subset JSON/text/DOT/Mermaid; full export still `wire.*` full graph |
 | `internal/gui/history_test.go` | Git history picker opens on startup without explicit commit, filters/types/Enter/History button/h/Esc/backspace/ctrl+u, commit loading and explicit-commit direct load |
 | `internal/gui/extras_test.go` | Extra data viewer header/button/x, command selection, format rendering (JSON/Markdown/YAML/TOML/text), t cycle, scrolling/End/Home, error/stderr content, extras loaded/cleared across git commits |
+| `internal/tui/extras_test.go` | TUI extras loading from git, format lines (JSON/Markdown/YAML/TOML/text/error), x viewer navigation/t cycle/PgDown/End/Home/Esc, extras cleared/restored across commits |
+| `internal/tui/diff_test.go` | TUI diff viewer summary/content sections, PgUp/PgDn/Home/End/mouse scroll, Esc close, D diff-pick and picker Ctrl+B/Ctrl+D flows |
 | `internal/gui/render_cache_test.go` | Edge cache reused across hover/selection and invalidated by pan/layout change |
 | `internal/gui/module_priority_test.go` | Toolbar module priority button and `m` key flip module edges live, restore them, tooltips and `Options.FlipModuleChain` initialization; Dependencies isolation keeps modules/hardware in both priority modes (live flip and startup flag) |
 | `internal/gui/subsystem_test.go` | `/sys`-modeled tree counts/coverage, subsystem filter and isolation intersection, pill exit, SYS button, tree expand/collapse/cursor and Enter/Esc navigation |

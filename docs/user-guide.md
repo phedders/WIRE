@@ -759,15 +759,19 @@ wire --format git --git-dir /srv/wire-history --git-exclude processes,services
   `services` (runtime counters/process counts), `naming` (alias churn) or
   `modules` (refcounts).
 
-Viewing captured data in the GUI: load a snapshot containing extras with
-`wire gui --git /srv/wire-history [--commit REF]`, click the **Data** header
-button or press `x`. The viewer lists every captured command with format badge,
-source/line, exit status and duration; click or `↑`/`↓` to select, then read it
-as rendered Markdown, pretty-printed JSON, syntax-tinted YAML/TOML or plain
-text. Use the format chips (or `t` to cycle Auto → Text → Markdown → JSON →
-YAML → TOML), `PgUp`/`PgDn`/wheel/`Home`/`End` to scroll content, and `Esc` to
-close. Erroring commands show exit code/error/stderr metadata (and stderr is
-used as the viewer content when stdout is empty).
+Viewing captured data: load a snapshot containing extras with
+`wire gui --git /srv/wire-history [--commit REF]` or
+`wire tui --git /srv/wire-history [--commit REF]`, then click the GUI **Data**
+header button / press `x` in either interface. The viewer lists every captured
+command with format badge, source/line, exit status and duration; click or
+`↑`/`↓` to select, then read it as rendered Markdown, pretty-printed JSON,
+syntax-tinted YAML/TOML or plain text. Use the format chips / `t` to cycle
+Auto → Text → Markdown → JSON → YAML → TOML, `PgUp`/`PgDn`/wheel/`Home`/`End`
+to scroll content, and `Esc` to close. In the TUI the output list replaces the
+left pane while viewing; mouse clicks on its rows select an output and wheel
+over the right pane scrolls content. Erroring commands show exit
+code/error/stderr metadata (and stderr is used as the viewer content when
+stdout is empty).
 
 Historical input:
 
@@ -869,6 +873,16 @@ wire diff --git DIR [flags] <from>..<to>      # .. or ... ranges are accepted
   changed edges are dashed/dotted.
 - Unknown revisions or a repository without snapshot commits fail with exit
   code `1`; missing `--git`, missing/extra revisions or bad formats exit `2`.
+- The TUI has an interactive diff viewer too: start with
+  `wire tui --git REPO`, press `D` and choose a commit to compare with the
+  currently displayed snapshot (Enter opens the diff). In the commit picker
+  (`h`), `Ctrl+B` marks the highlighted commit as the diff base, `Ctrl+D`
+  compares that base (or the current snapshot) with the highlighted commit, and
+  Enter loads the commit normally when not in `D` diff-pick mode. The diff view
+  has a summary/group overview in the left pane and a scrollable coloured diff
+  in the right pane (`↑`/`↓` or `j`/`k`, PgUp/PgDn, Home/End, mouse wheel;
+  `Esc`/`q`/`D` closes; `h` opens history). `D`/`Ctrl+D` are not used for
+  filtering because typing in the picker remains the search input.
 
 ## File export
 

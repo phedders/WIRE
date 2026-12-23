@@ -47,31 +47,31 @@ func makeHistoryRepo(t *testing.T) (repo, older, newer string) {
 
 func TestLoadTUIInputFromGit(t *testing.T) {
 	repo, older, newer := makeHistoryRepo(t)
-	g, commits, current, picker, err := loadTUIInput(Options{GitRepo: repo})
+	g, commits, current, _, picker, err := loadTUIInput(Options{GitRepo: repo})
 	if err != nil {
 		t.Fatalf("loadTUIInput: %v", err)
 	}
 	if !picker || current != newer || len(commits) != 2 || g.Node("disk:newdisk") == nil {
 		t.Fatalf("latest input: picker=%v current=%s commits=%d nodes=%d", picker, current, len(commits), len(g.Nodes))
 	}
-	g2, _, current2, picker2, err := loadTUIInput(Options{GitRepo: repo, GitCommit: older})
+	g2, _, current2, _, picker2, err := loadTUIInput(Options{GitRepo: repo, GitCommit: older})
 	if err != nil {
 		t.Fatalf("load older: %v", err)
 	}
 	if picker2 || current2 != older || g2.Node("disk:olddisk") == nil || g2.Node("disk:newdisk") != nil {
 		t.Fatalf("older input: picker=%v current=%s nodes=%d", picker2, current2, len(g2.Nodes))
 	}
-	if _, _, _, _, err := loadTUIInput(Options{GitRepo: repo, GitCommit: "nope"}); err == nil {
+	if _, _, _, _, _, err := loadTUIInput(Options{GitRepo: repo, GitCommit: "nope"}); err == nil {
 		t.Error("unknown commit should error")
 	}
-	if _, _, _, _, err := loadTUIInput(Options{GitRepo: filepath.Join(t.TempDir(), "missing")}); err == nil {
+	if _, _, _, _, _, err := loadTUIInput(Options{GitRepo: filepath.Join(t.TempDir(), "missing")}); err == nil {
 		t.Error("missing repo should error")
 	}
 }
 
 func TestTUIHistoryPickerFilterAndLoad(t *testing.T) {
 	repo, older, newer := makeHistoryRepo(t)
-	g, commits, current, _, err := loadTUIInput(Options{GitRepo: repo})
+	g, commits, current, _, _, err := loadTUIInput(Options{GitRepo: repo})
 	if err != nil {
 		t.Fatal(err)
 	}
