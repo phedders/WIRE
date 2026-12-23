@@ -26,6 +26,7 @@ timer and replayed later with a searchable commit picker.
 
 **[Latest release](https://github.com/phedders/wire/releases/latest)** ·
 **[All releases](https://github.com/phedders/wire/releases)** ·
+**[Container image](https://github.com/phedders/WIRE/pkgs/container/wire)** ·
 **[Documentation](docs/README.md)** ·
 **[User guide](docs/user-guide.md)** ·
 **[Development](docs/development.md)** ·
@@ -317,6 +318,38 @@ desktop toolkit dependency. Packages include the `wire(1)` manual page
 (`man wire`). Package maintainers can build the same artifacts
 locally with `make packages VERSION=1.2.2` (see the
 [development guide](docs/development.md#packaging-and-releases)).
+
+### Container image (GHCR)
+
+GitHub Actions builds and pushes a multi-architecture (`linux/amd64` and
+`linux/arm64`) container image to the GitHub Container Registry on every push
+to `main`, every `v*` release tag, and manual workflow dispatch:
+
+```sh
+docker run --rm ghcr.io/phedders/wire:latest version
+docker run --rm ghcr.io/phedders/wire:latest --no-commands --format json > snapshot.json
+docker run --rm -it ghcr.io/phedders/wire:latest tui
+docker run --rm -v /srv/wire-history:/history \
+  ghcr.io/phedders/wire:latest --format git --git-dir /history --git-exclude processes,services
+```
+
+| Tag | Source |
+|---|---|
+| `latest` | Current default-branch build or latest non-prerelease release tag |
+| `main`, `edge`, `sha-<short>` | Pushes to `main` (and `workflow_dispatch`) |
+| `<version>`, `<major>.<minor>`, `<major>` | Release tags `v<version>` (prereleases only get `<version>`); `latest` also advances |
+| `sha-<short>` | Every published build |
+
+The image is based on `debian:bookworm-slim`, uses the static binary as
+`ENTRYPOINT`, and includes `wire(1)` (`man wire`), README/DejaVu license docs,
+`git`, `less`, `ca-certificates` and `man-db`. Since WIRE needs no runtime C
+libraries, the image runs as root by default to expose more kernel metadata and
+uses `git config --system --add safe.directory '*'` so mounted history repos
+work; use `--user $(id -u):$(id -g)` for host-owned writable volumes. The
+container sees its own `/proc`, `/sys` and `/dev`; use host namespaces/mounts
+or the native packages when you need full host visibility. Build locally with
+`make container VERSION=1.2.2` (amd64 for the host architecture) or
+`docker buildx build --platform linux/amd64,linux/arm64 -t wire:local .`.
 
 ### `go install`
 

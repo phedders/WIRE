@@ -54,6 +54,8 @@ Optional tools for docs and manual verification:
 ## Repository layout
 
 ```
+Dockerfile                multi-stage container image (static binary + Debian runtime)
+.dockerignore             build context exclusions
 cmd/wire/                 CLI entry point and subcommands
   main.go                 argument dispatch, report/export/info, help text
   cmd_gui.go              `wire gui` flags -> internal/gui
@@ -157,6 +159,7 @@ packaging/                Linux packaging metadata and build scripts
 .github/workflows/        GitHub Actions pipelines
   ci.yml                  test, vet, static build and CI package artifacts (amd64 + arm64)
   release.yml             tag/manual release build matrix + GitHub Releases publish
+  container.yml           multi-arch GHCR image build/push on main, tags and dispatch
 
 docs/                     user, GUI, TUI, development and internals docs
   screenshots/            generated documentation images
@@ -845,6 +848,7 @@ directory, so the same script works locally.
 | `checksums` | `dist/checksums.txt` (SHA-256 of all `wire*` assets) |
 | `packages` | all of the above |
 | `smoke-packages` | `packages`, then runs `packaging/smoke-test.sh` against `dist/` |
+| `container` | Local `docker build` -> `wire:local` (host architecture; requires Docker) |
 
 Version metadata accepts semantic tags like `v1.2.3` (`1.2.3` after stripping
 `v`). Hyphens in prerelease versions are mapped to `~` for Debian/RPM version
@@ -864,6 +868,39 @@ Package contents:
 - `.deb` `postinst` refreshes desktop/icon caches best-effort; no runtime
   `Depends` are required. `smoke-test.sh` checks `gzip -t` and the man page
   content after installing/extracting each package and in the AppDir.
+
+### Container image (GHCR)
+
+`Dockerfile` builds a static `wire` binary in a Go 1.26 build stage
+(`CGO_ENABLED=0`, `GOOS/GOARCH` from BuildKit target args), gzip-compresses
+`packaging/man/wire.1`, then copies the binary, man page, README and DejaVu
+license into `debian:bookworm-slim` with `ca-certificates`, `git`, `less`,
+`man-db` and system Git `safe.directory=*`. The image entrypoint is
+`/usr/bin/wire` with default `help`.
+
+Local build: `make container VERSION=1.2.2` (or
+`docker build --build-arg VERSION=1.2.2 -t wire:local .`). Test with
+`docker run --rm wire:local version` and
+`docker run --rm -v "$PWD/history:/history" wire:local --git /history version`.
+
+`.github/workflows/container.yml` runs on pushes to `main`, `v*` tags and
+`workflow_dispatch` with `contents: read`, `packages: write` and a
+per-ref concurrency group. It resolves the version (`GITHUB_REF_NAME` without
+`v` for tags, otherwise `git describe --tags --always --dirty` with `v`
+stripped), sets up QEMU and Buildx, logs in to `ghcr.io` with
+`GITHUB_TOKEN`, and uses `docker/metadata-action` + `docker/build-push-action`
+to build/push `linux/amd64,linux/arm64` to
+`ghcr.io/<owner>/wire`:
+
+- `main`: `main`, `edge`, `latest`, `sha-<short>`;
+- `v<version>` tag: `<version>`, `<major>.<minor>`, `<major>`,
+  `latest` (non-prerelease; prereleases only get `<version>`), `sha-<short>`;
+- build args: `VERSION`, `REVISION` (`github.sha`), `CREATED` (metadata
+  timestamp); OCI labels from metadata-action plus title/description.
+
+GHCR packages created from a public repository may need their visibility set to
+public once under **Packages → wire → Package settings**; the package is linked
+to the repository via `org.opencontainers.image.source`.
 
 ### GitHub Actions release flow
 

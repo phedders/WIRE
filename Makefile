@@ -7,7 +7,7 @@ APPIMAGETOOL ?=
 GOFLAGS := -trimpath
 LDFLAGS := -s -w -X wire/internal/model.Version=$(VERSION)
 
-.PHONY: all build static test vet run run-tui run-gui snapshot snapshots export clean fmt         package-bin deb rpm appimage packages smoke-packages checksums clean-dist
+.PHONY: all build static test vet run run-tui run-gui snapshot snapshots export clean fmt         package-bin deb rpm appimage packages smoke-packages checksums clean-dist container
 
 all: build
 
@@ -102,6 +102,12 @@ smoke-packages: packages
 
 clean-dist:
 	rm -rf $(DIST) build
+
+container:
+	docker build \
+		--build-arg VERSION="$(VERSION)" \
+		--build-arg REVISION="$$(git rev-parse --short HEAD 2>/dev/null || echo unknown)" \
+		-t wire:local .
 
 clean:
 	rm -rf bin wire-export dist build

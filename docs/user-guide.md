@@ -53,6 +53,46 @@ The release binary is statically linked and stripped (`CGO_ENABLED=0`). It has
 no shared-library, C compiler, GTK/Qt, Cairo or display-server library
 dependency; the GUI draws its own frames and embeds its fonts.
 
+### Container image (GHCR)
+
+GitHub Actions builds and publishes a multi-architecture (`linux/amd64`,
+`linux/arm64`) image to `ghcr.io/phedders/wire`. The image has `wire` as its entrypoint (default command `help`), includes the
+static binary, `/usr/share/man/man1/wire.1.gz` (`man wire`), README/DejaVu
+license docs, `git`, `less`, `ca-certificates` and `man-db`, and uses
+`debian:bookworm-slim` as its base.
+
+```sh
+docker run --rm ghcr.io/phedders/wire:latest version
+docker run --rm ghcr.io/phedders/wire:latest --no-commands --format json > snapshot.json
+docker run --rm -it ghcr.io/phedders/wire:latest tui
+docker run --rm ghcr.io/phedders/wire:latest --pager --sections boot
+
+# Capture command outputs into a mounted history repo
+docker run --rm -v /srv/wire-history:/history \
+  -v /etc/wire/checks.d:/checks:ro \
+  ghcr.io/phedders/wire:latest --format git --git-dir /history --extra-commands /checks
+
+# View the image man page (entrypoint is wire, so override it)
+docker run --rm --entrypoint man ghcr.io/phedders/wire:latest wire
+```
+
+- **Tags:** `latest` (current main build or latest non-prerelease release),
+  `main`/`edge` and `sha-<short>` for `main` pushes; release tags `v1.2.2`
+  publish `1.2.2`, `1.2`, `1` and `latest` (prerelease tags only publish their
+  version). Every build also gets `sha-<short>`.
+- **Root/user:** the image runs as root by default and configures Git
+  `safe.directory=*` system-wide so mounted repositories work. Use
+  `--user $(id -u):$(id -g)` when writing to host-owned volumes; commits use
+  the repo's Git identity or WIRE fallback (`WIRE <wire@localhost>`).
+- **Visibility:** a container sees its own `/proc`, `/sys` and `/dev` (and lacks
+  optional host helpers such as `dmidecode`/`pw-dump`); for full host inspection
+  use the native packages/binary or run the container with appropriate host
+  namespaces and mounts. `git` history and `--extra-commands` operations work
+  normally inside the container.
+- Local builds: `make container VERSION=1.2.2` builds a local `wire:local`
+  image for the host architecture; the workflow uses Buildx/QEMU to build both
+  architectures.
+
 ### Install with Go
 
 Go 1.26 or newer is required:
