@@ -807,14 +807,14 @@ from the official `AppImage/appimagetool` continuous release when no
 `APPIMAGETOOL=/path/to/appimagetool`.
 
 ```sh
-make packages VERSION=1.2.0 GOARCH=amd64
-make packages VERSION=1.2.0 GOARCH=arm64   # cross/native; package metadata uses
+make packages VERSION=1.2.1 GOARCH=amd64
+make packages VERSION=1.2.1 GOARCH=arm64   # cross/native; package metadata uses
                                             # arm64/aarch64/armhf mappings
-make deb VERSION=1.2.0
-make rpm VERSION=1.2.0
-make appimage VERSION=1.2.0
+make deb VERSION=1.2.1
+make rpm VERSION=1.2.1
+make appimage VERSION=1.2.1
 make checksums
-make smoke-packages VERSION=1.2.0 GOARCH=amd64   # build + smoke-test dist/
+make smoke-packages VERSION=1.2.1 GOARCH=amd64   # build + smoke-test dist/
 make clean-dist
 ```
 
@@ -830,7 +830,7 @@ directory, so the same script works locally.
 
 `make build` injects `Version` with
 `-ldflags "-X wire/internal/model.Version=$(VERSION)"`; the default `VERSION` is
-`1.2.0`. Outputs go to `dist/`:
+`1.2.1`. Outputs go to `dist/`:
 
 | Target | Output |
 |---|---|
@@ -886,8 +886,8 @@ To cut a release:
 
 ```sh
 go test -count=1 ./... && go vet ./...
-git add -A && git commit -m "release: v1.2.0"
-git tag -a v1.2.0 -m "WIRE 1.2.0"
+git add -A && git commit -m "release: v1.2.1"
+git tag -a v1.2.1 -m "WIRE 1.2.1"
 git push origin main --tags
 ```
 
