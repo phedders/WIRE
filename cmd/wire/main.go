@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"wire/internal/collect"
+	"wire/internal/extras"
 	"wire/internal/gitstore"
 	"wire/internal/layout"
 	"wire/internal/model"
@@ -46,6 +47,10 @@ COMMON FLAGS
   --format, -f FORMAT     text | json | dot | mermaid | git   (report; default text)
   --output, -o FILE       write output to FILE instead of stdout
   --git-dir DIR           destination Git repo for --format git (or --output DIR)
+  --extra-commands PATH   file or directory of command-list files to run and
+                          save with the git commit (one shell command per line;
+                          blank lines and # comments ignored)
+  --extra-timeout SECONDS per-command timeout for --extra-commands (default 30)
   --git DIR               load a snapshot from this Git history repo instead of
                           scanning the live system (works with report, export,
                           info, tui and gui; combine with --commit REF)
@@ -201,6 +206,23 @@ func normalizeFormat(f string) string {
 	return ""
 }
 
+// collectExtraCommands loads a command-list file/directory and runs all
+// commands with timeoutSeconds per command. Returns nil when path is empty.
+func collectExtraCommands(path string, timeoutSeconds int) ([]extras.Data, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, nil
+	}
+	cmds, err := extras.LoadCommands(path)
+	if err != nil {
+		return nil, fmt.Errorf("extra commands: %w", err)
+	}
+	timeout := time.Duration(timeoutSeconds) * time.Second
+	if timeout <= 0 {
+		timeout = extras.DefaultTimeout
+	}
+	return extras.Run(cmds, timeout), nil
+}
+
 // loadGraph loads a historical snapshot from a Git repository when gitRepo is
 // set, otherwise collects the live system.
 func loadGraph(gitRepo, gitCommit, root string, noCommands, flipModuleChain bool, timeoutSec int) (*model.Graph, error) {
@@ -250,6 +272,8 @@ func cmdReport(args []string) int {
 	outPath := fs.String("output", "", "write output to file (default stdout)")
 	fs.StringVar(outPath, "o", "", "write output to file (shorthand)")
 	gitDir := fs.String("git-dir", "", "destination git repository for --format git (or use --output)")
+	extraCommands := fs.String("extra-commands", "", "file or directory of shell command lists to run and save with --format git")
+	extraTimeout := fs.Int("extra-timeout", 30, "per-command timeout in seconds for --extra-commands")
 	gitRepo := fs.String("git", "", "load a snapshot from this git history repository instead of scanning the live system")
 	gitCommit := fs.String("commit", "", "commit or ref to load with --git (default HEAD)")
 	colorMode := fs.String("color", "auto", "colorize output: auto, always, never")
@@ -289,13 +313,26 @@ func cmdReport(args []string) int {
 			fmt.Fprintln(os.Stderr, "wire:", err)
 			return 1
 		}
-		res, err := gitstore.WriteSnapshot(dest, g, gitstore.WriteOptions{})
+		extraData, err := collectExtraCommands(*extraCommands, *extraTimeout)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "wire:", err)
 			return 1
 		}
-		fmt.Printf("wrote git snapshot %s to %s (branch %s, %d files)\n", res.Commit, res.Repo, res.Branch, res.Files)
+		res, err := gitstore.WriteSnapshot(dest, g, gitstore.WriteOptions{Extras: extraData})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "wire:", err)
+			return 1
+		}
+		if res.Extras > 0 {
+			fmt.Printf("wrote git snapshot %s to %s (branch %s, %d files, %d extra outputs)\n", res.Commit, res.Repo, res.Branch, res.Files, res.Extras)
+		} else {
+			fmt.Printf("wrote git snapshot %s to %s (branch %s, %d files)\n", res.Commit, res.Repo, res.Branch, res.Files)
+		}
 		return 0
+	}
+	if strings.TrimSpace(*extraCommands) != "" {
+		fmt.Fprintln(os.Stderr, "wire: --extra-commands is only used with --format git")
+		return 2
 	}
 	g, err := loadGraph(*gitRepo, *gitCommit, *root, *noCommands, *flipModuleChain, *timeout)
 	if err != nil {
@@ -336,6 +373,8 @@ func cmdExport(args []string) int {
 	dir := fs.String("dir", "wire-export", "output directory")
 	prefix := fs.String("prefix", "wire", "output filename prefix")
 	formats := fs.String("formats", "text,json,dot,mermaid", "comma-separated formats to export (text,json,dot,mermaid,git)")
+	extraCommands := fs.String("extra-commands", "", "file or directory of shell command lists to run and save with the git format")
+	extraTimeout := fs.Int("extra-timeout", 30, "per-command timeout in seconds for --extra-commands")
 	gitRepo := fs.String("git", "", "load a snapshot from this git history repository instead of scanning the live system")
 	gitCommit := fs.String("commit", "", "commit or ref to load with --git (default HEAD)")
 	colorMode := fs.String("color", "never", "colorize text export: auto, always, never")
@@ -378,13 +417,26 @@ func cmdExport(args []string) int {
 			fmt.Fprintln(os.Stderr, "wire export: git format must be exported alone")
 			return 2
 		}
-		res, err := gitstore.WriteSnapshot(outDir, g, gitstore.WriteOptions{})
+		extraData, err := collectExtraCommands(*extraCommands, *extraTimeout)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "wire export:", err)
 			return 1
 		}
-		fmt.Printf("wrote git snapshot %s to %s (branch %s, %d files)\n", res.Commit, res.Repo, res.Branch, res.Files)
+		res, err := gitstore.WriteSnapshot(outDir, g, gitstore.WriteOptions{Extras: extraData})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "wire export:", err)
+			return 1
+		}
+		if res.Extras > 0 {
+			fmt.Printf("wrote git snapshot %s to %s (branch %s, %d files, %d extra outputs)\n", res.Commit, res.Repo, res.Branch, res.Files, res.Extras)
+		} else {
+			fmt.Printf("wrote git snapshot %s to %s (branch %s, %d files)\n", res.Commit, res.Repo, res.Branch, res.Files)
+		}
 		return 0
+	}
+	if strings.TrimSpace(*extraCommands) != "" {
+		fmt.Fprintln(os.Stderr, "wire export: --extra-commands is only used with the git format")
+		return 2
 	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		fmt.Fprintln(os.Stderr, "wire export:", err)

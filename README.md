@@ -62,7 +62,12 @@ timer and replayed later with a searchable commit picker.
   searchable list of commits to jump to when `--commit` is omitted, and can
   reopen it with `h` or the **History** button. `wire diff --git REPO FROM [TO]`
   compares two snapshots and reports added/removed/changed nodes and edges
-  (text, JSON, DOT or Mermaid).
+  (text, JSON, DOT or Mermaid). Add `--extra-commands FILE_OR_DIR` to run your
+  own command lists and commit their outputs as viewable extra data.
+- **View captured command output.** Snapshots created with `--extra-commands`
+  carry `extras/manifest.json` and raw output files. In the GUI click **Data**
+  (or press `x`) to browse them and switch between text, Markdown, JSON, YAML
+  and TOML views.
 - **Remembers preferences.** GUI group chips, flow lens, base spacing, driver
   priority and window size are saved to `$XDG_CONFIG_HOME/wire/gui.json`; TUI
   tab, alias visibility, flow lens and driver priority are saved to
@@ -212,6 +217,9 @@ wire --git /srv/wire-history --commit v1.0.0~10 info blk:sda
 wire gui --git /srv/wire-history
 wire tui --git /srv/wire-history
 
+# Capture outputs of commands listed in a file or directory with the commit
+wire --format git --git-dir /srv/wire-history --extra-commands /etc/wire/checks.d
+
 # Compare two snapshots (text, JSON, DOT or Mermaid)
 wire diff --git /srv/wire-history HEAD~1 HEAD
 wire diff --git /srv/wire-history --format json HEAD~1..HEAD | jq '.summary'
@@ -335,6 +343,7 @@ wire --format json > snapshot.json      # complete machine-readable snapshot
 wire --format dot > map.dot             # dot -Tsvg map.dot -o map.svg
 wire --format mermaid > map.mmd         # paste into a Mermaid renderer
 wire --format git --git-dir ./history   # commit snapshot as subsystem objects
+wire --format git --git-dir ./history --extra-commands ./checks.d   # + command outputs
 wire diff --git ./history HEAD~1 HEAD   # added/removed/changed nodes + edges
 wire --git ./history --format json      # read a historical snapshot back
 wire diff --git ./history HEAD~1 HEAD   # compare two snapshot commits

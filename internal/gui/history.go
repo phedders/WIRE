@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"wire/internal/extras"
 	"wire/internal/gitstore"
 	"wire/internal/layout"
 )
@@ -93,6 +94,7 @@ func (u *UI) openHistory() {
 	u.contextNode = ""
 	u.contextBox = rect{}
 	u.searchFocused = false
+	u.extrasOpen = false
 	for i, c := range u.historyFiltered() {
 		if c.Hash == u.gitCommit {
 			u.historySel = i
@@ -178,6 +180,14 @@ func (u *UI) loadHistoryCommit(hash string) {
 	u.g = loaded.Graph
 	layout.AssignRanks(u.g)
 	u.gitCommit = loaded.Commit.Hash
+	u.extras = append([]extras.Data(nil), loaded.Extras...)
+	u.extrasOpen = false
+	u.extrasSel = 0
+	u.extrasFormat = ""
+	u.extrasScroll = 0
+	u.extrasListOffset = 0
+	u.extrasLayoutKey = ""
+	u.extrasLines = nil
 	u.historyOpen = false
 	u.helpOpen = false
 	u.sysMenuOpen = false

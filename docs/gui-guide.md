@@ -30,6 +30,7 @@ wire gui --git /srv/wire-history --commit HEAD~1   # load a commit directly
 - [Persistent settings](#persistent-settings)
 - [History, reload and export](#history-reload-and-export)
 - [Git snapshot history](#git-snapshot-history)
+- [Extra command data viewer](#extra-command-data-viewer)
 - [Display backends](#display-backends)
 - [Snapshot and debug mode](#snapshot-and-debug-mode)
 - [GUI troubleshooting](#gui-troubleshooting)
@@ -43,7 +44,8 @@ The window is split into five regions:
 1. **Header** — WIRE logo and bacronym, host/OS/kernel/counts/collection time,
    and buttons **×** (close), **?** (help), **Export view** (visible scope),
    **Export** (full graph), **Reload**, **‹ Back**, plus **History** when a Git
-   history repository is loaded (`--git`).
+   history repository is loaded (`--git`) and **Data** when the loaded snapshot
+   contains captured command outputs (`--extra-commands`).
 2. **Toolbar** — selector and group chips (`All`, `Linked`, then `HW`,
    `Boot`, `Svc`, `Procs`, `Storage`, `Net`, `TTY`, `FS`, `Audio`, `Mods`,
    `Aliases`), the
@@ -190,6 +192,7 @@ serials and UUIDs.
 | Export full graph | click **Export** | `e` |
 | Export visible view | click **Export view** | `Shift+E` |
 | Git commit picker | **History** button (git mode) or type/click rows when open | `h` opens; type to filter; `↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End`; `Enter` or click loads; `Esc` closes |
+| Extra data viewer | **Data** button (when snapshot has extras); click command rows and format chips | `x` opens; `↑`/`↓` choose output; `t` cycles format; `PgUp`/`PgDn`/`Home`/`End`/wheel scroll; `Esc` closes |
 | Help overlay | `?` button | `?`; `Esc`, `Enter`, `?`, `q` or any click closes |
 | Quit | `×` | `q`, `Ctrl+Q`, `Ctrl+C` |
 
@@ -684,6 +687,42 @@ wire gui --git /srv/wire-history --commit HEAD~1 # starts on that commit
 
 ![WIRE snapshot history picker](screenshots/gui-history.png)
 
+## Extra command data viewer
+
+Snapshots created with `wire --format git ... --extra-commands FILE_OR_DIR` store
+captured command output under `extras/`. Load such a snapshot with
+`wire gui --git REPO [--commit REF]`; the header shows a **Data** button.
+
+- Click **Data** or press `x` to open the **Extra command data** overlay. The
+  left column lists every captured command with a format badge (TXT/MD/JSON/
+  YAML/TOML), the command text, source file/line, exit status or error marker,
+  and duration.
+- Click a row or use `↑`/`↓` to select an output. The right pane shows the full
+  command, metadata (id, source line, exit code, duration, bytes, detected or
+  overridden format) and any error/stderr summary.
+- The **View** chips `Auto`, `Text`, `Markdown`, `JSON`, `YAML`, `TOML` (or the
+  `t` key cycling through them) reinterpret the selected output:
+  - **Auto** uses the format stored in `extras/manifest.json` (detected when the
+    command ran); `Text` is plain monospace with preserved wrapping.
+  - **Markdown** renders headings, paragraphs, bullets/numbered lists, block
+    quotes, fenced code blocks, links and emphasis markers as styled text.
+  - **JSON** pretty-prints valid JSON with indentation; invalid JSON shows a
+    parse error followed by the raw output.
+  - **YAML** and **TOML** show monospace output with comments/sections tinted.
+- Scroll long output with the mouse wheel, `PgUp`/`PgDn`, `Home`/`End`; a
+  scrollbar appears when content overflows. `Esc`/`x`/clicking the backdrop
+  closes the overlay.
+- Loading another commit via the history picker updates the available extra
+  data (or clears it if that commit has no `extras/`); `Reload`/`r` refreshes
+  extras from the current commit too.
+- Outputs with empty stdout show `(no output)` in the content pane; for failed
+  commands the error/exit code is displayed in the metadata, and stderr is used
+  as the pane content when stdout is empty (otherwise shown as a stderr line).
+
+![Markdown extra command output rendered in the GUI viewer](screenshots/gui-extras-markdown.png)
+
+![JSON extra command output pretty-printed in the GUI viewer](screenshots/gui-extras-json.png)
+
 ## Display backends
 
 ### `auto` (default)
@@ -741,7 +780,9 @@ Snapshot-only environment variables (ignored in normal GUI runs):
 | `WIRE_SNAPSHOT_ISOLATE` | `1` | Legacy alias for `WIRE_SNAPSHOT_ISOLATION=direct` |
 | `WIRE_SNAPSHOT_LINKED` | `1` | Turn Linked on; independent of isolation, may be combined with either isolation variable |
 | `WIRE_SNAPSHOT_SPACING` | float | Clamped to `0.40`–`2.50` |
-| `WIRE_SNAPSHOT_OVERLAY` | `help`, `upstream`, `downstream`, `systems`, `history` | Open help, a neighbour chooser, the subsystem tree or the Git commit picker (`history`; combine with `--git`) |
+| `WIRE_SNAPSHOT_OVERLAY` | `help`, `upstream`, `downstream`, `systems`, `history`, `extras` | Open help, a neighbour chooser, the subsystem tree, the Git commit picker (`history`; combine with `--git`) or the extra command data viewer (`extras`/`data`/`commands`; combine with `--git`) |
+| `WIRE_SNAPSHOT_EXTRA_INDEX` | zero-based index | Select that captured command output (with `WIRE_SNAPSHOT_OVERLAY=extras`) |
+| `WIRE_SNAPSHOT_EXTRA_FORMAT` | `text`, `markdown`, `json`, `yaml`, `toml` | Override the viewer format (with `WIRE_SNAPSHOT_OVERLAY=extras`) |
 | `WIRE_SNAPSHOT_SUBSYSTEM` | `/sys`-style path or ID (e.g. `/sys/class/sound`, `sys/bus/pci`) | Apply a subsystem zoom |
 | `WIRE_SNAPSHOT_SEARCH` | Query text | Fill/focus the search field and open the multi-match dropdown |
 | `WIRE_SNAPSHOT_SEARCH_INDEX` | Zero-based row index | Highlight that row in the search dropdown (with `WIRE_SNAPSHOT_SEARCH`) |
@@ -807,6 +848,12 @@ wire --format git --git-dir /tmp/wire-history-demo
 sleep 1 && wire --format git --git-dir /tmp/wire-history-demo
 WIRE_SNAPSHOT_OVERLAY=history wire gui --git /tmp/wire-history-demo \
   --snapshot docs/screenshots/gui-history.png --width 1440 --height 900
+
+# Extra command data viewer (history repo with captures from --extra-commands)
+WIRE_SNAPSHOT_OVERLAY=extras WIRE_SNAPSHOT_EXTRA_INDEX=1 wire gui --git /tmp/wire-extras-demo \
+  --snapshot docs/screenshots/gui-extras-markdown.png --width 1440 --height 900
+WIRE_SNAPSHOT_OVERLAY=extras WIRE_SNAPSHOT_EXTRA_INDEX=0 wire gui --git /tmp/wire-extras-demo \
+  --snapshot docs/screenshots/gui-extras-json.png --width 1440 --height 900
 
 # Help overlay
 WIRE_SNAPSHOT_OVERLAY=help wire gui --snapshot docs/screenshots/gui-help.png

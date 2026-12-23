@@ -19,6 +19,7 @@ For build/test workflow and extension checklists see
 - [Ranks and layout](#ranks-and-layout)
 - [Renderers](#renderers)
 - [Git snapshot store](#git-snapshot-store)
+- [Extra command data](#extra-command-data)
 - [CLI dispatch](#cli-dispatch)
 - [GUI architecture](#gui-architecture)
 - [TUI architecture](#tui-architecture)
@@ -742,7 +743,8 @@ CGO dependency).
 
 ### On-disk object format
 
-`Encode(g)` splits a finalized graph into deterministic JSON files:
+`Encode(g)` splits a finalized graph into deterministic JSON files (plus
+optional `extras/` files supplied via `WriteOptions.Extras`):
 
 - `subsystems/<group>.json`: `format_version`, `group`, `title`, `nodes` and
   `edges` for that group. Nodes are sorted by ID; edges by
@@ -753,6 +755,10 @@ CGO dependency).
 - `snapshot.json`: `Manifest` with format version, generator, generated_at,
   hostname, kernel, OS, UID, is_root, warnings, sources, a freshly computed
   `Summary`, and a `subsystems` index (group, title, file, node/edge counts).
+- optional `extras/manifest.json` and `extras/<id>.<ext>`: captured command
+  outputs from `--extra-commands` (see below). Previous `extras/` paths are
+  treated as snapshot-owned paths and stale files are removed when a new
+  commit omits or shrinks them.
 
 `WriteSnapshot(repo, g, opts)`:
 
@@ -781,6 +787,12 @@ ranks. Non-WIRE commits produce a clear "not a WIRE git snapshot" error.
 `ListCommits(repo)` parses `git log --format=... HEAD` (newest first) into
 `Commit{Hash,Short,Author,Email,Date,Subject}`. `Encode` is also reused by tests
 for schema/round-trip checks.
+
+`Load` also reads `extras/manifest.json` when present (`git cat-file -e`
+guards the optional lookup), validates every output path with
+`extras.ValidateFilePath`, reads each output file with `git show`, and returns
+`Loaded.Extras []extras.Data` plus `ExtrasManifest`; absent extras are simply
+empty.
 
 ### CLI and front-end integration
 
@@ -833,6 +845,59 @@ ranges, loads both commits with `gitstore.Load`, builds snapshot metadata
 time/node/edge counts), and renders text/JSON/DOT/Mermaid to stdout or
 `--output`. Unknown revisions exit 1; usage errors exit 2.
 
+## Extra command data
+
+Package `wire/internal/extras` (`extras.go`) implements command-list loading,
+execution, format detection and manifest/content file preparation.
+
+- `LoadCommands(path)`: a single file or recursive directory of regular files
+  sorted by relative path. Each file is parsed line-by-line: trimmed blank lines
+  and lines starting with `#` are skipped; all other lines are shell commands
+  (source path + 1-based line recorded).
+- `Run(commands, timeout)` executes each command with `/bin/sh -c` in its own
+  process group (`Setpgid`) so timeouts kill the whole pipeline/children, not
+  just the shell. It captures stdout/stderr, exit code, error, duration, byte
+  count, and `DetectFormat(stdout)`. IDs are `<sanitised-source-basename>-<n>`
+  (directory paths joined with `-`), unique across the list. Nonzero exits are
+  recorded without aborting later commands; `timeout` defaults to 30s
+  (`--extra-timeout` overrides).
+- `DetectFormat`: valid JSON via `encoding/json` when content starts with `{`
+  or `[`; conservative TOML key/section line-shape check; YAML multi-key line
+  check; Markdown heading/fence check; otherwise `text`. `NormalizeFormat`
+  accepts aliases (`md`, `yml`, `txt`). `FormatExt` maps to `.md/.json/.yaml/
+  .toml/.txt`.
+- `BuildFiles(data, generatedAt)` fills IDs/formats/file paths/sizes, writes one
+  content file per output under `extras/`, and serialises `extras/manifest.json`
+  (`Manifest{FormatVersion, GeneratedAt, Commands []Entry}`; entry fields `id`,
+  `source`, `line`, `command`, `exit_code`, `error`, `stderr`, `duration_ms`,
+  `format`, `file`, `bytes`). `ParseManifest` and `ValidateFilePath` guard
+  loading (version, relative `extras/` paths, no `..`/backslashes/absolute).
+
+`cmdReport` and `cmdExport` accept `--extra-commands PATH` and
+`--extra-timeout SECONDS` only for the git format; they call
+`collectExtraCommands` and pass the resulting `[]extras.Data` in
+`gitstore.WriteOptions.Extras`. Output lines mention the extra output count.
+
+GUI integration (`internal/gui/extras.go`):
+
+- `Options.extrasData` is populated from `gitstore.Loaded.Extras` in
+  `backend.go` and on GUI history commit load/reload; `UI` stores `extras`,
+  `extrasOpen`, `extrasSel`, `extrasFormat` ("" = auto override), `extrasScroll`,
+  `extrasListOffset`, `extrasLayoutKey`, `extrasLines`, `extrasVisible`.
+- Header **Data** button (`actExtrasOpen`, shown when `len(extras)>0`) and `x`
+  open the modal; `Esc`/`x`/backdrop close. Hit actions: `actExtrasItem`
+  selects a command, `actExtrasFormat` sets the view override; `t` cycles
+  Auto→Text→Markdown→JSON→YAML→TOML; Up/Down select output; PgUp/PgDn/Home/End
+  and wheel scroll the content pane; modal state resets when switching commits.
+- Line builders: plain text uses a rune-wise monospace wrapper that preserves
+  indentation; JSON uses `json.Indent` (invalid input shows parse error then
+  raw); Markdown renders headings (19/15/13 bold), blockquotes, lists, fenced
+  code blocks (mono) and strips inline `**`/`__`/backticks while expanding
+  Markdown links to `label (url)`; YAML/TOML use monospace lines with
+  comment/section tinting.
+  A `maxExtraScroll` helper finds the last fitting start line for clamping; the
+  rendered line cache is invalidated by selection/format/width/content changes.
+
 ## CLI dispatch
 
 `cmd/wire/main.go`:
@@ -853,8 +918,9 @@ time/node/edge counts), and renders text/JSON/DOT/Mermaid to stdout or
   creates parent dirs.
 - `cmdReport` parses flags with `flag.NewFlagSet` (flags must precede
   positionals), rejects unexpected positionals, builds `TextOptions`, renders
-  and writes. `--format git` requires `--git-dir` or `--output` and writes a
-  gitstore commit instead; `--git`/`--commit` choose historical input.
+  and writes. `--format git` requires `--git-dir` or `--output`, writes a
+  gitstore commit instead, and accepts `--extra-commands`/`--extra-timeout`
+  (rejected with non-git formats); `--git`/`--commit` choose historical input.
 - `cmdExport` parses flags, takes optional positional `DIR` (overrides `--dir`),
   builds the wanted format set, creates the directory and writes in fixed order
   `text, json, dot, mermaid` with extensions `.txt`, `.json`, `.dot`, `.mmd`,
@@ -916,7 +982,9 @@ Package `wire/internal/gui`.
 - graph/options; logical `width,height`; `scale` (device pixel ratio);
   git history state `gitRepo`, `gitCommit` (resolved hash), `historyCommits`,
   `historyOpen`, `historyQuery`, `historySel`, `historyOffset` (picker helpers
-  in `history.go`);
+  in `history.go`); extra command data viewer state `extras`, `extrasOpen`,
+  `extrasSel`, `extrasFormat`, `extrasScroll`, `extrasListOffset`,
+  `extrasLayoutKey`, `extrasLines`, `extrasVisible` (`extras.go`);
 - `groups map[string]bool`; `flow`; `isolation` (slider stop `isolationOff=0`
   .. `isolationOnly=4`), `isolationLast` (last non-off stop restored by `i`,
   default `isolationDirect`), `flipModules` (driver priority, initialized from
@@ -1162,11 +1230,12 @@ accent card at pointer + (16,18). The chooser row tooltip is derived from
 ### Events and input
 
 `HandleEvent(ev)` routes resize/close/key/down/up/motion/wheel/enter/leave.
-`handleKey` handles context-menu Esc close, the history picker modal, help/
-chooser/sys/search capture modes first, then normal keys (`q`, `?`, `/`, `Esc`
-with order search → isolation Off → subsystem → Linked, `Backspace`, `u`, `d`,
-`f`, `i`, `l`, `m`, `s`, `h` history, `a`, `[`, `]`, `\`, `0`, `+`/`=`, `-`,
-`r`, `e`, `E`/`shift+e`, `Enter`, arrow pan, `Home`). Search capture handles
+`handleKey` handles context-menu Esc close, the extras viewer modal, the
+history picker modal, help/chooser/sys/search capture modes first, then normal
+keys (`q`, `?`, `/`, `Esc` with order search → isolation Off → subsystem →
+Linked, `Backspace`, `u`, `d`, `f`, `i`, `l`, `m`, `s`, `h` history, `x` extra
+data, `a`, `[`, `]`, `\`, `0`, `+`/`=`, `-`, `r`, `e`, `E`/`shift+e`,
+`Enter`, arrow pan, `Home`). Search capture handles
 typing, Backspace/Ctrl+U, Up/Down/PgUp/PgDn/Home/End for the results highlight
 and Enter to choose. History capture types into `historyQuery`, navigates with
 arrows/Page/Home/End, loads a commit with Enter or `actHistoryCommit` click,
@@ -1202,7 +1271,9 @@ then applies state changes in this order, re-rendering after each:
    variable, so it wins if both are set);
 4. `WIRE_SNAPSHOT_LINKED=1` via `toggleLinked`;
 5. `WIRE_SNAPSHOT_OVERLAY` (`help`, `upstream`, `downstream`, `systems`,
-   `history`; history opens the git commit picker when `--git` is loaded);
+   `history`, `extras`; history/extras open the git commit picker/extra data
+   viewer when `--git` is loaded; `WIRE_SNAPSHOT_EXTRA_INDEX` and
+   `WIRE_SNAPSHOT_EXTRA_FORMAT` select an output and view format);
 6. `WIRE_SNAPSHOT_SUBSYSTEM` via `zoomToSubsystemPath` (path or ID);
 7. `WIRE_SNAPSHOT_SEARCH` fills and focuses the search query (updating matches
    and opening the multi-match dropdown); `WIRE_SNAPSHOT_SEARCH_INDEX` selects

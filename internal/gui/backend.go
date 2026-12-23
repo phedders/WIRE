@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"wire/internal/collect"
+	"wire/internal/extras"
 	"wire/internal/gitstore"
 	"wire/internal/layout"
 	"wire/internal/model"
@@ -48,6 +49,7 @@ func run(opts Options) error {
 		layout.AssignRanks(g)
 		opts.gitCommits = commits
 		opts.gitCurrentCommit = loaded.Commit.Hash
+		opts.extrasData = append([]extras.Data(nil), loaded.Extras...)
 		guiDebug("loaded git snapshot %s (%d nodes, %d edges) in %s", loaded.Commit.Short, len(g.Nodes), len(g.Edges), time.Since(start).Round(time.Millisecond))
 	} else {
 		copts := collect.Options{Root: opts.Root, DisableCommands: opts.NoCommands, FlipModuleChain: opts.FlipModuleChain}
@@ -138,6 +140,17 @@ func runSnapshot(g *model.Graph, opts Options) error {
 			u.openSysMenu()
 		case "history", "commits":
 			u.openHistory()
+		case "extras", "data", "commands":
+			u.openExtras()
+			if v := os.Getenv("WIRE_SNAPSHOT_EXTRA_INDEX"); v != "" {
+				var idx int
+				if _, err := fmt.Sscanf(v, "%d", &idx); err == nil {
+					u.selectExtra(idx)
+				}
+			}
+			if f := os.Getenv("WIRE_SNAPSHOT_EXTRA_FORMAT"); f != "" {
+				u.setExtrasFormat(f)
+			}
 		}
 		img = u.Render()
 	}

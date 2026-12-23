@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"wire/internal/collect"
+	"wire/internal/extras"
 	"wire/internal/gitstore"
 	"wire/internal/layout"
 	"wire/internal/model"
@@ -116,6 +117,10 @@ const (
 	actHistoryOpen
 	actHistoryClose
 	actHistoryCommit
+	actExtrasOpen
+	actExtrasClose
+	actExtrasItem
+	actExtrasFormat
 	actClose
 )
 
@@ -192,6 +197,16 @@ type UI struct {
 	historyQuery   string
 	historySel     int
 	historyOffset  int
+
+	extras           []extras.Data
+	extrasOpen       bool
+	extrasSel        int
+	extrasFormat     string // "" = auto, else text/markdown/json/yaml/toml
+	extrasScroll     int
+	extrasListOffset int
+	extrasLayoutKey  string
+	extrasLines      []extraLine
+	extrasVisible    int
 
 	selected    string
 	noSelection bool // user explicitly deselected; keep selection empty across relayouts
@@ -280,6 +295,7 @@ func NewUI(g *model.Graph, opts Options) (*UI, error) {
 		gitRepo:        opts.GitRepo,
 		gitCommit:      opts.gitCurrentCommit,
 		historyCommits: append([]gitstore.Commit(nil), opts.gitCommits...),
+		extras:         append([]extras.Data(nil), opts.extrasData...),
 	}
 	if u.gitRepo != "" {
 		if len(u.historyCommits) == 0 {
@@ -1117,6 +1133,10 @@ func (u *UI) handleKey(ev Event) {
 		}
 		u.closeContextMenu()
 	}
+	if u.extrasOpen {
+		u.handleExtrasKey(ev)
+		return
+	}
 	if u.historyOpen {
 		u.handleHistoryKey(ev)
 		return
@@ -1248,6 +1268,8 @@ func (u *UI) handleKey(ev Event) {
 		u.openSysMenu()
 	case "h":
 		u.openHistory()
+	case "x":
+		u.openExtras()
 	case "a":
 		u.toggleGroup(model.GroupNaming)
 	case "[":
@@ -1568,6 +1590,25 @@ func (u *UI) defaultTooltip(h hitRegion) tooltip {
 		return tooltip{title: "Close snapshot history", body: "Close the commit picker without changing the displayed snapshot. Shortcut: Esc."}
 	case actHistoryCommit:
 		return tooltip{title: "Load snapshot", body: "Load this commit and rebuild the map."}
+	case actExtrasOpen:
+		if len(u.extras) > 0 {
+			return tooltip{title: "Extra command data", body: fmt.Sprintf("View %d command output%s saved with this git snapshot (text, Markdown, JSON, YAML or TOML). Shortcut: x.", len(u.extras), plural(len(u.extras)))}
+		}
+		return tooltip{title: "Extra command data", body: "No command outputs are stored with this snapshot. Create them with --extra-commands when committing with --format git."}
+	case actExtrasClose:
+		return tooltip{title: "Close extra data", body: "Close the extra command data viewer. Shortcut: Esc or x."}
+	case actExtrasItem:
+		if h.idx >= 0 && h.idx < len(u.extras) {
+			it := u.extras[h.idx]
+			return tooltip{title: "Command output: " + it.ID, body: fmt.Sprintf("%s\nformat: %s · exit %d · %d ms · %d bytes", it.Command, it.Format, it.ExitCode, it.DurationMS, it.Bytes)}
+		}
+		return tooltip{title: "Command output", body: "Click to view this command output."}
+	case actExtrasFormat:
+		label := h.arg
+		if label == "" {
+			label = "Auto-detect"
+		}
+		return tooltip{title: "View format: " + label, body: "Reinterpret this command output in the selected format. Shortcut: t cycles Auto → Text → Markdown → JSON → YAML → TOML."}
 	case actClose:
 		return tooltip{title: "Quit WIRE", body: "Close the application. Shortcuts: q, Ctrl+Q or Ctrl+C."}
 	case actSpacing:
@@ -1663,7 +1704,7 @@ func (u *UI) handleDown(x, y float64) {
 	if u.searchFocused {
 		u.searchFocused = false
 	}
-	if u.helpOpen || u.chooser != nil || u.historyOpen {
+	if u.helpOpen || u.chooser != nil || u.historyOpen || u.extrasOpen {
 		return
 	}
 	c := u.canvasRect()
@@ -1679,6 +1720,15 @@ func (u *UI) handleWheel(x, y, delta float64, shift bool) {
 		return
 	}
 	if u.helpOpen {
+		return
+	}
+	if u.extrasOpen {
+		u.scrollExtras(func() int {
+			if delta > 0 {
+				return -3
+			}
+			return 3
+		}())
 		return
 	}
 	if u.historyOpen {
@@ -1865,6 +1915,15 @@ func (u *UI) runAction(h hitRegion) {
 		u.status = "Snapshot history closed."
 	case actHistoryCommit:
 		u.loadHistoryCommit(h.arg)
+	case actExtrasOpen:
+		u.openExtras()
+	case actExtrasClose:
+		u.extrasOpen = false
+		u.status = "Extra data viewer closed."
+	case actExtrasItem:
+		u.selectExtra(h.idx)
+	case actExtrasFormat:
+		u.setExtrasFormat(h.arg)
 	case actClose:
 		u.Close()
 	}
@@ -1925,6 +1984,7 @@ func (u *UI) openContextMenu(id string, x, y float64) {
 	u.helpOpen = false
 	u.sysMenuOpen = false
 	u.historyOpen = false
+	u.extrasOpen = false
 	u.status = "Menu for " + u.g.Node(id).Label + " — choose an action (Esc closes)."
 }
 
@@ -1933,7 +1993,7 @@ func (u *UI) handleRightClick(x, y float64) {
 		u.closeContextMenu()
 		return
 	}
-	if u.helpOpen || u.sysMenuOpen || u.chooser != nil || u.historyOpen {
+	if u.helpOpen || u.sysMenuOpen || u.chooser != nil || u.historyOpen || u.extrasOpen {
 		return
 	}
 	if h, ok := u.hitAt(x, y); ok && (h.action == actSelect || h.action == actJump) {
@@ -2620,6 +2680,7 @@ func (u *UI) focusSearch() {
 	u.helpOpen = false
 	u.sysMenuOpen = false
 	u.historyOpen = false
+	u.extrasOpen = false
 	if strings.TrimSpace(u.search) == "" {
 		return
 	}
@@ -2721,6 +2782,12 @@ func (u *UI) reload() {
 		}
 		u.g = loaded.Graph
 		layout.AssignRanks(u.g)
+		u.extras = append([]extras.Data(nil), loaded.Extras...)
+		u.extrasLayoutKey = ""
+		u.extrasLines = nil
+		if u.extrasSel >= len(u.extras) {
+			u.extrasSel = 0
+		}
 		u.lastRefresh = time.Since(start)
 		if u.selected != "" && u.g.Node(u.selected) == nil {
 			u.selected = ""

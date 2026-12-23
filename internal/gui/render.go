@@ -41,6 +41,9 @@ func (u *UI) Render() *image.RGBA {
 	if u.historyOpen {
 		u.drawHistory(c)
 	}
+	if u.extrasOpen {
+		u.drawExtras(c)
+	}
 	u.drawTooltip(c)
 	return img
 }
@@ -897,6 +900,9 @@ func (u *UI) drawHeader(c *canvas) {
 	}
 	if u.gitRepo != "" {
 		btns = append(btns, btn{"History", actHistoryOpen, 76, true})
+	}
+	if len(u.extras) > 0 {
+		btns = append(btns, btn{"Data", actExtrasOpen, 58, true})
 	}
 	rx := W - 14
 	visX := []float64{}
@@ -2357,6 +2363,7 @@ func (u *UI) drawHelp(c *canvas) {
 			"l / 'Linked' keeps the selected object and ALL relevant objects visible even when group chips are off. It is additive to isolation: Direct + Linked shows the full closure, ignoring group chips.",
 			"Example: isolate a mount at Deps to see only the devices it depends on, the PCI/USB ports they connect through, and the modules/drivers — not the parent mount or submounts.",
 			"Git history: start with --git DIR (omit --commit to open the searchable commit picker). Type to filter commits by hash/date/author/subject; ↑↓/PgUp/PgDn move, Enter or click loads a snapshot, Esc closes; h reopens the picker, History button when a repo is loaded, and Reload re-reads the current commit.",
+			"Extra data: snapshots created with --extra-commands store command outputs (text, Markdown, JSON, YAML, TOML). Click the Data header button or press x to open the viewer; ↑↓ chooses an output, t or the format chips switches the view format, PgUp/PgDn/wheel scrolls content, Esc closes.",
 			"Boot & BIOS: select BIOS/System or the Boot group chip to explore firmware, EFI entries, GRUB/systemd-boot and kernels. dmidecode needs sudo/root for full SMBIOS details; the Boot nodes flag limited access.",
 			"Driver modules sit between physical hardware and logical device nodes: PCI → snd_hda_intel → ALSA card, USB → usb_storage → sd_mod → disk. The toolbar HW→MOD button, m key or --flip-module-chain flips this to logical → driver → hardware.",
 			"Select / (root mount) and press d to follow storage downstream, or u to climb back to the physical port.",

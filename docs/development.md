@@ -103,6 +103,10 @@ internal/diff/            snapshot comparison model
   diff.go                 Compare, field/edge change detection, summaries, group counts
   diff_test.go            added/removed/changed nodes/edges/attrs, rank ignore, nil/identical graphs
 
+internal/extras/          extra command data for git snapshots
+  extras.go               command-list loading, execution/timeouts, format detection, manifest build
+  extras_test.go          file/dir loading, format detection, execution/errors/timeout, manifest validation
+
 internal/tui/             Bubble Tea terminal UI
   model.go                model, update, view, list/search/chooser/sys/focus modes, priority flip
   history.go              searchable git commit picker, commit loading, refresh from git
@@ -119,6 +123,7 @@ internal/gui/             native desktop UI
   backend.go              live/git input loading + backend selection + snapshot runner
   ui.go                   UI state, events, selectors, spacing, search, actions
   history.go              git snapshot history overlay, filtering, commit loading
+  extras.go               extra command data viewer overlay, format rendering (text/markdown/json/yaml/toml)
   settings.go             persistent GUI preferences (groups/flow/spacing/priority/window size/reset)
   subsystem.go            GUI wrappers + subsystem zoom filter/state/menu overlay (shared tree in internal/subsystem)
   render.go               frame composition: canvas, toolbar, inspector, footer, help
@@ -234,8 +239,9 @@ What is covered:
 | `internal/collect/extra_test.go` (NVMe/dev aliases) | NVMe controller → namespace disk/generic sysfs symlink resolution, edge kind/labels and controller attrs; `/dev/char`/`block` index alias categories |
 | `internal/collect/systemd_test.go` | Unit-file parsing, dependency edges (Requires/Wants/BindsTo/WantedBy/wants dirs), mount-unit links, status/attrs and systemctl/parser helpers |
 | `internal/collect/processes_test.go` | Rooted `/proc` process tree parsing (status/comm/cmdline/cgroup), user lookup, state/cgroup helpers, process-tree edges and service -> root-process links via cgroup/ControlGroup/MainPID with `process_count` |
-| `internal/gitstore/gitstore_test.go` | Encode/round-trip of manifest + subsystem JSON, cross-group edge ownership, git commit history and revision loading, worktree cleanliness, preservation of unrelated files, bare repos, staged-change rejection, invalid/non-WIRE commits |
+| `internal/gitstore/gitstore_test.go` | Encode/round-trip of manifest + subsystem JSON, cross-group edge ownership, git commit history and revision loading, worktree cleanliness, preservation of unrelated files, bare repos, staged-change rejection, invalid/non-WIRE commits; `extras_test.go` covers extras commit/load/removal |
 | `internal/diff/diff_test.go` | Node/edge added/removed/changed detection, attribute and multi-line fields, edge kind changes, rank ignored, group counts, nil/identical graphs |
+| `internal/extras/extras_test.go` | Command-list file/directory parsing, format detection (JSON/Markdown/YAML/TOML/text), shell execution/errors/timeouts/process-group kill, manifest build/validation |
 | `internal/render/diff_test.go` | Diff text sections/multi-line values/colors, JSON schema, DOT/Mermaid classes/context and edge styles |
 | `cmd/wire/cmd_diff_test.go` | `wire diff` JSON/text/DOT/Mermaid end-to-end with a temp history repo, ranges, and error exit codes |
 | `internal/model/subgraph_test.go` | Subgraph copies visible nodes/attrs/edges, nil allow copies all, original graph untouched |
@@ -253,6 +259,7 @@ What is covered:
 | `internal/gui/context_test.go` | Right-click menu open/close, backdrop/Esc, all menu actions (select/deselect, isolate stop, center), tooltips on backdrop/card/rows |
 | `internal/gui/export_test.go` | Export visible view writes `wire-view.*` subset JSON/text/DOT/Mermaid; full export still `wire.*` full graph |
 | `internal/gui/history_test.go` | Git history picker opens on startup without explicit commit, filters/types/Enter/History button/h/Esc/backspace/ctrl+u, commit loading and explicit-commit direct load |
+| `internal/gui/extras_test.go` | Extra data viewer header/button/x, command selection, format rendering (JSON/Markdown/YAML/TOML/text), t cycle, scrolling/End/Home, error/stderr content, extras loaded/cleared across git commits |
 | `internal/gui/render_cache_test.go` | Edge cache reused across hover/selection and invalidated by pan/layout change |
 | `internal/gui/module_priority_test.go` | Toolbar module priority button and `m` key flip module edges live, restore them, tooltips and `Options.FlipModuleChain` initialization; Dependencies isolation keeps modules/hardware in both priority modes (live flip and startup flag) |
 | `internal/gui/subsystem_test.go` | `/sys`-modeled tree counts/coverage, subsystem filter and isolation intersection, pill exit, SYS button, tree expand/collapse/cursor and Enter/Esc navigation |

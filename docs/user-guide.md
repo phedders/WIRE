@@ -428,6 +428,8 @@ the current direction. The same setting can be chosen at startup with
 | `-f`, `--format FORMAT` | `text` | `text`, `json`, `dot`, `mermaid` or `git` (aliases: `txt`/`report`/`utf8`, `gv`/`graphviz`, `mmd`/`md`) |
 | `-o`, `--output FILE` | stdout | Write output to `FILE`; `-` means stdout. Parent directories are created. For `git`, the destination repo when `--git-dir` is unset |
 | `--git-dir DIR` | — | Destination Git repository for `--format git` (overrides `--output`) |
+| `--extra-commands PATH` | — | For `--format git`: run commands listed in a file or a directory of command-list files and commit their output under `extras/` |
+| `--extra-timeout SECONDS` | `30` | Per-command timeout for `--extra-commands` |
 | `--git DIR` | — | Load a snapshot from this Git history repository instead of scanning the live system |
 | `--commit REF` | `HEAD` for report/export/info | Commit or ref to load with `--git`; omitted in GUI/TUI opens the searchable commit picker |
 | `--color MODE` | `auto` | `auto`, `always`, `never` for text output. `auto` honours `NO_COLOR`, `TERM=dumb` and TTY detection |
@@ -621,6 +623,8 @@ Commit layout:
 
 ```text
 snapshot.json                 manifest + metadata + subsystem index
+extras/manifest.json          optional command outputs metadata (--extra-commands)
+extras/<id>.<ext>             raw captured output files (txt/md/json/yaml/toml)
 subsystems/audio.json         nodes + outgoing edges for group audio
 subsystems/boot.json
 subsystems/filesystem.json
@@ -648,6 +652,56 @@ subsystems/tty.json
 - In a non-bare repository the worktree snapshot files and index are updated to
   match the new commit (staged unrelated changes cause a clear error rather than
   being committed or discarded). A bare repository only receives objects/refs.
+
+Extra command data (`--extra-commands PATH`):
+
+```sh
+# Single file: one shell command per line (# comments and blank lines ignored)
+wire --format git --git-dir /srv/wire-history --extra-commands checks.txt
+
+# Directory: every regular file (recursively, in relative path order) is a
+# command list; filenames become source labels / id prefixes
+wire --format git --git-dir /srv/wire-history --extra-commands /etc/wire/checks.d
+```
+
+- Path can be a file or directory. Each file contains shell commands, one per
+  line; lines starting with `#` after optional whitespace and blank lines are
+  ignored. Commands run through `/bin/sh -c` **with the invoking user's
+  privileges** — only point this at trusted command lists (especially under
+  cron/systemd timers).
+- Each command runs in its own process group with a per-command timeout
+  (`--extra-timeout`, default 30 seconds). Stdout is saved as the output content;
+  stderr is recorded in the manifest (`stderr`), along with `exit_code`,
+  `duration_ms`, source file and line, `bytes`, detected `format` and output
+  `file`. Timeouts are killed as a process group and reported with `error` and
+  `exit_code: -1`.
+- Output IDs are derived from the command-list filename (without extension) and
+  sequence number, e.g. `checks-1`, `checks-2`; directory paths are joined (for
+  example `sub/checks.txt` → `sub-checks-1`). Extensions follow the detected or
+  declared format: `.txt`, `.md`, `.json`, `.yaml`, `.toml`.
+- `extras/manifest.json` lists every command run (`id`, `source`, `line`,
+  `command`, `exit_code`, `error`, `stderr`, `duration_ms`, `format`, `file`,
+  `bytes`); each `extras/<id>.<ext>` contains the raw stdout bytes. Scripts can
+  read them with `git show HEAD:extras/manifest.json` and
+  `git show HEAD:extras/checks-1.json`.
+- Format detection is conservative: valid JSON is detected as JSON, TOML uses
+  key/section line patterns, YAML needs multi-key lines, Markdown needs
+  headings/fences, otherwise text. The GUI viewer can override the format for
+  any item (Auto/Text/Markdown/JSON/YAML/TOML).
+- `--extra-commands` is accepted by `wire --format git` and
+  `wire export --formats git` (and rejected for other output formats). Running
+  a new commit without it removes stale `extras/` files from that commit and the
+  worktree, while older commits keep their own data.
+
+Viewing captured data in the GUI: load a snapshot containing extras with
+`wire gui --git /srv/wire-history [--commit REF]`, click the **Data** header
+button or press `x`. The viewer lists every captured command with format badge,
+source/line, exit status and duration; click or `↑`/`↓` to select, then read it
+as rendered Markdown, pretty-printed JSON, syntax-tinted YAML/TOML or plain
+text. Use the format chips (or `t` to cycle Auto → Text → Markdown → JSON →
+YAML → TOML), `PgUp`/`PgDn`/wheel/`Home`/`End` to scroll content, and `Esc` to
+close. Erroring commands show exit code/error/stderr metadata (and stderr is
+used as the viewer content when stdout is empty).
 
 Historical input:
 
@@ -768,6 +822,7 @@ Flags:
 | `--prefix NAME` | `wire` | Filename prefix (`NAME.txt`, `NAME.json`, …) |
 | `--formats LIST` | `text,json,dot,mermaid` | Comma-separated subset; `git` must be selected alone and treats `DIR` as the history repository |
 | `--git DIR`, `--commit REF` | — | Read the snapshot from a Git history repo instead of collecting live data |
+| `--extra-commands PATH`, `--extra-timeout SECONDS` | — / `30` | With `git` format: run command-list file/directory and store outputs with the commit |
 | `--color MODE` | `never` | Colour for the text export |
 | `--no-aliases` | off | Hide aliases in the text export |
 | `--width N` | `110` | Text wrap width |
@@ -869,7 +924,9 @@ button (`m`) and the **SYS** subsystem zoom tree button (`s`). Search shows a
 multi-match results dropdown with keyboard/mouse selection. Right-click any
 object card for actions (center, walk, isolate, Linked, export visible view).
 Header **Export** (`e`) writes the full graph; **Export view** (`Shift+E`) writes
-only the visible scope as `wire-view.*`. Every card, chip, button, slider, row,
+only the visible scope as `wire-view.*`. When a git snapshot contains extra
+command data, a **Data** header button (`x`) opens a viewer for text, Markdown,
+JSON, YAML and TOML outputs saved with the commit. Every card, chip, button, slider, row,
 attribute and status area has a hover tooltip (suppressed while typing in
 search). Click an already-selected object (or its breadcrumb segment) again to
 deselect it; deselection during Isolate turns isolation off, while

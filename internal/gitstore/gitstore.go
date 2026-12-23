@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"wire/internal/extras"
 	"wire/internal/layout"
 	"wire/internal/model"
 )
@@ -75,14 +76,18 @@ type Commit struct {
 
 // Loaded is a snapshot read from a Git commit.
 type Loaded struct {
-	Graph    *model.Graph
-	Manifest Manifest
-	Commit   Commit
+	Graph          *model.Graph
+	Manifest       Manifest
+	Commit         Commit
+	Extras         []extras.Data
+	ExtrasManifest extras.Manifest
 }
 
 // WriteOptions controls how a snapshot commit is created.
 type WriteOptions struct {
 	Message string
+	// Extras are optional command outputs stored under extras/ with the commit.
+	Extras []extras.Data
 }
 
 // WriteResult describes a successfully written snapshot commit.
@@ -91,6 +96,7 @@ type WriteResult struct {
 	Branch string
 	Commit string
 	Files  int
+	Extras int
 }
 
 type treeEntry struct {
@@ -408,7 +414,7 @@ func parseTreeEntries(out []byte) (map[string]treeEntry, []string, error) {
 			continue
 		}
 		p := string(path)
-		if p == ManifestFile || strings.HasPrefix(p, SubsystemsDir+"/") {
+		if p == ManifestFile || strings.HasPrefix(p, SubsystemsDir+"/") || strings.HasPrefix(p, extras.Dir+"/") {
 			snapshotPaths = append(snapshotPaths, p)
 			continue
 		}
@@ -582,6 +588,17 @@ func WriteSnapshot(repo string, g *model.Graph, opts WriteOptions) (WriteResult,
 	if err != nil {
 		return WriteResult{}, err
 	}
+	extraCount := 0
+	if len(opts.Extras) > 0 {
+		_, extraFiles, err := extras.BuildFiles(opts.Extras, time.Now().UTC())
+		if err != nil {
+			return WriteResult{}, err
+		}
+		for path, data := range extraFiles {
+			files[path] = data
+		}
+		extraCount = len(opts.Extras)
+	}
 	blobSHAs := make(map[string]string, len(files))
 	for rel, data := range files {
 		sha, err := hashBlob(absRepo, data)
@@ -644,7 +661,7 @@ func WriteSnapshot(repo string, g *model.Graph, opts WriteOptions) (WriteResult,
 			return WriteResult{}, err
 		}
 	}
-	return WriteResult{Repo: absRepo, Branch: branch, Commit: commit, Files: len(files)}, nil
+	return WriteResult{Repo: absRepo, Branch: branch, Commit: commit, Files: len(files), Extras: extraCount}, nil
 }
 
 func parseLogOutput(out []byte) []Commit {
@@ -774,5 +791,28 @@ func Load(repo, rev string) (*Loaded, error) {
 	}
 	g.Finalize()
 	layout.AssignRanks(g)
-	return &Loaded{Graph: g, Manifest: manifest, Commit: commit}, nil
+
+	loaded := &Loaded{Graph: g, Manifest: manifest, Commit: commit}
+	if _, err := runGit(absRepo, nil, "cat-file", "-e", hash+":"+extras.ManifestFile); err == nil {
+		eb, err := runGit(absRepo, nil, "show", hash+":"+extras.ManifestFile)
+		if err != nil {
+			return nil, fmt.Errorf("commit %s is missing %s: %w", commit.Short, extras.ManifestFile, err)
+		}
+		em, err := extras.ParseManifest(eb)
+		if err != nil {
+			return nil, fmt.Errorf("commit %s has an invalid %s: %w", commit.Short, extras.ManifestFile, err)
+		}
+		loaded.ExtrasManifest = em
+		for _, entry := range em.Commands {
+			if err := extras.ValidateFilePath(entry.File); err != nil {
+				return nil, fmt.Errorf("commit %s extras entry %q: %w", commit.Short, entry.ID, err)
+			}
+			content, err := runGit(absRepo, nil, "show", hash+":"+entry.File)
+			if err != nil {
+				return nil, fmt.Errorf("commit %s is missing extras file %s: %w", commit.Short, entry.File, err)
+			}
+			loaded.Extras = append(loaded.Extras, extras.Data{Entry: entry, Content: string(content)})
+		}
+	}
+	return loaded, nil
 }

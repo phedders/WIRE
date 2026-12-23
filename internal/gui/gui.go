@@ -1,6 +1,9 @@
 package gui
 
-import "wire/internal/gitstore"
+import (
+	"wire/internal/extras"
+	"wire/internal/gitstore"
+)
 
 // Options configures the desktop UI.
 type Options struct {
@@ -30,6 +33,7 @@ type Options struct {
 	// Loaded git history metadata (set by run/newGUIInput; empty for live runs).
 	gitCommits       []gitstore.Commit
 	gitCurrentCommit string
+	extrasData       []extras.Data
 }
 
 // Run starts the desktop UI.
