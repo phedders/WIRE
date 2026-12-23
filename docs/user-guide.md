@@ -79,10 +79,10 @@ CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/wire ./cmd/wire
 Package locally (needs `dpkg-deb`, `rpmbuild`; AppImage downloads `appimagetool`):
 
 ```sh
-make packages VERSION=1.2.1 GOARCH=amd64   # -> dist/wire-linux-amd64,
-                                           #    wire_1.2.1_amd64.deb,
-                                           #    wire-1.2.1-1.x86_64.rpm,
-                                           #    wire-1.2.1-x86_64.AppImage,
+make packages VERSION=1.2.2 GOARCH=amd64   # -> dist/wire-linux-amd64,
+                                           #    wire_1.2.2_amd64.deb,
+                                           #    wire-1.2.2-1.x86_64.rpm,
+                                           #    wire-1.2.2-x86_64.AppImage,
                                            #    checksums.txt
 ```
 
@@ -554,7 +554,7 @@ schema (`format_version` is `1`):
 ```json
 {
   "format_version": 1,
-  "generator": "wire 1.2.1",
+  "generator": "wire 1.2.2",
   "generated_at": "2026-12-23T13:58:52Z",
   "hostname": "host",
   "kernel": "7.4-amd64",

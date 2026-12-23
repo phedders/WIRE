@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Build a Debian .deb package containing the static WIRE binary.
-# Environment: VERSION (default 1.2.1), GOARCH (host default), BINARY
+# Environment: VERSION (default 1.2.2), GOARCH (host default), BINARY
 # (default bin/wire), OUT (default dist), BUILD_DIR (default build/...).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${VERSION:-1.2.1}"
+VERSION="${VERSION:-1.2.2}"
 GOARCH="${GOARCH:-$(go env GOARCH)}"
 BINARY="${BINARY:-$ROOT/bin/wire}"
 OUT="${OUT:-$ROOT/dist}"

@@ -15,7 +15,7 @@ const (
 // Version is the binary/report generator version. It defaults to the current
 // release version and can be overridden at build time with
 // -ldflags "-X wire/internal/model.Version=<version>".
-var Version = "1.2.1"
+var Version = "1.2.2"
 
 // Node groups. A group is the primary visual/filter category of a node.
 const (
