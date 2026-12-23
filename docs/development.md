@@ -870,14 +870,14 @@ from the official `AppImage/appimagetool` continuous release when no
 `APPIMAGETOOL=/path/to/appimagetool`.
 
 ```sh
-make packages VERSION=1.2.2 GOARCH=amd64
-make packages VERSION=1.2.2 GOARCH=arm64   # cross/native; package metadata uses
+make packages VERSION=1.3.0 GOARCH=amd64
+make packages VERSION=1.3.0 GOARCH=arm64   # cross/native; package metadata uses
                                             # arm64/aarch64/armhf mappings
-make deb VERSION=1.2.2
-make rpm VERSION=1.2.2
-make appimage VERSION=1.2.2
+make deb VERSION=1.3.0
+make rpm VERSION=1.3.0
+make appimage VERSION=1.3.0
 make checksums
-make smoke-packages VERSION=1.2.2 GOARCH=amd64   # build + smoke-test dist/
+make smoke-packages VERSION=1.3.0 GOARCH=amd64   # build + smoke-test dist/
 make clean-dist
 ```
 
@@ -893,7 +893,7 @@ directory, so the same script works locally.
 
 `make build` injects `Version` with
 `-ldflags "-X wire/internal/model.Version=$(VERSION)"`; the default `VERSION` is
-`1.2.2`. Outputs go to `dist/`:
+`1.3.0`. Outputs go to `dist/`:
 
 | Target | Output |
 |---|---|
@@ -947,8 +947,8 @@ RPM repositories under `rpm/x86_64/` and `rpm/aarch64/`. It also writes
 - **Local test** (needs `dpkg-dev`, `apt-utils` and `createrepo-c`):
 
   ```sh
-  make deb rpm VERSION=1.2.2 GOARCH=amd64 DIST=/tmp/wire-incoming
-  VERSION=1.2.2 GITHUB_REPOSITORY=phedders/WIRE \
+  make deb rpm VERSION=1.3.0 GOARCH=amd64 DIST=/tmp/wire-incoming
+  VERSION=1.3.0 GITHUB_REPOSITORY=phedders/WIRE \
     bash packaging/repo/build-package-repo.sh /tmp/wire-incoming /tmp/wire-site
   python3 -m http.server 8099 --directory /tmp/wire-site
   ```
@@ -978,8 +978,8 @@ license into `debian:bookworm-slim` with `ca-certificates`, `git`, `less`,
 `man-db` and system Git `safe.directory=*`. The image entrypoint is
 `/usr/bin/wire` with default `help`.
 
-Local build: `make container VERSION=1.2.2` (or
-`docker build --build-arg VERSION=1.2.2 -t wire:local .`). Test with
+Local build: `make container VERSION=1.3.0` (or
+`docker build --build-arg VERSION=1.3.0 -t wire:local .`). Test with
 `docker run --rm wire:local version` and
 `docker run --rm -v "$PWD/history:/history" wire:local --git /history version`.
 
@@ -1032,8 +1032,8 @@ To cut a release:
 
 ```sh
 go test -count=1 ./... && go vet ./...
-git add -A && git commit -m "release: v1.2.2"
-git tag -a v1.2.2 -m "WIRE 1.2.2"
+git add -A && git commit -m "release: v1.3.0"
+git tag -a v1.3.0 -m "WIRE 1.3.0"
 git push origin main --tags
 ```
 
