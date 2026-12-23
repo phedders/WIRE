@@ -20,6 +20,7 @@ For build/test workflow and extension checklists see
 - [Renderers](#renderers)
 - [Git snapshot store](#git-snapshot-store)
 - [Extra command data](#extra-command-data)
+- [Pager integration](#pager-integration)
 - [CLI dispatch](#cli-dispatch)
 - [GUI architecture](#gui-architecture)
 - [TUI architecture](#tui-architecture)
@@ -906,6 +907,30 @@ GUI integration (`internal/gui/extras.go`):
   A `maxExtraScroll` helper finds the last fitting start line for clamping; the
   rendered line cache is invalidated by selection/format/width/content changes.
 
+## Pager integration
+
+Package `wire/internal/pager` (`pager.go`) selects and runs a pager for
+report/info/diff stdout:
+
+- `Resolve(ResolveOptions{Spec,Format,TTY,Getenv,LookPath})` parses the
+  `--pager` value: empty/never/false/off/0 disables; bare/auto/true/yes/on/1
+  enables only when `TTY` and selects a pager; `always` selects regardless of
+  TTY; `glow` returns `glow -p -`; `less` returns `less -R`; `more` returns
+  `more`; any other string is an explicit shell command. Auto selection tries
+  `glow -p -` for Markdown (`Format` or `extra` detection from content) when
+  glow is on PATH, then `$PAGER`, then `less -R`, then `more`, else disabled
+  (output written directly).
+- `Page(data, PageOptions)` detects Markdown when `Format` is empty/auto, runs
+  the resolved command through `/bin/sh -c` with `data` on stdin and stdout/
+  stderr wired to the terminal (or caller buffers), and writes `data` directly
+  when disabled. Explicit pager failures return errors (exit 1 in CLI).
+- `cmd/wire/main.go` defines `optionalStringFlag` (implements
+  `flag.IsBoolFlag`, so bare `--pager` sets `"true"` and `--pager=glow` sets
+  the value) plus `stdoutIsTerminal`/`writeOutputPaged`; `--output FILE`
+  bypasses paging. `cmdReport`, `cmdInfo` and `cmdDiff` register `--pager`;
+  `cmdReport` rejects `--pager` with `--format git` (exit 2). `wire export`
+  does not accept it.
+
 ## CLI dispatch
 
 `cmd/wire/main.go`:
@@ -949,7 +974,8 @@ GUI integration (`internal/gui/extras.go`):
   downstream, warnings}` object; neighbours use `FlowAll`.
 - `cmdDiff` (`cmd_diff.go`) loads two git snapshots via `gitstore.Load`,
   compares them with `internal/diff`, and renders `render.DiffText`/`DiffJSON`/
-  `DiffDOT`/`DiffMermaid` to `--output`/stdout.
+  `DiffDOT`/`DiffMermaid` to `--output`/stdout (through `writeOutputPaged` when
+  `--pager` is set).
 - `cmdGUI` and `cmdTUI` (`cmd_gui.go`, `cmd_tui.go`) parse flags, convert to
   package `Options`, and map errors to exit code 1.
 

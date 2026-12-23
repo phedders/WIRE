@@ -47,6 +47,8 @@ func cmdDiff(args []string) int {
 	fs.StringVar(format, "f", "text", "output format (shorthand)")
 	outPath := fs.String("output", "", "write output to file (default stdout)")
 	fs.StringVar(outPath, "o", "", "write output to file (shorthand)")
+	pagerOpt := &optionalStringFlag{}
+	fs.Var(pagerOpt, "pager", "page stdout with glow/less/$PAGER: --pager[=auto|glow|less|more|always|never|COMMAND]")
 	colorMode := fs.String("color", "auto", "colorize text output: auto, always, never")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -116,7 +118,7 @@ func cmdDiff(args []string) int {
 		fmt.Fprintln(os.Stderr, "wire diff:", err)
 		return 1
 	}
-	if err := writeOutput(*outPath, data); err != nil {
+	if err := writeOutputPaged(*outPath, data, f, pagerOpt.value); err != nil {
 		fmt.Fprintln(os.Stderr, "wire diff:", err)
 		return 1
 	}

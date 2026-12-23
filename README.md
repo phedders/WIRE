@@ -68,6 +68,10 @@ timer and replayed later with a searchable commit picker.
   carry `extras/manifest.json` and raw output files. In the GUI click **Data**
   (or press `x`) to browse them and switch between text, Markdown, JSON, YAML
   and TOML views.
+- **Page long output.** Add `--pager` (or `--pager=glow`, `--pager=less`,
+  `--pager="less -RFX"`) to report, `info` and `diff` commands. Auto mode uses
+  glow for Markdown when available, otherwise `$PAGER`, `less -R` or `more`,
+  only when stdout is a terminal; `--pager=always` forces it.
 - **Remembers preferences.** GUI group chips, flow lens, base spacing, driver
   priority and window size are saved to `$XDG_CONFIG_HOME/wire/gui.json`; TUI
   tab, alias visibility, flow lens and driver priority are saved to
@@ -359,6 +363,8 @@ wire info --format json 'bcachefs'
 wire --sections boot,storage,network,filesystems,aliases
 wire --flip-module-chain                  # reverse module links (logical -> driver -> hardware)
 
+wire --pager                            # page long text output (glow/less/$PAGER)
+wire --pager=glow                       # render through glow (Markdown-friendly)
 wire tui                                # interactive terminal UI
 wire gui                                # native GUI: Wayland first, X11 fallback
 wire gui --backend x11                  # force X11 (also works under Xwayland)

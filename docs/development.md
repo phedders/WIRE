@@ -107,6 +107,10 @@ internal/extras/          extra command data for git snapshots
   extras.go               command-list loading, execution/timeouts, format detection, manifest build
   extras_test.go          file/dir loading, format detection, execution/errors/timeout, manifest validation
 
+internal/pager/           output pager selection and execution
+  pager.go                --pager resolution (glow/less/$PAGER/more/custom), stdin piping, direct fallback
+  pager_test.go           auto/explicit/never/always selection, fallback, explicit pager execution
+
 internal/tui/             Bubble Tea terminal UI
   model.go                model, update, view, list/search/chooser/sys/focus modes, priority flip
   history.go              searchable git commit picker, commit loading, refresh from git
@@ -243,9 +247,11 @@ What is covered:
 | `internal/gitstore/gitstore_test.go` | Encode/round-trip of manifest + subsystem JSON, cross-group edge ownership, git commit history and revision loading, worktree cleanliness, preservation of unrelated files, bare repos, staged-change rejection, invalid/non-WIRE commits; `extras_test.go` covers extras commit/load/removal; `exclude_test.go` covers `--git-exclude` aliases/errors, filtering/dropped edges, manifest excluded list, stale file removal and re-inclusion |
 | `internal/diff/diff_test.go` | Node/edge added/removed/changed detection, attribute and multi-line fields, edge kind changes, rank ignored, group counts, nil/identical graphs |
 | `internal/extras/extras_test.go` | Command-list file/directory parsing, format detection (JSON/Markdown/YAML/TOML/text), shell execution/errors/timeouts/process-group kill, manifest build/validation |
+| `internal/pager/pager_test.go` | Pager mode resolution (auto/TTY/PAGER/glow/less/more/always/never/custom), Markdown glow preference, direct fallback and explicit pager piping |
 | `internal/render/diff_test.go` | Diff text sections/multi-line values/colors, JSON schema, DOT/Mermaid classes/context and edge styles |
 | `cmd/wire/cmd_diff_test.go` | `wire diff` JSON/text/DOT/Mermaid end-to-end with a temp history repo, ranges, and error exit codes |
 | `cmd/wire/cmd_exclude_test.go` | `--git-exclude` via `wire --format git` and `wire export --formats git`, manifest/loaded graph checks, invalid/non-git usage errors |
+| `cmd/wire/cmd_pager_test.go` | `--pager` with `--output` bypass, `--format git` rejection, `--pager=false` acceptance |
 | `internal/model/subgraph_test.go` | Subgraph copies visible nodes/attrs/edges, nil allow copies all, original graph untouched |
 | `internal/layout/layout_test.go` | Rank assignment (cycles, aliases), filtered layout, alias target-visibility pruning (storage+aliases vs aliases-only vs allow-map), spacing gap changes, adaptive per-tier spacing (crowded tiers expand, sparse tiers stay compact, cap/monotonicity, base multiplier), empty graph |
 | `internal/subsystem/subsystem_test.go` | Shared `/sys` tree counts, ID/path/parent lookup, ExpandAll/VisibleRows collapse, SetFor and FirstMatching |

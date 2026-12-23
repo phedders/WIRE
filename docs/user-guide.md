@@ -472,6 +472,38 @@ wire --sections boot,storage,filesystems,aliases --width 132
 wire --no-aliases --color never --sections network,modules
 ```
 
+### Paging output
+
+`wire`, `wire info` and `wire diff` accept `--pager` to pipe human-readable
+output through a pager. Flags must come before positional arguments:
+`wire --pager --sections storage`, `wire info --pager /dev/sda`,
+`wire diff --pager --git REPO HEAD~1 HEAD`. Writing to a named file with
+`--output FILE` bypasses the pager.
+
+| Spec | Behaviour |
+|---|---|
+| `--pager` / `--pager=auto` / `=true` | Page only when stdout is a terminal. Markdown content uses `glow -p -` when `glow` is installed; otherwise `$PAGER` if set, then `less -R` (preserves ANSI colour), then `more`; if none is available output is written directly |
+| `--pager=always` | Same pager selection but runs even when stdout is not a terminal (useful for tests/pipes) |
+| `--pager=glow` | Use `glow -p -` explicitly |
+| `--pager=less` | Use `less -R` explicitly |
+| `--pager=more` | Use `more` explicitly |
+| `--pager="COMMAND ARGS"` | Run the given command through `/bin/sh -c` with output on stdin (e.g. `--pager="less -RFX"`, `--pager="bat --paging=always"`) |
+| `--pager=never` / `=false` / `=off` | Disable paging |
+
+Bare `--pager` does not take a separate argument; use `--pager=glow` (or quote a
+command with spaces) rather than `--pager glow`. Explicit pager commands are
+runnable shell command lines, so only pass trusted values (same for `$PAGER`).
+`--pager` is not used with `--format git` (side-effecting snapshot output) or
+`wire export`, and errors from a requested pager produce exit code 1.
+
+```sh
+wire --pager --sections storage,network
+wire --pager=glow --sections boot
+PAGER='less -RFX' wire --pager --no-aliases
+wire info --pager=less /dev/sda
+wire diff --pager --git /srv/wire-history HEAD~1 HEAD
+```
+
 ### Exit codes
 
 | Code | Meaning |
@@ -809,6 +841,7 @@ wire diff --git DIR [flags] <from>..<to>      # .. or ... ranges are accepted
   --format, -f FORMAT     text | json | dot | mermaid       (default text)
   --output, -o FILE       write output to FILE instead of stdout
   --color MODE            auto | always | never             (default auto)
+  --pager[=MODE]          page stdout with glow/less/$PAGER (see Paging output)
 ```
 
 - `TO` defaults to `HEAD` when only one revision is given. Flags must precede
@@ -914,8 +947,8 @@ the general search index.
   `3`; use a more specific ID, path, UUID, IP or mountpoint.
 - Multiple matches with exactly one exact match → that object wins.
 
-Flags: `--format`/`-f text|json`, `--color`, `--git DIR`, `--commit REF`,
-`--root`, `--no-commands`, `--flip-module-chain`, `--timeout`.
+Flags: `--format`/`-f text|json`, `--color`, `--pager[=MODE]`, `--git DIR`,
+`--commit REF`, `--root`, `--no-commands`, `--flip-module-chain`, `--timeout`.
 
 Examples:
 

@@ -18,6 +18,7 @@ import (
 	"wire/internal/gitstore"
 	"wire/internal/layout"
 	"wire/internal/model"
+	"wire/internal/pager"
 	"wire/internal/render"
 )
 
@@ -46,6 +47,10 @@ REPORT / EXPORT FORMATS
 COMMON FLAGS
   --format, -f FORMAT     text | json | dot | mermaid | git   (report; default text)
   --output, -o FILE       write output to FILE instead of stdout
+  --pager[=MODE]          page stdout: bare/auto picks glow for Markdown, else
+                          $PAGER/less -R/more (only on a terminal); also glow,
+                          less, more, always, never, or a custom command
+                          (e.g. --pager="less -RFX"); not with --output FILE
   --git-dir DIR           destination Git repo for --format git (or --output DIR)
   --extra-commands PATH   file or directory of command-list files to run and
                           save with the git commit (one shell command per line;
@@ -82,6 +87,7 @@ DIFF FLAGS
   --format, -f FORMAT     text | json | dot | mermaid       (default text)
   --output, -o FILE       write output to FILE instead of stdout
   --color MODE            auto | always | never             (default auto)
+  --pager[=MODE]          page stdout with glow/less/$PAGER (see COMMON FLAGS)
   FROM [TO]               commits/refs to compare; TO defaults to HEAD; FROM..TO accepted
 
 TUI / GUI
@@ -220,6 +226,51 @@ func gitWriteMessage(res gitstore.WriteResult) string {
 	return msg + ")"
 }
 
+// optionalStringFlag implements a flag that may be given bare (--pager) or
+// with an attached value (--pager=glow, --pager=never). Bare --pager sets
+// "true", which pager.Resolve treats as auto mode.
+type optionalStringFlag struct {
+	value string
+	set   bool
+}
+
+func (f *optionalStringFlag) String() string { return f.value }
+func (f *optionalStringFlag) Set(s string) error {
+	f.value = s
+	f.set = true
+	return nil
+}
+func (f *optionalStringFlag) IsBoolFlag() bool { return true }
+
+func pagerRequested(f *optionalStringFlag) bool {
+	if f == nil || !f.set {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(f.value)) {
+	case "", "false", "no", "off", "never", "0":
+		return false
+	}
+	return true
+}
+
+func stdoutIsTerminal() bool {
+	st, err := os.Stdout.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice != 0
+}
+
+// writeOutputPaged writes output directly to a file, or to stdout through the
+// selected pager. Paging is bypassed when writing to a named file.
+func writeOutputPaged(outPath string, data []byte, format, pagerSpec string) error {
+	if outPath != "" && outPath != "-" {
+		return writeOutput(outPath, data)
+	}
+	return pager.Page(data, pager.PageOptions{
+		ResolveOptions: pager.ResolveOptions{
+			Spec: pagerSpec, Format: format, TTY: stdoutIsTerminal(),
+		},
+	})
+}
+
 // collectExtraCommands loads a command-list file/directory and runs all
 // commands with timeoutSeconds per command. Returns nil when path is empty.
 func collectExtraCommands(path string, timeoutSeconds int) ([]extras.Data, error) {
@@ -285,6 +336,8 @@ func cmdReport(args []string) int {
 	fs.StringVar(format, "f", "text", "output format (shorthand)")
 	outPath := fs.String("output", "", "write output to file (default stdout)")
 	fs.StringVar(outPath, "o", "", "write output to file (shorthand)")
+	pagerOpt := &optionalStringFlag{}
+	fs.Var(pagerOpt, "pager", "page stdout with glow/less/$PAGER: --pager[=auto|glow|less|more|always|never|COMMAND]")
 	gitDir := fs.String("git-dir", "", "destination git repository for --format git (or use --output)")
 	extraCommands := fs.String("extra-commands", "", "file or directory of shell command lists to run and save with --format git")
 	extraTimeout := fs.Int("extra-timeout", 30, "per-command timeout in seconds for --extra-commands")
@@ -315,6 +368,10 @@ func cmdReport(args []string) int {
 		return 2
 	}
 	if f == "git" {
+		if pagerRequested(pagerOpt) {
+			fmt.Fprintln(os.Stderr, "wire: --pager is not used with --format git")
+			return 2
+		}
 		dest := *gitDir
 		if dest == "" {
 			dest = *outPath
@@ -376,7 +433,7 @@ func cmdReport(args []string) int {
 		fmt.Fprintln(os.Stderr, "wire:", err)
 		return 1
 	}
-	if err := writeOutput(*outPath, data); err != nil {
+	if err := writeOutputPaged(*outPath, data, f, pagerOpt.value); err != nil {
 		fmt.Fprintln(os.Stderr, "wire:", err)
 		return 1
 	}
@@ -512,6 +569,8 @@ func cmdInfo(args []string) int {
 	}
 	format := fs.String("format", "text", "text or json")
 	fs.StringVar(format, "f", "text", "text or json (shorthand)")
+	pagerOpt := &optionalStringFlag{}
+	fs.Var(pagerOpt, "pager", "page stdout with glow/less/$PAGER: --pager[=auto|glow|less|more|always|never|COMMAND]")
 	gitRepo := fs.String("git", "", "load a snapshot from this git history repository instead of scanning the live system")
 	gitCommit := fs.String("commit", "", "commit or ref to load with --git (default HEAD)")
 	colorMode := fs.String("color", "auto", "colorize text output: auto, always, never")
@@ -575,10 +634,18 @@ func cmdInfo(args []string) int {
 			out.Downstream = append(out.Downstream, infoNeighbor{x.Node, x.Edge})
 		}
 		b, _ := json.MarshalIndent(out, "", "  ")
-		fmt.Println(string(b))
+		b = append(b, '\n')
+		if err := writeOutputPaged("", b, "json", pagerOpt.value); err != nil {
+			fmt.Fprintln(os.Stderr, "wire info:", err)
+			return 1
+		}
 		return 0
 	}
-	fmt.Print(render.Detail(g, n, autoColor(*colorMode)))
+	data := []byte(render.Detail(g, n, autoColor(*colorMode)))
+	if err := writeOutputPaged("", data, "text", pagerOpt.value); err != nil {
+		fmt.Fprintln(os.Stderr, "wire info:", err)
+		return 1
+	}
 	return 0
 }
 

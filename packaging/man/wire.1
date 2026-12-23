@@ -134,6 +134,39 @@ this is the destination repository directory unless
 .B \-\-git\-dir
 is given.
 .TP
+.BI "\-\-pager" [ =MODE ]
+Page report,
+.B info
+and
+.B diff
+stdout through a pager.  Bare
+.B \-\-pager
+or
+.B =auto
+pages only when stdout is a terminal, choosing
+.B glow \-p \-
+for Markdown content when glow is installed, otherwise
+.BR $PAGER ,
+.B less \-R
+or
+.BR more .
+Use
+.BR =glow ,
+.BR =less ,
+.BR =more ,
+.B =always
+(page even when stdout is not a terminal),
+.B =never
+or
+.B ="COMMAND ARGS"
+to run a custom pager through
+.BR /bin/sh " \-c" .
+.B \-\-output
+to a named file bypasses paging.  Not used with
+.B \-\-format git
+or
+.BR "wire export" .
+.TP
 .BI "\-\-git\-dir " DIR
 Destination Git history repository for
 .BR "\-\-format git" .
@@ -306,8 +339,9 @@ requires
 It accepts
 .BR "\-\-format/\-f text|json|dot|mermaid" ,
 .BR "\-\-output/\-o" ,
+.BR \-\-color ,
 and
-.BR \-\-color .
+.BR \-\-pager .
 .PP
 Nodes are matched by ID.  A node is changed when its kind, group, label, title,
 subtitle, status or an attribute value differs; attribute fields are named
@@ -598,6 +632,8 @@ query matched multiple objects and no exact match resolved it.
 .nf
 # Human-readable map and machine-readable outputs
 wire
+wire \-\-pager \-\-sections boot,storage
+wire \-\-pager=glow \-\-sections boot
 wire \-\-no\-aliases \-\-color never \-\-sections boot,storage
 wire \-\-format json \-o /tmp/wire.json
 wire \-\-format dot | dot \-Tsvg \-o map.svg
