@@ -23,6 +23,8 @@ func cmdGUI(args []string) int {
 	noSettings := fs.Bool("no-settings", false, "do not load or save persistent GUI preferences")
 	resetSettings := fs.Bool("reset-settings", false, "delete saved GUI preferences before starting")
 	snapshot := fs.String("snapshot", "", "render a PNG snapshot and exit instead of opening a window (debug)")
+	gitRepo := fs.String("git", "", "load snapshots from this git history repository instead of scanning the live system")
+	gitCommit := fs.String("commit", "", "commit or ref to load with --git (default: open the commit picker)")
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
@@ -38,7 +40,7 @@ func cmdGUI(args []string) int {
 			heightSet = true
 		}
 	})
-	if err := gui.Run(gui.Options{Root: *root, NoCommands: *noCommands, FlipModuleChain: *flipModuleChain, TimeoutSeconds: *timeout, Backend: *backend, Width: *width, Height: *height, WidthSet: widthSet, HeightSet: heightSet, InitialNoAliases: *noAliases, SnapshotPath: *snapshot, NoSettings: *noSettings, ResetSettings: *resetSettings}); err != nil {
+	if err := gui.Run(gui.Options{Root: *root, NoCommands: *noCommands, FlipModuleChain: *flipModuleChain, TimeoutSeconds: *timeout, Backend: *backend, Width: *width, Height: *height, WidthSet: widthSet, HeightSet: heightSet, InitialNoAliases: *noAliases, SnapshotPath: *snapshot, NoSettings: *noSettings, ResetSettings: *resetSettings, GitRepo: *gitRepo, GitCommit: *gitCommit}); err != nil {
 		fmt.Fprintln(os.Stderr, "wire gui:", err)
 		return 1
 	}

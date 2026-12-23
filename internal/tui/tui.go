@@ -7,8 +7,10 @@ type Options struct {
 	FlipModuleChain  bool
 	TimeoutSeconds   int
 	InitialNoAliases bool
-	NoSettings       bool // do not load or save persistent TUI preferences
-	ResetSettings    bool // delete saved preferences before starting
+	NoSettings       bool   // do not load or save persistent TUI preferences
+	ResetSettings    bool   // delete saved preferences before starting
+	GitRepo          string // load snapshots from this git history repository instead of live collection
+	GitCommit        string // optional explicit commit/ref (empty = open commit picker on startup)
 
 	// Optional startup preference overrides (normally loaded from settings).
 	InitialTab       int

@@ -16,6 +16,7 @@ details see [Internals](internals.md).
 - [Subsystem zoom and driver priority (GUI and TUI)](#subsystem-zoom-and-driver-priority-gui-and-tui)
 - [Command-line reference](#command-line-reference)
 - [Output formats](#output-formats)
+- [Historical snapshots with Git](#historical-snapshots-with-git)
 - [File export](#file-export)
 - [Inspecting one object: `wire info`](#inspecting-one-object-wire-info)
 - [Interactive front-ends](#interactive-front-ends)
@@ -412,7 +413,7 @@ the current direction. The same setting can be chosen at startup with
 | Command | Purpose |
 |---|---|
 | `wire [report] [flags]` | UTF-8 flow report to stdout (default). Alias: `wire report`, `wire map` |
-| `wire export [flags] [DIR]` | Write text, JSON, DOT and Mermaid files |
+| `wire export [flags] [DIR]` | Write text, JSON, DOT, Mermaid or Git snapshot files |
 | `wire info [flags] <query>` | Inspect one object and its immediate flows. Aliases: `show`, `inspect` |
 | `wire tui [flags]` | Interactive terminal UI |
 | `wire gui [flags]` | Native Wayland/X11 window. Alias: `window` |
@@ -423,8 +424,11 @@ the current direction. The same setting can be chosen at startup with
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-f`, `--format FORMAT` | `text` | `text`, `json`, `dot` or `mermaid` (aliases: `txt`/`report`/`utf8`, `gv`/`graphviz`, `mmd`/`md`) |
-| `-o`, `--output FILE` | stdout | Write output to `FILE`; `-` means stdout. Parent directories are created |
+| `-f`, `--format FORMAT` | `text` | `text`, `json`, `dot`, `mermaid` or `git` (aliases: `txt`/`report`/`utf8`, `gv`/`graphviz`, `mmd`/`md`) |
+| `-o`, `--output FILE` | stdout | Write output to `FILE`; `-` means stdout. Parent directories are created. For `git`, the destination repo when `--git-dir` is unset |
+| `--git-dir DIR` | — | Destination Git repository for `--format git` (overrides `--output`) |
+| `--git DIR` | — | Load a snapshot from this Git history repository instead of scanning the live system |
+| `--commit REF` | `HEAD` for report/export/info | Commit or ref to load with `--git`; omitted in GUI/TUI opens the searchable commit picker |
 | `--color MODE` | `auto` | `auto`, `always`, `never` for text output. `auto` honours `NO_COLOR`, `TERM=dumb` and TTY detection |
 | `--no-aliases` | off | Hide alias lines and the alias index in text output |
 | `--sections LIST` | all | Comma-separated text sections: `boot,storage,network,tty,audio,filesystems,dm,modules,services,processes,aliases` |
@@ -434,8 +438,8 @@ the current direction. The same setting can be chosen at startup with
 | `--flip-module-chain` | off | Reverse module links. Default: physical hardware → driver module → logical node (PCI → `snd_hda_intel` → ALSA). Flipped: logical node → driver module → physical hardware (ALSA → `snd_hda_intel` → PCI) |
 | `--timeout SECONDS` | `4` | Per-helper command timeout |
 
-`--color` only affects `text` formats; JSON, DOT and Mermaid carry their own
-structural styling.
+`--color` only affects `text` formats; JSON, DOT, Mermaid and Git snapshots
+carry their own structural styling.
 
 ### Section selection
 
@@ -600,6 +604,100 @@ it only affects text output.
 - Every node line is preceded by `%% node nN = <wire-id>` so generated Mermaid
   IDs can be mapped back to WIRE IDs.
 
+## Historical snapshots with Git
+
+The `git` output format stores snapshots as subsystem objects in a repository;
+`--git` loads them back for reports, exports, `info`, the TUI and the GUI.
+
+`wire --format git --git-dir REPO` (or `--output REPO`) stores one snapshot as
+a new commit on the repository's current branch. A missing or empty directory
+is initialised as a repository on `main`; existing commits, branches and
+unrelated tracked files are preserved. Bare repositories are supported. WIRE
+uses the `git` executable with plumbing (`hash-object`/`mktree`/`commit-tree`/
+`update-ref`); it never pushes or fetches.
+
+Commit layout:
+
+```text
+snapshot.json                 manifest + metadata + subsystem index
+subsystems/audio.json         nodes + outgoing edges for group audio
+subsystems/boot.json
+subsystems/filesystem.json
+subsystems/hardware.json
+subsystems/modules.json
+subsystems/naming.json
+subsystems/network.json
+subsystems/processes.json
+subsystems/services.json
+subsystems/storage.json
+subsystems/tty.json
+```
+
+- Only non-empty subsystems are written. Each `subsystems/<group>.json` file has
+  `format_version`, `group`, `title`, `nodes` and `edges`.
+- Every edge is stored once, in the file for its upstream (`from`) node's
+  group; an edge whose upstream group is unknown falls back to the downstream
+  group (`other` if both are missing).
+- `snapshot.json` mirrors the graph metadata (`generator`, `generated_at`,
+  `hostname`, `kernel`, `os`, `uid`, `is_root`), `warnings`, `sources`,
+  `summary` and a `subsystems` list with group/title/file/node/edge counts.
+- Nodes and edges are sorted deterministically and JSON keys are stable, so Git
+  deltas and diffs stay meaningful across snapshots. Commit messages default to
+  `wire snapshot: <hostname> <UTC timestamp>`.
+- In a non-bare repository the worktree snapshot files and index are updated to
+  match the new commit (staged unrelated changes cause a clear error rather than
+  being committed or discarded). A bare repository only receives objects/refs.
+
+Historical input:
+
+```sh
+# Load a commit instead of collecting live data (report/export/info)
+wire --git /srv/wire-history --format json | jq '.summary'
+wire --git /srv/wire-history --commit HEAD~1 --format text --sections storage
+wire export --git /srv/wire-history --formats text,json --dir ./out
+wire info --git /srv/wire-history blk:sda
+
+# GUI/TUI: omit --commit to start with the searchable commit picker
+wire gui --git /srv/wire-history
+wire tui --git /srv/wire-history
+wire gui --git /srv/wire-history --commit v2026-12-23   # load directly; h reopens picker
+```
+
+`--git` takes precedence over live collection flags (`--root`, `--no-commands`,
+`--timeout`, `--flip-module-chain`). In the GUI/TUI, the commit picker filters
+by hash, short hash, date, author, email and commit subject; `↑`/`↓`,
+`PgUp`/`PgDn`, `Home`/`End` move, `Enter` or click loads the commit, and `Esc`
+closes. `h` (or the GUI **History** header button) reopens it; `r`/Reload
+re-reads the current commit. Loading a commit resets selection/isolation/
+Linked/subsystem zoom/search for the new graph while keeping view preferences
+such as groups, flow lens, spacing and window/tab layout.
+
+Automation with cron or a systemd timer:
+
+```cron
+# Every 15 minutes, append a snapshot commit to a dedicated history repo
+*/15 * * * * /usr/bin/wire --format git --git-dir /srv/wire-history >>/var/log/wire-history.log 2>&1
+```
+
+```sh
+# Or ship the example units from packaging/systemd/ and adjust --git-dir
+sudo cp packaging/systemd/wire-snapshot.service packaging/systemd/wire-snapshot.timer /etc/systemd/system/
+sudo systemctl edit wire-snapshot.service      # set the repository path / flags
+sudo systemctl enable --now wire-snapshot.timer
+```
+
+Scripts can query the repository with ordinary Git tools, for example:
+
+```sh
+git -C /srv/wire-history log --oneline
+git -C /srv/wire-history show HEAD:subsystems/storage.json | jq '.nodes[] | .label'
+git -C /srv/wire-history show HEAD~1:subsystems/network.json | jq '.edges[] | select(.kind=="route")'
+```
+
+If the repository has no commits or the selected commit has no `snapshot.json`,
+the command exits with an error. WIRE snapshots are read-only history: use
+`wire --git` to inspect them, and `--format git` to commit new live snapshots.
+
 ## File export
 
 `wire export [flags] [DIR]` writes up to four files in one collection pass.
@@ -618,7 +716,8 @@ Flags:
 |---|---|---|
 | `--dir DIR` | `wire-export` | Output directory (a positional `DIR` overrides it) |
 | `--prefix NAME` | `wire` | Filename prefix (`NAME.txt`, `NAME.json`, …) |
-| `--formats LIST` | `text,json,dot,mermaid` | Comma-separated subset |
+| `--formats LIST` | `text,json,dot,mermaid` | Comma-separated subset; `git` must be selected alone and treats `DIR` as the history repository |
+| `--git DIR`, `--commit REF` | — | Read the snapshot from a Git history repo instead of collecting live data |
 | `--color MODE` | `never` | Colour for the text export |
 | `--no-aliases` | off | Hide aliases in the text export |
 | `--width N` | `110` | Text wrap width |
@@ -630,6 +729,8 @@ Examples:
 wire export --no-aliases ./out
 wire export --formats json,dot --prefix host1 ./out
 wire export --dir ./wire-export --prefix snap
+wire export --formats git --dir /srv/wire-history
+wire export --git /srv/wire-history --formats json --dir ./historical-out
 ```
 
 Each written path and its byte count is printed to stdout.
@@ -672,8 +773,8 @@ the general search index.
   `3`; use a more specific ID, path, UUID, IP or mountpoint.
 - Multiple matches with exactly one exact match → that object wins.
 
-Flags: `--format`/`-f text|json`, `--color`, `--root`, `--no-commands`,
-`--flip-module-chain`, `--timeout`.
+Flags: `--format`/`-f text|json`, `--color`, `--git DIR`, `--commit REF`,
+`--root`, `--no-commands`, `--flip-module-chain`, `--timeout`.
 
 Examples:
 
@@ -682,6 +783,7 @@ wire info /dev/dm-3
 wire info blk:sda
 wire info 'disk/by-uuid/598b96bf-940b-4afb-81fd-b3d9e219d96d'
 wire info --format json 10.88.8.254
+wire info --git /srv/wire-history --commit HEAD~1 blk:sda
 ```
 
 ## Interactive front-ends
@@ -701,6 +803,8 @@ wire gui [flags]
   --snapshot FILE              render one PNG and exit (debug/docs)
   --no-settings                do not load or save persistent GUI preferences
   --reset-settings             delete saved GUI preferences before starting
+  --git DIR                    explore snapshots from a Git history repo
+  --commit REF                 load this commit directly (omit to open the picker)
 ```
 
 The GUI has a toolbar with **All**, **Linked** and group chips (including
@@ -736,6 +840,8 @@ wire tui [flags]
   --timeout SECONDS            helper command timeout (default 4)
   --no-settings                do not load or save persistent TUI preferences
   --reset-settings             delete saved TUI preferences before starting
+  --git DIR                    explore snapshots from a Git history repo
+  --commit REF                 load this commit directly (omit to open the picker)
 ```
 
 Requires at least 70×16 terminal cells. Provides views for each group

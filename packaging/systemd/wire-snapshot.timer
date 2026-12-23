@@ -1,0 +1,13 @@
+[Unit]
+Description=Periodic WIRE snapshot
+Documentation=https://github.com/phedders/WIRE
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+RandomizedDelaySec=30s
+Persistent=true
+Unit=wire-snapshot.service
+
+[Install]
+WantedBy=timers.target

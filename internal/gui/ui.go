@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"wire/internal/collect"
+	"wire/internal/gitstore"
 	"wire/internal/layout"
 	"wire/internal/model"
 	"wire/internal/render"
@@ -112,6 +113,9 @@ const (
 	actContextAction
 	actHelp
 	actHelpClose
+	actHistoryOpen
+	actHistoryClose
+	actHistoryCommit
 	actClose
 )
 
@@ -180,6 +184,14 @@ type UI struct {
 	sysCursor   string          // tree node under the selector cursor
 	sysExpanded map[string]bool // expanded tree nodes
 	sysOffset   int             // top visible row in the selector
+
+	gitRepo        string
+	gitCommit      string // resolved commit hash of the displayed snapshot
+	historyCommits []gitstore.Commit
+	historyOpen    bool
+	historyQuery   string
+	historySel     int
+	historyOffset  int
 
 	selected    string
 	noSelection bool // user explicitly deselected; keep selection empty across relayouts
@@ -265,6 +277,21 @@ func NewUI(g *model.Graph, opts Options) (*UI, error) {
 			model.GroupTTY: true, model.GroupFilesystem: true, model.GroupAudio: true,
 			model.GroupModules: false, model.GroupServices: false, model.GroupProcesses: false, model.GroupNaming: false,
 		},
+		gitRepo:        opts.GitRepo,
+		gitCommit:      opts.gitCurrentCommit,
+		historyCommits: append([]gitstore.Commit(nil), opts.gitCommits...),
+	}
+	if u.gitRepo != "" {
+		if len(u.historyCommits) == 0 {
+			if commits, err := gitstore.ListCommits(u.gitRepo); err == nil {
+				u.historyCommits = commits
+			}
+		}
+		if u.gitCommit == "" && opts.GitCommit != "" {
+			if loaded, err := gitstore.Load(u.gitRepo, opts.GitCommit); err == nil {
+				u.gitCommit = loaded.Commit.Hash
+			}
+		}
 	}
 	// Persistent preferences supplied by run() (or tests) override defaults.
 	if len(opts.InitialGroups) > 0 {
@@ -362,6 +389,13 @@ func NewUI(g *model.Graph, opts Options) (*UI, error) {
 			u.status = "Preferences restored."
 		} else {
 			u.status += " Preferences restored."
+		}
+	}
+	if u.gitRepo != "" {
+		if opts.GitCommit == "" && !u.snapshot {
+			u.openHistory()
+		} else if c := u.currentHistoryCommit(); c != nil {
+			u.status = fmt.Sprintf("Snapshot %s — %s (%d objects, %d flows). Press h for history.", c.Short, c.Subject, len(u.g.Nodes), len(u.g.Edges))
 		}
 	}
 	return u, nil
@@ -1083,6 +1117,10 @@ func (u *UI) handleKey(ev Event) {
 		}
 		u.closeContextMenu()
 	}
+	if u.historyOpen {
+		u.handleHistoryKey(ev)
+		return
+	}
 	if u.helpOpen {
 		if key == "escape" || key == "return" || key == "?" || key == "q" {
 			u.helpOpen = false
@@ -1208,6 +1246,8 @@ func (u *UI) handleKey(ev Event) {
 		u.toggleModulePriority()
 	case "s":
 		u.openSysMenu()
+	case "h":
+		u.openHistory()
 	case "a":
 		u.toggleGroup(model.GroupNaming)
 	case "[":
@@ -1503,7 +1543,15 @@ func (u *UI) defaultTooltip(h hitRegion) tooltip {
 	case actBack:
 		return tooltip{title: "Back", body: "Return to the previous selection (up to 30 steps of history). Shortcut: Backspace."}
 	case actReload:
+		if u.gitRepo != "" {
+			return tooltip{title: "Reload snapshot", body: fmt.Sprintf("Reload snapshot %s from the history repository, keeping selection, lens, selectors and spacing where possible. Shortcut: r.", shortCommit(u.gitCommit))}
+		}
 		return tooltip{title: "Reload", body: "Rescan the live system and rebuild the map, keeping selection, lens, selectors and spacing where possible. Shortcut: r."}
+	case actHistoryOpen:
+		if u.gitRepo != "" {
+			return tooltip{title: "Snapshot history", body: fmt.Sprintf("Open the searchable commit picker for %s (%d commits). Type to filter by hash, date, author or subject; Enter loads the highlighted snapshot. Shortcut: h.", u.gitRepo, len(u.historyCommits))}
+		}
+		return tooltip{title: "Snapshot history", body: "No Git history repository loaded. Start with --git DIR to explore snapshots."}
 	case actExport:
 		return tooltip{title: "Export", body: "Write the full graph as wire.txt, wire.json, wire.dot and wire.mmd to ./wire-export/. Shortcut: e."}
 	case actExportView:
@@ -1516,6 +1564,10 @@ func (u *UI) defaultTooltip(h hitRegion) tooltip {
 		return tooltip{title: "Help & flow model", body: "Open the key reference and flow-model overlay. Shortcut: ?."}
 	case actHelpClose:
 		return tooltip{title: "Close help", body: "Close the help overlay. Shortcut: Esc, Enter or ?."}
+	case actHistoryClose:
+		return tooltip{title: "Close snapshot history", body: "Close the commit picker without changing the displayed snapshot. Shortcut: Esc."}
+	case actHistoryCommit:
+		return tooltip{title: "Load snapshot", body: "Load this commit and rebuild the map."}
 	case actClose:
 		return tooltip{title: "Quit WIRE", body: "Close the application. Shortcuts: q, Ctrl+Q or Ctrl+C."}
 	case actSpacing:
@@ -1611,7 +1663,7 @@ func (u *UI) handleDown(x, y float64) {
 	if u.searchFocused {
 		u.searchFocused = false
 	}
-	if u.helpOpen || u.chooser != nil {
+	if u.helpOpen || u.chooser != nil || u.historyOpen {
 		return
 	}
 	c := u.canvasRect()
@@ -1627,6 +1679,15 @@ func (u *UI) handleWheel(x, y, delta float64, shift bool) {
 		return
 	}
 	if u.helpOpen {
+		return
+	}
+	if u.historyOpen {
+		u.moveHistorySel(func() int {
+			if delta > 0 {
+				return -3
+			}
+			return 3
+		}())
 		return
 	}
 	if u.searchDropdownVisible() && u.searchDropRect.contains(x, y) {
@@ -1797,6 +1858,13 @@ func (u *UI) runAction(h hitRegion) {
 		u.helpOpen = true
 	case actHelpClose:
 		u.helpOpen = false
+	case actHistoryOpen:
+		u.openHistory()
+	case actHistoryClose:
+		u.historyOpen = false
+		u.status = "Snapshot history closed."
+	case actHistoryCommit:
+		u.loadHistoryCommit(h.arg)
 	case actClose:
 		u.Close()
 	}
@@ -1856,6 +1924,7 @@ func (u *UI) openContextMenu(id string, x, y float64) {
 	u.chooser = nil
 	u.helpOpen = false
 	u.sysMenuOpen = false
+	u.historyOpen = false
 	u.status = "Menu for " + u.g.Node(id).Label + " — choose an action (Esc closes)."
 }
 
@@ -1864,7 +1933,7 @@ func (u *UI) handleRightClick(x, y float64) {
 		u.closeContextMenu()
 		return
 	}
-	if u.helpOpen || u.sysMenuOpen || u.chooser != nil {
+	if u.helpOpen || u.sysMenuOpen || u.chooser != nil || u.historyOpen {
 		return
 	}
 	if h, ok := u.hitAt(x, y); ok && (h.action == actSelect || h.action == actJump) {
@@ -2477,7 +2546,7 @@ func (u *UI) updateSearchMatches() {
 // matches the query.
 func (u *UI) searchDropdownVisible() bool {
 	return u.searchFocused && strings.TrimSpace(u.search) != "" && len(u.searchMatches) > 1 &&
-		!u.helpOpen && !u.sysMenuOpen && u.chooser == nil
+		!u.helpOpen && !u.sysMenuOpen && !u.historyOpen && u.chooser == nil
 }
 
 func (u *UI) searchDropdownStatus() string {
@@ -2550,6 +2619,7 @@ func (u *UI) focusSearch() {
 	u.chooser = nil
 	u.helpOpen = false
 	u.sysMenuOpen = false
+	u.historyOpen = false
 	if strings.TrimSpace(u.search) == "" {
 		return
 	}
@@ -2640,6 +2710,36 @@ func (u *UI) pushHistorySelected(newID string) {
 
 func (u *UI) reload() {
 	start := time.Now()
+	if u.gitRepo != "" {
+		loaded, err := gitstore.Load(u.gitRepo, u.gitCommit)
+		if err != nil {
+			u.status = "Reload failed: " + err.Error()
+			return
+		}
+		if commits, err := gitstore.ListCommits(u.gitRepo); err == nil && len(commits) > 0 {
+			u.historyCommits = commits
+		}
+		u.g = loaded.Graph
+		layout.AssignRanks(u.g)
+		u.lastRefresh = time.Since(start)
+		if u.selected != "" && u.g.Node(u.selected) == nil {
+			u.selected = ""
+		}
+		u.updateSearchMatches()
+		u.lay = nil
+		u.layKey = ""
+		u.rebuildLayout(false)
+		if u.selected == "" && !u.noSelection {
+			u.selectFirstVisible()
+			if u.isolation > isolationOff {
+				u.rebuildLayout(false)
+			}
+		}
+		u.focusSelection(0.0)
+		u.inspScroll = 0
+		u.status = fmt.Sprintf("Reloaded snapshot %s in %s: %d objects, %d flows.", loaded.Commit.Short, u.lastRefresh.Round(time.Millisecond), len(u.g.Nodes), len(u.g.Edges))
+		return
+	}
 	opts := collect.Options{Root: u.opts.Root, DisableCommands: u.opts.NoCommands, FlipModuleChain: u.flipModules}
 	if u.opts.TimeoutSeconds > 0 {
 		opts.CommandTimeout = time.Duration(u.opts.TimeoutSeconds) * time.Second

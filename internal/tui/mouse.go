@@ -195,8 +195,8 @@ func (m *tuiModel) clickSysRow(row int, relX int) {
 }
 
 // handleMouse applies a Bubble Tea mouse event to the TUI. Clicks and wheel
-// scrolls work on the object list, tabs, detail pane, chooser, subsystem tree
-// and help overlay.
+// scrolls work on the object list, tabs, detail pane, chooser, subsystem tree,
+// git history picker and help overlay.
 func (m *tuiModel) handleMouse(msg tea.MouseMsg) {
 	if m.width == 0 || m.height == 0 || m.width < 70 || m.height < 16 {
 		return
@@ -212,6 +212,26 @@ func (m *tuiModel) handleMouse(msg tea.MouseMsg) {
 	if m.mode == "help" {
 		if leftClick {
 			m.mode = "normal"
+		}
+		return
+	}
+	if m.mode == "history" {
+		if inRight {
+			if wheelUp {
+				m.moveHistorySel(-3)
+				return
+			}
+			if wheelDown {
+				m.moveHistorySel(3)
+				return
+			}
+			if leftClick {
+				contentLine := y - bodyTop
+				if contentLine >= 3 {
+					m.clickHistoryRow(contentLine - 3)
+				}
+				return
+			}
 		}
 		return
 	}

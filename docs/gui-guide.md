@@ -12,6 +12,8 @@ wire gui --backend x11            # force X11 (Xorg or Xwayland)
 wire gui --width 1600 --height 1000 --no-aliases
 wire gui --no-settings            # ignore/save no persistent preferences
 wire gui --reset-settings         # delete saved preferences before starting
+wire gui --git /srv/wire-history  # start with the searchable commit picker
+wire gui --git /srv/wire-history --commit HEAD~1   # load a commit directly
 ```
 
 ## Contents
@@ -27,6 +29,7 @@ wire gui --reset-settings         # delete saved preferences before starting
 - [Spacing slider](#spacing-slider)
 - [Persistent settings](#persistent-settings)
 - [History, reload and export](#history-reload-and-export)
+- [Git snapshot history](#git-snapshot-history)
 - [Display backends](#display-backends)
 - [Snapshot and debug mode](#snapshot-and-debug-mode)
 - [GUI troubleshooting](#gui-troubleshooting)
@@ -39,7 +42,8 @@ The window is split into five regions:
 
 1. **Header** — WIRE logo and bacronym, host/OS/kernel/counts/collection time,
    and buttons **×** (close), **?** (help), **Export view** (visible scope),
-   **Export** (full graph), **Reload**, **‹ Back**.
+   **Export** (full graph), **Reload**, **‹ Back**, plus **History** when a Git
+   history repository is loaded (`--git`).
 2. **Toolbar** — selector and group chips (`All`, `Linked`, then `HW`,
    `Boot`, `Svc`, `Procs`, `Storage`, `Net`, `TTY`, `FS`, `Audio`, `Mods`,
    `Aliases`), the
@@ -185,6 +189,7 @@ serials and UUIDs.
 | Rescan | `Reload` | `r` |
 | Export full graph | click **Export** | `e` |
 | Export visible view | click **Export view** | `Shift+E` |
+| Git commit picker | **History** button (git mode) or type/click rows when open | `h` opens; type to filter; `↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End`; `Enter` or click loads; `Esc` closes |
 | Help overlay | `?` button | `?`; `Esc`, `Enter`, `?`, `q` or any click closes |
 | Quit | `×` | `q`, `Ctrl+Q`, `Ctrl+C` |
 
@@ -625,8 +630,10 @@ intentionally **not** persisted.
 
 - **Back** / `Backspace` walks back through the last 30 selections. Group state
   is adjusted if needed so the historical object is visible.
-- **Reload** / `r` rescans the system in place, preserving selection, flow lens,
-  selectors, spacing and zoom where possible. The status bar reports collection
+- **Reload** / `r` rescans the live system in place, preserving selection, flow
+  lens, selectors, spacing and zoom where possible. In `--git` mode it re-reads
+  the current snapshot commit from the repository and refreshes the commit list
+  instead of touching the live system. The status bar reports collection/reload
   time, object/edge counts and warning count.
 - **Export** / `e` writes all four full-graph files to `./wire-export/` in the
   process's current working directory: `wire.txt`, `wire.json`, `wire.dot`,
@@ -642,6 +649,40 @@ intentionally **not** persisted.
   The export uses the graph currently in memory and is not affected by active
   filters; `wire.txt` is always written uncoloured, at width 110, with aliases
   included.
+
+## Git snapshot history
+
+Start with `--git REPO` to explore historical snapshots instead of scanning the
+live system:
+
+```sh
+wire gui --git /srv/wire-history                 # opens the searchable commit picker
+wire gui --git /srv/wire-history --commit HEAD~1 # starts on that commit
+```
+
+- When `--commit` is omitted, the newest commit (HEAD) is loaded behind a
+  **Snapshot history** overlay containing a searchable list of all commits
+  reachable from HEAD, newest first. Type to filter by full/short hash,
+  timestamp, author, email or commit subject; the match count updates live.
+- The current snapshot is marked with a blue dot. `↑`/`↓`, `PgUp`/`PgDn`,
+  `Home`/`End` or mouse wheel move the highlight; `Enter` or clicking a row
+  loads that commit; `Esc` or clicking the backdrop closes the picker without
+  changing the displayed snapshot. Backspace deletes a filter character;
+  `Ctrl+U` clears the filter.
+- Loading a commit rebuilds the graph, selection, layout and inspector.
+  Selection, Linked, isolation, subsystem zoom, search and module flip reset for
+  the new graph; group chips, flow lens, spacing, window size and saved
+  preferences are kept. The status line reports
+  `Loaded snapshot <short> — <subject> (N objects, M flows)`.
+- The header shows a **History** button while a history repository is loaded;
+  click it or press `h` to reopen the picker at any time. The header counts and
+  inspector show the historical snapshot's data.
+- **Reload** / `r` re-reads the current commit and refreshes the commit list;
+  it never falls back to live collection in git mode.
+- With an explicit `--commit REF`, the picker does not open at startup; the
+  named commit is loaded directly (and `h`/History still opens the picker).
+
+![WIRE snapshot history picker](screenshots/gui-history.png)
 
 ## Display backends
 
@@ -700,7 +741,7 @@ Snapshot-only environment variables (ignored in normal GUI runs):
 | `WIRE_SNAPSHOT_ISOLATE` | `1` | Legacy alias for `WIRE_SNAPSHOT_ISOLATION=direct` |
 | `WIRE_SNAPSHOT_LINKED` | `1` | Turn Linked on; independent of isolation, may be combined with either isolation variable |
 | `WIRE_SNAPSHOT_SPACING` | float | Clamped to `0.40`–`2.50` |
-| `WIRE_SNAPSHOT_OVERLAY` | `help`, `upstream`, `downstream`, `systems` | Open help, a neighbour chooser or the subsystem tree |
+| `WIRE_SNAPSHOT_OVERLAY` | `help`, `upstream`, `downstream`, `systems`, `history` | Open help, a neighbour chooser, the subsystem tree or the Git commit picker (`history`; combine with `--git`) |
 | `WIRE_SNAPSHOT_SUBSYSTEM` | `/sys`-style path or ID (e.g. `/sys/class/sound`, `sys/bus/pci`) | Apply a subsystem zoom |
 | `WIRE_SNAPSHOT_SEARCH` | Query text | Fill/focus the search field and open the multi-match dropdown |
 | `WIRE_SNAPSHOT_SEARCH_INDEX` | Zero-based row index | Highlight that row in the search dropdown (with `WIRE_SNAPSHOT_SEARCH`) |
@@ -760,6 +801,12 @@ WIRE_SNAPSHOT_SEARCH=nvme wire gui --snapshot docs/screenshots/gui-search.png --
 # Services + Processes isolated on ssh.service (service -> process edge)
 WIRE_SNAPSHOT_GROUPS=services,processes WIRE_SNAPSHOT_SELECT=unit:ssh.service WIRE_SNAPSHOT_ISOLATION=direct \
   wire gui --snapshot docs/screenshots/gui-processes.png --width 1440 --height 900
+
+# Git commit picker (create a history repo with at least two snapshots first)
+wire --format git --git-dir /tmp/wire-history-demo
+sleep 1 && wire --format git --git-dir /tmp/wire-history-demo
+WIRE_SNAPSHOT_OVERLAY=history wire gui --git /tmp/wire-history-demo \
+  --snapshot docs/screenshots/gui-history.png --width 1440 --height 900
 
 # Help overlay
 WIRE_SNAPSHOT_OVERLAY=help wire gui --snapshot docs/screenshots/gui-help.png

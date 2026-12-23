@@ -92,9 +92,14 @@ internal/render/          output formats
   mermaid.go              Mermaid flowchart
   render_test.go          renderer tests
 
+internal/gitstore/        git history format and --git input
+  gitstore.go             snapshot.json + subsystems/*.json encode/load, git plumbing, commit listing
+  gitstore_test.go        encode/round-trip, history/rev selection, bare/preserved files, staged-change safety
+
 internal/tui/             Bubble Tea terminal UI
   model.go                model, update, view, list/search/chooser/sys/focus modes, priority flip
-  mouse.go                mouse geometry, tab/list/chooser/sys clicks, wheel scrolling
+  history.go              searchable git commit picker, commit loading, refresh from git
+  mouse.go                mouse geometry, tab/list/chooser/sys/history clicks, wheel scrolling
   settings.go             persistent TUI preferences (tab/aliases/flow/priority)
   tui.go                  public Run(opts) wrapper
   linked_test.go          Linked/Isolate/list tests
@@ -104,8 +109,9 @@ internal/tui/             Bubble Tea terminal UI
 
 internal/gui/             native desktop UI
   gui.go                  public Options / Run
-  backend.go              collection + backend selection + snapshot runner
+  backend.go              live/git input loading + backend selection + snapshot runner
   ui.go                   UI state, events, selectors, spacing, search, actions
+  history.go              git snapshot history overlay, filtering, commit loading
   settings.go             persistent GUI preferences (groups/flow/spacing/priority/window size/reset)
   subsystem.go            GUI wrappers + subsystem zoom filter/state/menu overlay (shared tree in internal/subsystem)
   render.go               frame composition: canvas, toolbar, inspector, footer, help
@@ -126,6 +132,7 @@ packaging/                Linux packaging metadata and build scripts
   build-rpm.sh            .rpm builder (rpmbuild)
   build-appimage.sh       AppImage builder (AppDir + appimagetool auto-download)
   smoke-test.sh           package smoke tests (real installs on CI; extraction locally)
+  systemd/                example wire-snapshot.service + .timer for scheduled git history
 
 .github/workflows/        GitHub Actions pipelines
   ci.yml                  test, vet, static build and CI package artifacts (amd64 + arm64)
@@ -202,7 +209,8 @@ To try the CLI on a safe subset without spawning helpers:
 ## Testing
 
 The suite is pure Go and requires no display server, root privileges, audio
-server or network access:
+server or network access. The `gitstore`, GUI/TUI history tests use the local
+`git` executable and skip those cases when it is unavailable:
 
 ```sh
 go test ./...
@@ -219,6 +227,7 @@ What is covered:
 | `internal/collect/extra_test.go` (NVMe/dev aliases) | NVMe controller → namespace disk/generic sysfs symlink resolution, edge kind/labels and controller attrs; `/dev/char`/`block` index alias categories |
 | `internal/collect/systemd_test.go` | Unit-file parsing, dependency edges (Requires/Wants/BindsTo/WantedBy/wants dirs), mount-unit links, status/attrs and systemctl/parser helpers |
 | `internal/collect/processes_test.go` | Rooted `/proc` process tree parsing (status/comm/cmdline/cgroup), user lookup, state/cgroup helpers, process-tree edges and service -> root-process links via cgroup/ControlGroup/MainPID with `process_count` |
+| `internal/gitstore/gitstore_test.go` | Encode/round-trip of manifest + subsystem JSON, cross-group edge ownership, git commit history and revision loading, worktree cleanliness, preservation of unrelated files, bare repos, staged-change rejection, invalid/non-WIRE commits |
 | `internal/model/subgraph_test.go` | Subgraph copies visible nodes/attrs/edges, nil allow copies all, original graph untouched |
 | `internal/layout/layout_test.go` | Rank assignment (cycles, aliases), filtered layout, alias target-visibility pruning (storage+aliases vs aliases-only vs allow-map), spacing gap changes, adaptive per-tier spacing (crowded tiers expand, sparse tiers stay compact, cap/monotonicity, base multiplier), empty graph |
 | `internal/subsystem/subsystem_test.go` | Shared `/sys` tree counts, ID/path/parent lookup, ExpandAll/VisibleRows collapse, SetFor and FirstMatching |
@@ -233,6 +242,7 @@ What is covered:
 | `internal/gui/settings_test.go` | Settings path under XDG_CONFIG_HOME, missing/malformed ignore, sanitisation, initial group/flow/spacing/priority/window-size application and CLI size overrides, save on Close round-trip, snapshot/no-save and `--reset-settings` behavior |
 | `internal/gui/context_test.go` | Right-click menu open/close, backdrop/Esc, all menu actions (select/deselect, isolate stop, center), tooltips on backdrop/card/rows |
 | `internal/gui/export_test.go` | Export visible view writes `wire-view.*` subset JSON/text/DOT/Mermaid; full export still `wire.*` full graph |
+| `internal/gui/history_test.go` | Git history picker opens on startup without explicit commit, filters/types/Enter/History button/h/Esc/backspace/ctrl+u, commit loading and explicit-commit direct load |
 | `internal/gui/render_cache_test.go` | Edge cache reused across hover/selection and invalidated by pan/layout change |
 | `internal/gui/module_priority_test.go` | Toolbar module priority button and `m` key flip module edges live, restore them, tooltips and `Options.FlipModuleChain` initialization; Dependencies isolation keeps modules/hardware in both priority modes (live flip and startup flag) |
 | `internal/gui/subsystem_test.go` | `/sys`-modeled tree counts/coverage, subsystem filter and isolation intersection, pill exit, SYS button, tree expand/collapse/cursor and Enter/Esc navigation |
@@ -243,6 +253,7 @@ What is covered:
 | `internal/tui/mouse_test.go` | TUI mouse geometry: tab clicks (and guards), list row click/wheel selection, detail wheel, chooser click/wheel, subsystem tree zoom/twisty/wheel, help click close |
 | `internal/tui/settings_test.go` | TUI settings path/load/sanitise, `applyTUISettings`, `--no-settings`/`--reset-settings`, model preference application, persist round-trip, invalid tab/flow ignored |
 | `internal/tui/export_test.go` | TUI visible-view export writes `wire-view.*` subset with no leaked edges; full export uses `wire.*` |
+| `internal/tui/history_test.go` | TUI git input loading (latest/explicit/invalid), searchable commit picker typing/Enter/load/`h` reopen/Esc and Backspace/Ctrl+U filtering |
 | `internal/tui/help_scroll_test.go` | Help scrolling/range footer/close and search arrow/Enter/Pg navigation through filtered results |
 | `internal/tui/services_tab_test.go` | Services tab digit mapping (0 stays Boot), Tab cycling, Services list filter and tab-bar click geometry |
 
@@ -660,6 +671,12 @@ WIRE_SNAPSHOT_GROUPS=hardware,audio,modules,storage WIRE_SNAPSHOT_SELECT=alsa:ca
 # Services + Processes isolated on ssh.service (unit -> process edge)
 WIRE_SNAPSHOT_GROUPS=services,processes WIRE_SNAPSHOT_SELECT=unit:ssh.service WIRE_SNAPSHOT_ISOLATION=direct \
   wire gui --snapshot docs/screenshots/gui-processes.png --width 1440 --height 900
+
+# Git commit picker (two snapshots in a demo history repo)
+wire --format git --git-dir /tmp/wire-history-demo
+sleep 1 && wire --format git --git-dir /tmp/wire-history-demo
+WIRE_SNAPSHOT_OVERLAY=history wire gui --git /tmp/wire-history-demo \
+  --snapshot docs/screenshots/gui-history.png --width 1440 --height 900
 
 # Help overlay
 WIRE_SNAPSHOT_OVERLAY=help \

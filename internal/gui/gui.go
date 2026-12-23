@@ -1,5 +1,7 @@
 package gui
 
+import "wire/internal/gitstore"
+
 // Options configures the desktop UI.
 type Options struct {
 	Root             string
@@ -10,10 +12,12 @@ type Options struct {
 	Width, Height    int
 	InitialNoAliases bool
 	SnapshotPath     string
-	NoSettings       bool // do not load or save GUI preferences
-	ResetSettings    bool // delete saved preferences before starting
-	WidthSet         bool // user explicitly passed --width (overrides saved size)
-	HeightSet        bool // user explicitly passed --height (overrides saved size)
+	NoSettings       bool   // do not load or save GUI preferences
+	ResetSettings    bool   // delete saved preferences before starting
+	WidthSet         bool   // user explicitly passed --width (overrides saved size)
+	HeightSet        bool   // user explicitly passed --height (overrides saved size)
+	GitRepo          string // load snapshots from this git history repository instead of live collection
+	GitCommit        string // optional explicit commit/ref (empty = open commit picker on startup)
 
 	// Optional startup preference overrides (normally loaded from settings).
 	InitialFlow      string
@@ -22,6 +26,10 @@ type Options struct {
 	settingsPath     string
 	saveSettings     bool
 	restoredSettings bool
+
+	// Loaded git history metadata (set by run/newGUIInput; empty for live runs).
+	gitCommits       []gitstore.Commit
+	gitCurrentCommit string
 }
 
 // Run starts the desktop UI.

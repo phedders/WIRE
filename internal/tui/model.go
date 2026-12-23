@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"wire/internal/collect"
+	"wire/internal/gitstore"
 	"wire/internal/layout"
 	"wire/internal/model"
 	"wire/internal/render"
@@ -103,6 +104,13 @@ type tuiModel struct {
 	chooseItems []model.Neighbor
 	chooseIndex int
 
+	gitRepo        string
+	gitCommit      string
+	historyCommits []gitstore.Commit
+	historyQuery   string
+	historySel     int
+	historyOffset  int
+
 	sysExpanded map[string]bool
 	sysCursor   string
 	sysOffset   int
@@ -115,16 +123,56 @@ type tuiModel struct {
 	helpOffset   int
 }
 
+// loadTUIInput loads either a live collection or a Git history snapshot.
+// openPicker is true when --git was given without an explicit --commit, so
+// the TUI should start in the searchable commit picker.
+func loadTUIInput(opts Options) (g *model.Graph, commits []gitstore.Commit, currentCommit string, openPicker bool, err error) {
+	if strings.TrimSpace(opts.GitRepo) == "" {
+		copts := collect.Options{Root: opts.Root, DisableCommands: opts.NoCommands, FlipModuleChain: opts.FlipModuleChain}
+		if opts.TimeoutSeconds > 0 {
+			copts.CommandTimeout = time.Duration(opts.TimeoutSeconds) * time.Second
+		}
+		g = collect.Collect(copts)
+		layout.AssignRanks(g)
+		return g, nil, "", false, nil
+	}
+	commits, err = gitstore.ListCommits(opts.GitRepo)
+	if err != nil {
+		return nil, nil, "", false, err
+	}
+	rev := strings.TrimSpace(opts.GitCommit)
+	openPicker = rev == ""
+	if rev == "" {
+		if len(commits) == 0 {
+			return nil, nil, "", false, fmt.Errorf("git repository %s has no snapshots", opts.GitRepo)
+		}
+		rev = commits[0].Hash
+	}
+	loaded, err := gitstore.Load(opts.GitRepo, rev)
+	if err != nil {
+		return nil, nil, "", false, err
+	}
+	return loaded.Graph, commits, loaded.Commit.Hash, openPicker, nil
+}
+
 func run(opts Options) error {
 	start := time.Now()
 	opts = applyTUISettings(opts)
-	copts := collect.Options{Root: opts.Root, DisableCommands: opts.NoCommands, FlipModuleChain: opts.FlipModuleChain}
-	if opts.TimeoutSeconds > 0 {
-		copts.CommandTimeout = time.Duration(opts.TimeoutSeconds) * time.Second
+	g, commits, currentCommit, openPicker, err := loadTUIInput(opts)
+	if err != nil {
+		return err
 	}
-	g := collect.Collect(copts)
-	layout.AssignRanks(g)
 	m := newTUIModel(g, opts, time.Since(start))
+	if strings.TrimSpace(opts.GitRepo) != "" {
+		m.gitRepo = opts.GitRepo
+		m.gitCommit = currentCommit
+		m.historyCommits = commits
+		if openPicker {
+			m.openHistory()
+		} else if c := m.currentHistoryCommit(); c != nil {
+			m.status = fmt.Sprintf("Loaded snapshot %s — %s", c.Short, c.Subject)
+		}
+	}
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	final, err := p.Run()
 	if fm, ok := final.(*tuiModel); ok {
@@ -817,6 +865,8 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateChoose(msg)
 		case "sys":
 			return m.updateSys(msg)
+		case "history":
+			return m.updateHistory(msg)
 		case "search":
 			return m.updateSearch(msg)
 		}
@@ -849,6 +899,8 @@ func (m *tuiModel) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.mode = "help"
 		m.helpOffset = 0
 		return m, nil
+	case "h":
+		m.openHistory()
 	case "up", "k":
 		if idx := m.indexOfSelected(); idx > 0 {
 			m.selected = m.visible[idx-1].ID
@@ -1505,6 +1557,29 @@ func pluralTUI(n int) string {
 
 func (m *tuiModel) refresh() {
 	start := time.Now()
+	if m.gitRepo != "" {
+		loaded, err := gitstore.Load(m.gitRepo, m.gitCommit)
+		if err != nil {
+			m.status = "Refresh failed: " + err.Error()
+			return
+		}
+		if commits, err := gitstore.ListCommits(m.gitRepo); err == nil {
+			m.historyCommits = commits
+		}
+		m.g = loaded.Graph
+		layout.AssignRanks(m.g)
+		m.initDur = time.Since(start)
+		if m.g.Node(m.selected) == nil {
+			m.selected = ""
+		}
+		m.rebuildList()
+		if m.selected == "" && len(m.visible) > 0 {
+			m.selected = m.visible[0].ID
+		}
+		m.ensureListVisible()
+		m.status = fmt.Sprintf("Reloaded snapshot %s in %s: %d objects, %d flows.", loaded.Commit.Short, m.initDur.Round(time.Millisecond), len(m.g.Nodes), len(m.g.Edges))
+		return
+	}
 	m.opts.FlipModuleChain = m.flipModules
 	copts := collect.Options{Root: m.opts.Root, DisableCommands: m.opts.NoCommands, FlipModuleChain: m.flipModules}
 	if m.opts.TimeoutSeconds > 0 {
@@ -1677,6 +1752,15 @@ func (m *tuiModel) View() string {
 	if m.mode == "sys" {
 		ctx += "   " + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fbbf24")).Render("subsystem zoom ↑↓ ←→ Enter zoom Esc cancel")
 	}
+	if m.mode == "history" {
+		ctx += "   " + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fbbf24")).Render("history: type to filter ↑↓ Enter load Esc close")
+	} else if m.gitRepo != "" {
+		short := m.gitCommit
+		if len(short) > 8 {
+			short = short[:8]
+		}
+		ctx += "  " + lipgloss.NewStyle().Foreground(muted).Render("snapshot "+short)
+	}
 	hdr.WriteString(ansi.Truncate(ctx, m.width, "…") + "\n")
 
 	// Layout geometry.
@@ -1770,6 +1854,8 @@ func (m *tuiModel) View() string {
 		rightLines = m.chooseLines(rightW, contentH)
 	case "sys":
 		rightLines = m.subsystemLines(rightW, contentH)
+	case "history":
+		rightLines = m.historyLines(rightW, contentH)
 	default:
 		rightLines = m.detailLines(rightW, contentH)
 	}
@@ -1781,7 +1867,7 @@ func (m *tuiModel) View() string {
 	body := lipgloss.JoinHorizontal(lipgloss.Top, leftBox, rightBox)
 
 	// Footer.
-	hints := "↑↓ · PgUp/Dn · Shift/Ctrl+↑↓ detail · u/d · i iso · I stop · l link · f flow · m prio · s sys · Tab · / find · a · Bksp · r · e export · ?/q"
+	hints := "↑↓ · PgUp/Dn · Shift/Ctrl+↑↓ detail · u/d · i iso · I stop · l link · f flow · m prio · s sys · h hist · Tab · / find · a · Bksp · r · e export · ?/q"
 	footer1 := lipgloss.NewStyle().Foreground(muted).Render(ansi.Truncate(hints, m.width, "…"))
 	line2 := ""
 	if m.mode == "help" {
@@ -1794,6 +1880,8 @@ func (m *tuiModel) View() string {
 		line2 = lipgloss.NewStyle().Foreground(accent).Render("Type to filter · ↑↓/PgUp/PgDn select · Enter accept · Esc clear")
 	} else if m.mode == "sys" {
 		line2 = lipgloss.NewStyle().Foreground(accent).Render("↑↓/j/k move · ←/→ or h/l expand/collapse · Home/End · PgUp/PgDn · Enter zoom · Esc/s close")
+	} else if m.mode == "history" {
+		line2 = lipgloss.NewStyle().Foreground(accent).Render("Type to filter commits · ↑↓/PgUp/PgDn select · Enter load snapshot · Esc close")
 	} else if m.status != "" {
 		line2 = lipgloss.NewStyle().Foreground(lipgloss.Color("#fde68a")).Render(m.status)
 	} else if m.selected != "" {
@@ -2002,6 +2090,7 @@ func (m *tuiModel) helpLines(w int) []string {
 		"  f                 cycle flow lens (all → data → info)",
 		"  m                 driver priority: hardware → module → logical / reverse",
 		"  s                 subsystem zoom tree (/sys/modeled); Esc exits zoom",
+		"  h                 git history: searchable commit picker (when started with --git)",
 		"  i                 isolate Off <-> last stop (default Direct); ignores filters",
 		"  I                 cycle isolation stop: Related → Direct → Deps → Only",
 		"  l                 linked: selected + ALL relevant objects; ignores filters",

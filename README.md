@@ -20,7 +20,9 @@ It answers the questions that normally require jumping between a dozen tools:
 
 WIRE is a **single static Go binary** with four ways to explore the same graph:
 a UTF-8 CLI report, a Bubble Tea TUI, a native Wayland/X11 desktop GUI, and
-machine-readable JSON, Graphviz DOT and Mermaid exports.
+machine-readable JSON, Graphviz DOT, Mermaid and Git-history exports. Snapshots
+can be committed as subsystem objects in a Git repository from cron or a systemd
+timer and replayed later with a searchable commit picker.
 
 **[Latest release](https://github.com/phedders/wire/releases/latest)** ·
 **[All releases](https://github.com/phedders/wire/releases)** ·
@@ -52,6 +54,13 @@ machine-readable JSON, Graphviz DOT and Mermaid exports.
 - **Different lenses on the same data.** Switch between **All**, **Data** and
   **Info** flows to hide alias noise, follow only data/backing paths, or study
   naming and alias resolution by itself.
+- **Searchable system history.** `wire --format git --git-dir REPO` writes one
+  commit per snapshot with `snapshot.json` plus one JSON object per subsystem
+  (`subsystems/storage.json`, `subsystems/hardware.json`, …) so Git stores the
+  history efficiently and scripts can query it with `git show`/`jq`. Load any
+  commit with `--git REPO` (and `--commit REF`); the GUI and TUI start with a
+  searchable list of commits to jump to when `--commit` is omitted, and can
+  reopen it with `h` or the **History** button.
 - **Remembers preferences.** GUI group chips, flow lens, base spacing, driver
   priority and window size are saved to `$XDG_CONFIG_HOME/wire/gui.json`; TUI
   tab, alias visibility, flow lens and driver priority are saved to
@@ -184,6 +193,36 @@ filesystem and mount tables, device-mapper mappings, module dependencies and an
 alias index. It supports ANSI colour, section selection, wrapping and
 `--no-aliases`.
 
+### Keep a searchable history — Git snapshots
+
+Store a snapshot from cron or a systemd timer, then jump between commits later
+in the CLI, TUI or GUI:
+
+```sh
+# Cron/timer: commit a new snapshot to the history repository
+wire --format git --git-dir /srv/wire-history
+
+# Explore any commit (default HEAD) in reports or wire info
+wire --git /srv/wire-history --format json | jq '.summary'
+wire --git /srv/wire-history --commit v1.0.0~10 info blk:sda
+
+# GUI/TUI with --git but no --commit start with a searchable commit picker
+wire gui --git /srv/wire-history
+wire tui --git /srv/wire-history
+
+# Scripts can read one subsystem directly from Git
+git -C /srv/wire-history show HEAD:subsystems/storage.json | \
+  jq -r '.nodes[] | select(.kind=="disk") | .label'
+```
+
+Each commit contains `snapshot.json` (host, kernel, generator, timestamp,
+warnings, sources, summary and subsystem index) and
+`subsystems/<group>.json` files with that subsystem's nodes and edges. See the
+[user guide](docs/user-guide.md#historical-snapshots-with-git) for the format,
+cron/systemd timer examples and picker controls.
+
+![WIRE GUI snapshot history picker showing commits from a Git history repository](docs/screenshots/gui-history.png)
+
 ### Take it elsewhere — JSON, DOT, Mermaid and text
 
 ![WIRE output formats: JSON snapshot, Graphviz DOT and Mermaid flowchart excerpts](docs/screenshots/outputs-formats.png)
@@ -288,6 +327,8 @@ wire --no-aliases --color never         # compact plain report
 wire --format json > snapshot.json      # complete machine-readable snapshot
 wire --format dot > map.dot             # dot -Tsvg map.dot -o map.svg
 wire --format mermaid > map.mmd         # paste into a Mermaid renderer
+wire --format git --git-dir ./history   # commit snapshot as subsystem objects
+wire --git ./history --format json      # read a historical snapshot back
 wire export --no-aliases ./out          # txt + json + dot + mmd in one pass
 
 wire info /dev/dm-3                     # inspect one object and its flows
@@ -299,6 +340,8 @@ wire tui                                # interactive terminal UI
 wire gui                                # native GUI: Wayland first, X11 fallback
 wire gui --backend x11                  # force X11 (also works under Xwayland)
 wire gui --backend wayland              # force Wayland
+wire gui --git ./history                # start with the searchable commit picker
+wire tui --git ./history                # same picker in the terminal UI
 ```
 
 > Flags must come **before** positional arguments (`wire info --format json
@@ -357,6 +400,9 @@ the exact closure rules.
   details.
 - Desktop GUI: a Wayland compositor offering `xdg_wm_base`/`wl_shm`, or an X11
   server (including Xwayland). No GTK, Qt, Cairo or C dependencies are used.
+- Git history features (`--format git` and `--git`) require the `git` executable
+  on `PATH`; WIRE writes objects/refs locally and never pushes to a remote.
+  Everything else works without Git.
 
 ## Known limits
 
@@ -373,6 +419,9 @@ the exact closure rules.
 - Bootloader menu parsing covers GRUB and systemd-boot; other loaders (rEFInd,
   Windows Boot Manager, etc.) still appear as EFI boot entries but their own
   menu entries are not parsed.
+- Git snapshots store the graph exactly as collected (including the active
+  module-chain orientation). The history repository is a local Git repo or bare
+  repo; pushing/fetching is left to your normal Git tooling.
 - See the [user guide](docs/user-guide.md#limits-and-caveats) for the complete list.
 
 ## License and fonts

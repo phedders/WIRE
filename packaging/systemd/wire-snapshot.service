@@ -1,0 +1,11 @@
+[Unit]
+Description=WIRE system snapshot to Git history
+Documentation=https://github.com/phedders/WIRE
+After=local-fs.target
+
+[Service]
+Type=oneshot
+# Adjust the history repository path (and add e.g. --no-commands/--timeout).
+ExecStart=/usr/bin/wire --format git --git-dir /var/lib/wire/history
+Nice=10
+IOSchedulingClass=idle

@@ -38,6 +38,9 @@ func (u *UI) Render() *image.RGBA {
 	if u.sysMenuOpen {
 		u.drawSysMenu(c)
 	}
+	if u.historyOpen {
+		u.drawHistory(c)
+	}
 	u.drawTooltip(c)
 	return img
 }
@@ -891,6 +894,9 @@ func (u *UI) drawHeader(c *canvas) {
 		{"Export", actExport, 64, true},
 		{"Reload", actReload, 64, true},
 		{"‹ Back", actBack, 62, len(u.history) > 0},
+	}
+	if u.gitRepo != "" {
+		btns = append(btns, btn{"History", actHistoryOpen, 76, true})
 	}
 	rx := W - 14
 	visX := []float64{}
@@ -2329,7 +2335,7 @@ func (u *UI) drawHelp(c *canvas) {
 			"Backspace / ‹ Back   history.   /   search: type to highlight; multiple matches open a dropdown (↑↓/PgUp PgDn, Enter or click selects one; Esc clears).",
 			"Drag the canvas to pan. Scroll to zoom at the pointer. + / − zoom, 0 or Fit = whole-map overview.",
 			"Drag Spacing to tighten/spread (0.40×–2.50× base, default 1.60×; dense tiers auto-expand); [ / ] step, \\ resets.",
-			"f cycle flow lens (All → Data → Info)   ·   i toggle isolation (Off ↔ last stop)   ·   l Linked selector   ·   a aliases   ·   r rescan   ·   e export   ·   ? help   ·   q quit.",
+			"f cycle flow lens (All → Data → Info)   ·   i toggle isolation (Off ↔ last stop)   ·   l Linked selector   ·   a aliases   ·   r rescan   ·   e export   ·   h history   ·   ? help   ·   q quit.",
 			"s open the subsystem zoom tree (/sys-modeled /sys/bus, /sys/class, /sys/block, /sys/fs, /sys/firmware, /sys/module, /dev). ↑↓ move, ←→ expand/collapse, Enter zooms, Esc/click the pill exits.",
 		}},
 		{"UPSTREAM  ←  where it comes from", pal.Accent, []string{
@@ -2350,6 +2356,7 @@ func (u *UI) drawHelp(c *canvas) {
 			"Drag the inspector ISOLATION slider: Off → Related (full closure) → Direct (direct links) → Deps (backing data chain: filesystem, devices, buses, modules — module links stay logical→driver→hardware even in MOD→HW; no parent mounts, submounts or aliases) → Only selected. i toggles Off ↔ last stop; Esc turns isolation off. Group chips pause while isolated.",
 			"l / 'Linked' keeps the selected object and ALL relevant objects visible even when group chips are off. It is additive to isolation: Direct + Linked shows the full closure, ignoring group chips.",
 			"Example: isolate a mount at Deps to see only the devices it depends on, the PCI/USB ports they connect through, and the modules/drivers — not the parent mount or submounts.",
+			"Git history: start with --git DIR (omit --commit to open the searchable commit picker). Type to filter commits by hash/date/author/subject; ↑↓/PgUp/PgDn move, Enter or click loads a snapshot, Esc closes; h reopens the picker, History button when a repo is loaded, and Reload re-reads the current commit.",
 			"Boot & BIOS: select BIOS/System or the Boot group chip to explore firmware, EFI entries, GRUB/systemd-boot and kernels. dmidecode needs sudo/root for full SMBIOS details; the Boot nodes flag limited access.",
 			"Driver modules sit between physical hardware and logical device nodes: PCI → snd_hda_intel → ALSA card, USB → usb_storage → sd_mod → disk. The toolbar HW→MOD button, m key or --flip-module-chain flips this to logical → driver → hardware.",
 			"Select / (root mount) and press d to follow storage downstream, or u to climb back to the physical port.",

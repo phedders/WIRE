@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"wire/internal/collect"
+	"wire/internal/gitstore"
 	"wire/internal/layout"
 	"wire/internal/model"
 )
@@ -26,13 +27,37 @@ func run(opts Options) error {
 	start := time.Now()
 	// Restore GUI preferences for interactive windows (never for snapshots).
 	opts = applyGUISettings(opts)
-	copts := collect.Options{Root: opts.Root, DisableCommands: opts.NoCommands, FlipModuleChain: opts.FlipModuleChain}
-	if opts.TimeoutSeconds > 0 {
-		copts.CommandTimeout = time.Duration(opts.TimeoutSeconds) * time.Second
+	var g *model.Graph
+	if strings.TrimSpace(opts.GitRepo) != "" {
+		commits, err := gitstore.ListCommits(opts.GitRepo)
+		if err != nil {
+			return err
+		}
+		rev := strings.TrimSpace(opts.GitCommit)
+		if rev == "" {
+			if len(commits) == 0 {
+				return fmt.Errorf("git repository %s has no snapshots", opts.GitRepo)
+			}
+			rev = commits[0].Hash
+		}
+		loaded, err := gitstore.Load(opts.GitRepo, rev)
+		if err != nil {
+			return err
+		}
+		g = loaded.Graph
+		layout.AssignRanks(g)
+		opts.gitCommits = commits
+		opts.gitCurrentCommit = loaded.Commit.Hash
+		guiDebug("loaded git snapshot %s (%d nodes, %d edges) in %s", loaded.Commit.Short, len(g.Nodes), len(g.Edges), time.Since(start).Round(time.Millisecond))
+	} else {
+		copts := collect.Options{Root: opts.Root, DisableCommands: opts.NoCommands, FlipModuleChain: opts.FlipModuleChain}
+		if opts.TimeoutSeconds > 0 {
+			copts.CommandTimeout = time.Duration(opts.TimeoutSeconds) * time.Second
+		}
+		g = collect.Collect(copts)
+		layout.AssignRanks(g)
+		guiDebug("collected %d nodes, %d edges in %s", len(g.Nodes), len(g.Edges), time.Since(start).Round(time.Millisecond))
 	}
-	g := collect.Collect(copts)
-	layout.AssignRanks(g)
-	guiDebug("collected %d nodes, %d edges in %s", len(g.Nodes), len(g.Edges), time.Since(start).Round(time.Millisecond))
 	if opts.SnapshotPath != "" {
 		return runSnapshot(g, opts)
 	}
@@ -111,6 +136,8 @@ func runSnapshot(g *model.Graph, opts Options) error {
 			u.openChooser("down")
 		case "systems", "sys", "subsystems":
 			u.openSysMenu()
+		case "history", "commits":
+			u.openHistory()
 		}
 		img = u.Render()
 	}

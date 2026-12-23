@@ -33,6 +33,7 @@ real WIRE output on a live Linux system.
 | [`screenshots/gui-search.png`](screenshots/gui-search.png) | Search for `nvme`: multi-match results dropdown with kind tiles, labels and IDs |
 | [`screenshots/gui-services.png`](screenshots/gui-services.png) | Systemd **Services** group with unit dependencies around `sshd.service` |
 | [`screenshots/gui-processes.png`](screenshots/gui-processes.png) | **Services + Processes** view isolated on `ssh.service`: unit dependencies and its `runs` process (`sshd`, PID 3046) with process attrs |
+| [`screenshots/gui-history.png`](screenshots/gui-history.png) | Searchable **Snapshot history** commit picker opened with `wire gui --git REPO` |
 | [`screenshots/gui-context-menu.png`](screenshots/gui-context-menu.png) | Right-click object action menu on `sshd.service` |
 | [`screenshots/gui-module-chain.png`](screenshots/gui-module-chain.png) | Default driver priority: PCI → `snd_hda_intel` → ALSA card with ALSA/PipeWire children |
 | [`screenshots/gui-subsystem-tree.png`](screenshots/gui-subsystem-tree.png) | Subsystem zoom selector tree modeled on `/sys` |

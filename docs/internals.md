@@ -18,6 +18,7 @@ For build/test workflow and extension checklists see
 - [Collectors](#collectors)
 - [Ranks and layout](#ranks-and-layout)
 - [Renderers](#renderers)
+- [Git snapshot store](#git-snapshot-store)
 - [CLI dispatch](#cli-dispatch)
 - [GUI architecture](#gui-architecture)
 - [TUI architecture](#tui-architecture)
@@ -733,6 +734,72 @@ plus truncated subtitle (`runeTruncate`).
 `-.->|label|`, group `classDef`s and `class` assignments. `mermaidEscape`
 escapes `&<>"`, newlines to `<br/>`, and `|` to `&#124;`.
 
+## Git snapshot store
+
+Package `wire/internal/gitstore` (`gitstore.go`) implements the `git` output
+format and `--git` history input using the `git` executable (no Git library or
+CGO dependency).
+
+### On-disk object format
+
+`Encode(g)` splits a finalized graph into deterministic JSON files:
+
+- `subsystems/<group>.json`: `format_version`, `group`, `title`, `nodes` and
+  `edges` for that group. Nodes are sorted by ID; edges by
+  From/To/Class/Label/Kind. Each edge is stored once under the group of its
+  upstream (`From`) node (falling back to the downstream group, then `other`).
+  Non-empty groups follow `model.GroupOrder`, then any extra groups sorted;
+  filenames are sanitised to `[A-Za-z0-9_-]`.
+- `snapshot.json`: `Manifest` with format version, generator, generated_at,
+  hostname, kernel, OS, UID, is_root, warnings, sources, a freshly computed
+  `Summary`, and a `subsystems` index (group, title, file, node/edge counts).
+
+`WriteSnapshot(repo, g, opts)`:
+
+1. creates or validates the repository (missing/empty directories are
+   initialised on branch `main`); a detached HEAD is rejected;
+2. checks non-bare repositories for staged changes so they are never discarded
+   or committed silently;
+3. reads the current branch's parent tree; preserves unrelated tracked files
+   and records previous snapshot paths (`snapshot.json`, `subsystems/*`);
+4. writes blobs with `git hash-object -w --stdin`, builds nested trees bottom-up
+   with `git mktree` in Git tree order (directories compared with a trailing
+   slash), and creates the commit with `git commit-tree` (default message
+   `wire snapshot: <hostname> <UTC RFC3339>`, identity from repo config with
+   `WIRE`/`wire@localhost` fallback);
+5. advances `refs/heads/<branch>` with `git update-ref`;
+6. for non-bare repositories, removes stale snapshot files from the worktree,
+   atomically writes the new `snapshot.json`/`subsystems/*` files, and runs
+   `git read-tree <commit>` so the index matches and the worktree is clean.
+   Bare repositories only receive objects/refs.
+
+`Load(repo, rev)` resolves `rev^{commit}` (default `HEAD`), reads
+`snapshot.json` with `git show`, validates its format version and referenced
+subsystem paths (rejecting absolute/`..` paths), loads every subsystem file,
+rebuilds the graph with `AddNode`/`AddEdge`, calls `Finalize`, and assigns
+ranks. Non-WIRE commits produce a clear "not a WIRE git snapshot" error.
+`ListCommits(repo)` parses `git log --format=... HEAD` (newest first) into
+`Commit{Hash,Short,Author,Email,Date,Subject}`. `Encode` is also reused by tests
+for schema/round-trip checks.
+
+### CLI and front-end integration
+
+- `normalizeFormat` maps `git`; `loadGraph(...)` loads `gitstore.Load` when
+  `--git` is set and otherwise runs live collection. `cmdReport` special-cases
+  `git` to call `WriteSnapshot` (destination `--git-dir`, else `--output`),
+  printing the commit hash, repository path, branch and file count. `cmdExport`
+  accepts `git` only as an exclusive format with the output directory as repo.
+  `cmdInfo`, `cmdReport` and `cmdExport` all accept `--git`/`--commit`, so the
+  same lookup logic works against historical snapshots.
+- GUI (`gui.Options.GitRepo`/`GitCommit`, `backend.go`) and TUI
+  (`tui.Options.GitRepo`/`GitCommit`, `loadTUIInput`) list commits and load
+  HEAD (or the explicit commit) instead of collecting live data. With no
+  explicit `--commit`, both open a searchable history picker at startup; `h`
+  reopens it later, and `r`/Reload re-reads the current commit and refreshes the
+  commit list. Selecting another commit rebuilds the graph/layout and resets
+  selection/search/isolation/Linked/subsystem-zoom/module flip while keeping
+  view preferences.
+
 ## CLI dispatch
 
 `cmd/wire/main.go`:
@@ -742,19 +809,24 @@ escapes `&<>"`, newlines to `<br/>`, and `|` to `&#124;`.
   subcommands `export`, `info` (aliases `show`, `inspect`), `tui`, `gui`/`window`,
   `report`/`map`; otherwise treats args as a report invocation.
 - `collectGraph(root, noCommands, timeoutSec)` calls `collect.Collect` then
-  `layout.AssignRanks`.
+  `layout.AssignRanks`. `loadGraph(gitRepo, gitCommit, ...)` loads
+  `gitstore.Load` when `--git` is non-empty and otherwise calls
+  `collectGraph`.
 - `autoColor` honours `NO_COLOR`, `TERM=dumb`, and checks stdout is a character
   device for `auto`.
-- `normalizeFormat` accepts aliases and maps unknown to `""`.
+- `normalizeFormat` accepts aliases plus `git` and maps unknown to `""`.
 - `renderFormat` dispatches to renderers; `writeOutput` handles stdout/`-` and
   creates parent dirs.
 - `cmdReport` parses flags with `flag.NewFlagSet` (flags must precede
   positionals), rejects unexpected positionals, builds `TextOptions`, renders
-  and writes.
+  and writes. `--format git` requires `--git-dir` or `--output` and writes a
+  gitstore commit instead; `--git`/`--commit` choose historical input.
 - `cmdExport` parses flags, takes optional positional `DIR` (overrides `--dir`),
   builds the wanted format set, creates the directory and writes in fixed order
   `text, json, dot, mermaid` with extensions `.txt`, `.json`, `.dot`, `.mmd`,
-  printing each absolute path and byte count.
+  printing each absolute path and byte count. `--formats git` must be selected
+  alone and treats `DIR`/`--dir` as the history repository; `--git`/`--commit`
+  load historical input for file exports too.
 - `cmdInfo` parses flags, requires a query (joins remaining args with spaces),
   calls `matchNodes`, handles exact/partial/ambiguous matches:
   - exact matches on ID, label, device path (`/dev/...` or bare), kernel, DM
@@ -805,6 +877,9 @@ Package `wire/internal/gui`.
 `UI` fields (see `ui.go`):
 
 - graph/options; logical `width,height`; `scale` (device pixel ratio);
+  git history state `gitRepo`, `gitCommit` (resolved hash), `historyCommits`,
+  `historyOpen`, `historyQuery`, `historySel`, `historyOffset` (picker helpers
+  in `history.go`);
 - `groups map[string]bool`; `flow`; `isolation` (slider stop `isolationOff=0`
   .. `isolationOnly=4`), `isolationLast` (last non-off stop restored by `i`,
   default `isolationDirect`), `flipModules` (driver priority, initialized from
@@ -830,7 +905,9 @@ optional startup preference overrides (`InitialGroups`, `InitialFlow`,
 `InitialSpacing`), applies snapshot-only env overrides (groups, flow, spacing),
 chooses an initial selection (snapshot `WIRE_SNAPSHOT_SELECT` or root `/` mount
 or first visible), builds the layout and centres the selection. Snapshot mode
-also applies overlay env. `Resize` clamps to a minimum width and updates
+also applies overlay env. With `GitRepo` set it seeds `historyCommits` and
+opens the history picker (`openHistory`) for normal interactive runs when
+`GitCommit` is empty. `Resize` clamps to a minimum width and updates
 size/scale, then layouts.
 
 ### Layout keys and filter modes
@@ -1048,12 +1125,17 @@ accent card at pointer + (16,18). The chooser row tooltip is derived from
 ### Events and input
 
 `HandleEvent(ev)` routes resize/close/key/down/up/motion/wheel/enter/leave.
-`handleKey` handles context-menu Esc close, help/chooser/sys/search capture
-modes first, then normal keys (`q`, `?`, `/`, `Esc` with order search →
-isolation Off → subsystem → Linked, `Backspace`, `u`, `d`, `f`, `i`, `l`,
-`m`, `s`, `a`, `[`, `]`, `\`, `0`, `+`/`=`, `-`, `r`, `e`, `E`/`shift+e`,
-`Enter`, arrow pan, `Home`). Search capture handles typing, Backspace/Ctrl+U,
-Up/Down/PgUp/PgDn/Home/End for the results highlight and Enter to choose.
+`handleKey` handles context-menu Esc close, the history picker modal, help/
+chooser/sys/search capture modes first, then normal keys (`q`, `?`, `/`, `Esc`
+with order search → isolation Off → subsystem → Linked, `Backspace`, `u`, `d`,
+`f`, `i`, `l`, `m`, `s`, `h` history, `a`, `[`, `]`, `\`, `0`, `+`/`=`, `-`,
+`r`, `e`, `E`/`shift+e`, `Enter`, arrow pan, `Home`). Search capture handles
+typing, Backspace/Ctrl+U, Up/Down/PgUp/PgDn/Home/End for the results highlight
+and Enter to choose. History capture types into `historyQuery`, navigates with
+arrows/Page/Home/End, loads a commit with Enter or `actHistoryCommit` click,
+and closes with Esc (`drawHistory` renders the modal list/filter/scrollbar).
+In git mode `reload()` re-reads `gitCommit` and refreshes the commit list
+instead of collecting live data; `History` header button/h opens the picker.
 `handleDown` dispatches hit actions (isolation slider drag/pill etc.), otherwise
 unfocuses search/closes overlays or starts canvas drag; right-button `EvDown`
 goes to `handleRightClick`. `handleMotion` drags the spacing slider, isolation
@@ -1082,7 +1164,8 @@ then applies state changes in this order, re-rendering after each:
    (names `off|related|direct|deps|only` or `0..4`; applied after the legacy
    variable, so it wins if both are set);
 4. `WIRE_SNAPSHOT_LINKED=1` via `toggleLinked`;
-5. `WIRE_SNAPSHOT_OVERLAY` (`help`, `upstream`, `downstream`, `systems`);
+5. `WIRE_SNAPSHOT_OVERLAY` (`help`, `upstream`, `downstream`, `systems`,
+   `history`; history opens the git commit picker when `--git` is loaded);
 6. `WIRE_SNAPSHOT_SUBSYSTEM` via `zoomToSubsystemPath` (path or ID);
 7. `WIRE_SNAPSHOT_SEARCH` fills and focuses the search query (updating matches
    and opening the multi-match dropdown); `WIRE_SNAPSHOT_SEARCH_INDEX` selects
@@ -1169,26 +1252,37 @@ Pure-Go implementation over a Unix socket to the compositor:
 
 ## TUI architecture
 
-Package `wire/internal/tui` (`model.go`, `mouse.go`, `settings.go`, `tui.go`);
-it imports the shared `internal/subsystem` tree for the subsystem zoom selector.
+Package `wire/internal/tui` (`model.go`, `mouse.go`, `history.go`,
+`settings.go`, `tui.go`); it imports the shared `internal/subsystem` tree for
+the subsystem zoom selector and `internal/gitstore` for history input.
 
 - `Options`: `Root`, `NoCommands`, `FlipModuleChain`, `TimeoutSeconds`,
-  `InitialNoAliases`, `NoSettings`, plus startup preference overrides
-  (`InitialTab`/`hasInitialTab`, `InitialFlow`, `settingsPath`,
-  `saveSettings`).
-- `run` calls `applyTUISettings` (loads `$XDG_CONFIG_HOME/wire/tui.json` unless
+  `InitialNoAliases`, `NoSettings`, `GitRepo`, `GitCommit`, plus startup
+  preference overrides (`InitialTab`/`hasInitialTab`, `InitialFlow`,
+  `settingsPath`, `saveSettings`).
+- `loadTUIInput` collects live data or lists/loads git snapshots;
+  `run` calls `applyTUISettings` (loads `$XDG_CONFIG_HOME/wire/tui.json` unless
   `NoSettings`; sets initial tab/aliases/flow and flipped module priority
-  before collection), collects, calls `layout.AssignRanks`, builds `tuiModel`,
-  and runs a Bubble Tea program with `tea.WithAltScreen()` and
-  `tea.WithMouseCellMotion()`. After `p.Run()` returns, the final `*tuiModel`
-  persists preferences via `persistSettings` (`settings.go`).
+  before collection), loads the graph via `loadTUIInput`, calls
+  `layout.AssignRanks`, builds `tuiModel`, seeds git fields and opens the
+  history picker when `--git` has no explicit `--commit`, then runs a Bubble
+  Tea program with `tea.WithAltScreen()` and `tea.WithMouseCellMotion()`. After
+  `p.Run()` returns, the final `*tuiModel` persists preferences via
+  `persistSettings` (`settings.go`).
 - `tuiModel` state: graph/options/dimensions/init duration; `tabIndex`,
   `showAliases`, `flow`, `linked`, `isolation` (`tuiIsoOff`..`tuiIsoOnly`),
   `isolationLast`, `flipModules`, `subsystemID`, `query`, `mode`
-  (`normal`/`search`/`choose`/`sys`/`help`), `helpOffset`; `selected`;
-  `visible []*model.Node`; list/detail scroll offsets and detail max; chooser
-  title/items/index; subsystem `sysExpanded`/`sysCursor`/`sysOffset`; 30-entry
-  history; status.
+  (`normal`/`search`/`choose`/`sys`/`history`/`help`), `helpOffset`; git
+  `gitRepo`/`gitCommit`/`historyCommits`/`historyQuery`/`historySel`/
+  `historyOffset`; `selected`; `visible []*model.Node`; list/detail scroll
+  offsets and detail max; chooser title/items/index; subsystem
+  `sysExpanded`/`sysCursor`/`sysOffset`; 30-entry history; status.
+- History picker (`history.go`): `openHistory`/`h`, typing filters
+  `historyCommits` by hash/date/author/email/subject, arrows/Page/Home/End and
+  mouse wheel move `historySel`, Enter/row click loads the commit via
+  `gitstore.Load` (resetting selection/search/Linked/isolation/subsystem/module
+  flip/history but keeping tab/aliases/flow), Esc closes. `refresh` reloads the
+  current git commit in git mode.
 - Tabs (`tabs` slice): All, Storage, Net, TTY, Filesystems, Audio, HW, Modules,
   Aliases, Boot, Services, Procs. Each entry has an explicit digit `key`:
   `1`–`9` map to the first nine, `0` to Boot (kept at index 9 for settings

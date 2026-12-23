@@ -9,10 +9,13 @@ wire tui
 wire tui --no-aliases
 wire tui --root /mnt/target --no-commands --timeout 3
 wire tui --no-settings
+wire tui --git /srv/wire-history                 # opens the searchable commit picker
+wire tui --git /srv/wire-history --commit HEAD~1 # starts on that commit
 ```
 
 Flags: `--no-aliases`, `--root DIR`, `--no-commands`, `--flip-module-chain`,
-`--timeout SECONDS`, `--no-settings`. `--flip-module-chain` starts with reversed module-provides
+`--timeout SECONDS`, `--no-settings`, `--git DIR`, `--commit REF`.
+`--flip-module-chain` starts with reversed module-provides
 edges (default hardware → driver → logical; flipped logical → driver →
 hardware), and `m` flips the live graph in either direction. The alternate
 screen is used; `q` or `Ctrl+C` exits and restores the terminal.
@@ -34,6 +37,7 @@ message instead of the UI.
 - [Subsystem zoom and driver priority](#subsystem-zoom-and-driver-priority)
 - [Flow lenses and trail](#flow-lenses-and-trail)
 - [Export and refresh](#export-and-refresh)
+- [Git snapshot history](#git-snapshot-history)
 - [Persistent settings](#persistent-settings)
 - [Differences from the GUI](#differences-from-the-gui)
 
@@ -144,6 +148,7 @@ inside the selected subsystem.
 | `Esc` | Close help/chooser/subsystem tree; clear search; otherwise exit isolation, then subsystem zoom, then Linked |
 | `m` | Flip **driver priority** live: hardware → module → logical ↔ logical → module → hardware (re-ranks the graph) |
 | `s` | Open the `/sys`-modeled **subsystem zoom tree** (same tree as the GUI) |
+| `h` | Open the searchable **Git commit picker** when started with `--git` |
 | `Backspace` | Back in walk history |
 | `Tab` / `Shift+Tab` | Cycle views |
 | `1` … `9`, `0` | Jump to view (`0` = Boot & BIOS; see table above) |
@@ -360,6 +365,39 @@ quick way to read the storage/backing chain without leaving the list.
   remain active and are recomputed. The status line reports the refresh time and
   counts.
 
+## Git snapshot history
+
+Start the TUI with `--git REPO` to explore historical snapshots instead of
+scanning the live system:
+
+```sh
+wire tui --git /srv/wire-history                 # opens the commit picker
+wire tui --git /srv/wire-history --commit HEAD~1 # starts on that commit
+```
+
+- When `--commit` is omitted, the newest commit (HEAD) is loaded and the right
+  pane shows the **Snapshot history — git commit picker**. It lists all commits
+  reachable from HEAD, newest first, with a short hash, local date/time and
+  subject; the current snapshot is marked `●`.
+- Type to filter by hash, short hash, timestamp, author, email or subject. The
+  filter line shows the live query and cursor; the header/count line shows
+  `matches/total` commits. `Backspace` deletes a character and `Ctrl+U` clears
+  the filter.
+- `↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End`, or mouse wheel move the highlight;
+  `Enter` or clicking a row loads that snapshot; `Esc` closes the picker without
+  changing the displayed graph.
+- Loading a commit rebuilds the list/graph and resets selection, search query,
+  Linked, isolation, subsystem zoom, module flip and walk history. The active
+  view tab, alias visibility, flow lens and terminal settings are kept. The
+  status line reports `Loaded snapshot <short> — <subject> (N objects, M flows)`.
+- Press `h` in normal mode to reopen the commit picker; `Esc` there closes it.
+  In git mode `r`/refresh re-reads the current commit and refreshes the commit
+  list instead of collecting live data.
+- With an explicit `--commit REF`, the picker does not open at startup; the
+  named commit loads directly and `h` still opens the picker.
+- The context line shows `snapshot <short>` while exploring git history, and
+  the footer shows history-mode key hints.
+
 ## Persistent settings
 
 The TUI remembers a few view preferences between runs in:
@@ -410,6 +448,7 @@ intentionally **not** persisted.
 | Export visible view | `E` writes `wire-view.*` for the visible list | **Export view** button / `Shift+E` writes `wire-view.*` for the visible canvas |
 | Systemd services | `Tab` → Services view | **Svc** chip |
 | Process tree | `Tab` → Procs view | **Procs** chip |
+| Git history | `--git DIR`; commit picker opens on startup (or `h`); mouse rows/wheel | `--git DIR`; commit picker overlay opens on startup (or `h` / **History** button) |
 | Persistent settings | `tui.json` (tab/aliases/flow/priority; reset with `--reset-settings`) | `gui.json` (groups/flow/spacing/priority/window size; reset with `--reset-settings`) |
 | Help | `?` replaces the detail pane | Modal overlay |
 | Mouse | Click tabs/list/chooser/subsystem-tree rows and wheel-scroll list/detail | Full pointer interaction, hover, drag/pan, sliders and tooltips |

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"wire/internal/collect"
+	"wire/internal/gitstore"
 	"wire/internal/layout"
 	"wire/internal/model"
 	"wire/internal/render"
@@ -24,7 +25,7 @@ Device, alias & mapping flow map for Linux
 
 USAGE
   wire [report] [flags]            UTF-8 flow map to stdout (default)
-  wire export [flags] [DIR]        write text, JSON, DOT and Mermaid files
+  wire export [flags] [DIR]        write text, JSON, DOT, Mermaid or Git snapshot files
   wire info [flags] <query>        inspect one object and its flows
   wire tui [flags]                 interactive terminal UI
   wire gui [flags]                 native Wayland/X11 window
@@ -36,10 +37,18 @@ REPORT / EXPORT FORMATS
   json      complete machine-readable snapshot (nodes, edges, attrs, summary)
   dot       Graphviz DOT digraph (rankdir=LR; dashed = alias/info edges)
   mermaid   Mermaid flowchart LR (solid = data, dotted = alias/info)
+  git       commit snapshot.json + subsystems/<group>.json objects to a Git
+            repository (history storage; see --git-dir)
 
 COMMON FLAGS
-  --format, -f FORMAT     text | json | dot | mermaid       (report; default text)
+  --format, -f FORMAT     text | json | dot | mermaid | git   (report; default text)
   --output, -o FILE       write output to FILE instead of stdout
+  --git-dir DIR           destination Git repo for --format git (or --output DIR)
+  --git DIR               load a snapshot from this Git history repo instead of
+                          scanning the live system (works with report, export,
+                          info, tui and gui; combine with --commit REF)
+  --commit REF            with --git: commit/ref to load (default HEAD). In gui
+                          and tui, omitting it opens the searchable commit picker.
   --color MODE            auto | always | never             (default auto)
   --no-aliases            hide alias index and alias lines in text reports
   --sections LIST         comma-separated text sections: boot,storage,network,
@@ -52,9 +61,11 @@ COMMON FLAGS
   --timeout SECONDS       timeout for optional helper commands (default 4)
 
 EXPORT FLAGS
-  --dir DIR               output directory (default wire-export)
+  --dir DIR               output directory (default wire-export); the Git repo
+                          directory when exporting only the git format
   --prefix NAME           file prefix (default wire)
-  --formats LIST          text,json,dot,mermaid (default all four)
+  --formats LIST          text,json,dot,mermaid,git (default all four; git must
+                          be selected alone)
 
 TUI / GUI
   See 'wire tui --help' and 'wire gui --help'.
@@ -94,7 +105,13 @@ TUI / GUI
   --reset-settings starts fresh; snapshots skip).
   TUI: the same flow walk with u/d/f, l linked selector, i isolation toggle,
   I isolation stops (Related/Direct/Deps/Only), / search, m live driver
-  priority, s subsystem zoom tree, mouse clicks/wheel and scrollable help.
+  priority, s subsystem zoom tree, h git commit picker, mouse clicks/wheel and
+  scrollable help.
+  Git history: store snapshots from cron/systemd timers with
+  'wire --format git --git-dir /path/to/repo'; explore them later with
+  'wire --git /path/to/repo [--commit REF]' for reports and info, or
+  'wire tui|gui --git /path/to/repo' to open the searchable commit picker
+  (reopen it with h; a History header button appears in the GUI).
 
 FLOW DIRECTION
   upstream   ← where an object comes from: hardware, backing devices, lower
@@ -165,8 +182,23 @@ func normalizeFormat(f string) string {
 		return "dot"
 	case "mermaid", "mmd", "md":
 		return "mermaid"
+	case "git":
+		return "git"
 	}
 	return ""
+}
+
+// loadGraph loads a historical snapshot from a Git repository when gitRepo is
+// set, otherwise collects the live system.
+func loadGraph(gitRepo, gitCommit, root string, noCommands, flipModuleChain bool, timeoutSec int) (*model.Graph, error) {
+	if strings.TrimSpace(gitRepo) != "" {
+		loaded, err := gitstore.Load(gitRepo, gitCommit)
+		if err != nil {
+			return nil, err
+		}
+		return loaded.Graph, nil
+	}
+	return collectGraph(root, noCommands, flipModuleChain, timeoutSec), nil
 }
 
 func renderFormat(g *model.Graph, format string, textOpt render.TextOptions) ([]byte, error) {
@@ -180,7 +212,7 @@ func renderFormat(g *model.Graph, format string, textOpt render.TextOptions) ([]
 	case "mermaid":
 		return []byte(render.Mermaid(g)), nil
 	}
-	return nil, fmt.Errorf("unknown format %q (want text, json, dot or mermaid)", format)
+	return nil, fmt.Errorf("unknown format %q (want text, json, dot, mermaid or git)", format)
 }
 
 func writeOutput(outPath string, data []byte) error {
@@ -200,10 +232,13 @@ func cmdReport(args []string) int {
 	fs := flag.NewFlagSet("wire report", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	fs.Usage = func() { fmt.Fprintf(os.Stderr, "Usage: wire [report] [flags]\n\nFlags:\n"); fs.PrintDefaults() }
-	format := fs.String("format", "text", "output format: text, json, dot, mermaid")
+	format := fs.String("format", "text", "output format: text, json, dot, mermaid, git")
 	fs.StringVar(format, "f", "text", "output format (shorthand)")
 	outPath := fs.String("output", "", "write output to file (default stdout)")
 	fs.StringVar(outPath, "o", "", "write output to file (shorthand)")
+	gitDir := fs.String("git-dir", "", "destination git repository for --format git (or use --output)")
+	gitRepo := fs.String("git", "", "load a snapshot from this git history repository instead of scanning the live system")
+	gitCommit := fs.String("commit", "", "commit or ref to load with --git (default HEAD)")
 	colorMode := fs.String("color", "auto", "colorize output: auto, always, never")
 	noAliases := fs.Bool("no-aliases", false, "hide alias index and alias lines in text output")
 	sections := fs.String("sections", "", "comma-separated text sections to show")
@@ -224,10 +259,36 @@ func cmdReport(args []string) int {
 	}
 	f := normalizeFormat(*format)
 	if f == "" {
-		fmt.Fprintf(os.Stderr, "wire: unknown format %q (want text, json, dot or mermaid)\n", *format)
+		fmt.Fprintf(os.Stderr, "wire: unknown format %q (want text, json, dot, mermaid or git)\n", *format)
 		return 2
 	}
-	g := collectGraph(*root, *noCommands, *flipModuleChain, *timeout)
+	if f == "git" {
+		dest := *gitDir
+		if dest == "" {
+			dest = *outPath
+		}
+		if dest == "" || dest == "-" {
+			fmt.Fprintln(os.Stderr, "wire: git format requires --git-dir DIR or --output DIR")
+			return 2
+		}
+		g, err := loadGraph(*gitRepo, *gitCommit, *root, *noCommands, *flipModuleChain, *timeout)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "wire:", err)
+			return 1
+		}
+		res, err := gitstore.WriteSnapshot(dest, g, gitstore.WriteOptions{})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "wire:", err)
+			return 1
+		}
+		fmt.Printf("wrote git snapshot %s to %s (branch %s, %d files)\n", res.Commit, res.Repo, res.Branch, res.Files)
+		return 0
+	}
+	g, err := loadGraph(*gitRepo, *gitCommit, *root, *noCommands, *flipModuleChain, *timeout)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "wire:", err)
+		return 1
+	}
 	textOpt := render.TextOptions{
 		Color:       autoColor(*colorMode) && f == "text",
 		Width:       *width,
@@ -261,7 +322,9 @@ func cmdExport(args []string) int {
 	}
 	dir := fs.String("dir", "wire-export", "output directory")
 	prefix := fs.String("prefix", "wire", "output filename prefix")
-	formats := fs.String("formats", "text,json,dot,mermaid", "comma-separated formats to export")
+	formats := fs.String("formats", "text,json,dot,mermaid", "comma-separated formats to export (text,json,dot,mermaid,git)")
+	gitRepo := fs.String("git", "", "load a snapshot from this git history repository instead of scanning the live system")
+	gitCommit := fs.String("commit", "", "commit or ref to load with --git (default HEAD)")
 	colorMode := fs.String("color", "never", "colorize text export: auto, always, never")
 	noAliases := fs.Bool("no-aliases", false, "hide alias index and alias lines in text export")
 	width := fs.Int("width", 110, "wrap width for text export")
@@ -292,7 +355,24 @@ func cmdExport(args []string) int {
 		}
 		want[f] = true
 	}
-	g := collectGraph(*root, *noCommands, *flipModuleChain, *timeout)
+	g, err := loadGraph(*gitRepo, *gitCommit, *root, *noCommands, *flipModuleChain, *timeout)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "wire export:", err)
+		return 1
+	}
+	if want["git"] {
+		if len(want) != 1 {
+			fmt.Fprintln(os.Stderr, "wire export: git format must be exported alone")
+			return 2
+		}
+		res, err := gitstore.WriteSnapshot(outDir, g, gitstore.WriteOptions{})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "wire export:", err)
+			return 1
+		}
+		fmt.Printf("wrote git snapshot %s to %s (branch %s, %d files)\n", res.Commit, res.Repo, res.Branch, res.Files)
+		return 0
+	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		fmt.Fprintln(os.Stderr, "wire export:", err)
 		return 1
@@ -341,6 +421,8 @@ func cmdInfo(args []string) int {
 	}
 	format := fs.String("format", "text", "text or json")
 	fs.StringVar(format, "f", "text", "text or json (shorthand)")
+	gitRepo := fs.String("git", "", "load a snapshot from this git history repository instead of scanning the live system")
+	gitCommit := fs.String("commit", "", "commit or ref to load with --git (default HEAD)")
 	colorMode := fs.String("color", "auto", "colorize text output: auto, always, never")
 	root := fs.String("root", "", "alternate filesystem root")
 	noCommands := fs.Bool("no-commands", false, "do not run optional helper commands")
@@ -357,7 +439,11 @@ func cmdInfo(args []string) int {
 		return 2
 	}
 	q := strings.Join(fs.Args(), " ")
-	g := collectGraph(*root, *noCommands, *flipModuleChain, *timeout)
+	g, err := loadGraph(*gitRepo, *gitCommit, *root, *noCommands, *flipModuleChain, *timeout)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "wire info:", err)
+		return 1
+	}
 	matches := matchNodes(g, q)
 	if len(matches) == 0 {
 		fmt.Fprintf(os.Stderr, "wire info: no object matches %q\n", q)
