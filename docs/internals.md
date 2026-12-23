@@ -67,9 +67,10 @@ Package `wire/internal/model` (`model.go`).
 
 - `Version = "1.0.0"` — binary/report generator version.
 - `FormatVersion = 1` — JSON schema version.
-- Groups: `hardware`, `storage`, `network`, `tty`, `filesystem`, `audio`,
-  `modules`, `naming`; canonical order in `GroupOrder`, display names in
-  `GroupTitles`.
+- Groups: `hardware`, `boot`, `services`, `storage`, `network`, `tty`,
+  `filesystem`, `audio`, `modules`, `naming`; canonical order in `GroupOrder`,
+  display names in `GroupTitles` (`Boot & BIOS` for `boot`, `Services` for
+  `services`).
 - Edge classes: `ClassData = "data"`, `ClassInfo = "info"`.
 - Flow lenses: `FlowAll = "all"`, `FlowData = "data"`, `FlowInfo = "info"`.
 
@@ -104,6 +105,11 @@ type Node struct {
   `route`, `veth-peer`, `netns`, `tty`, `alsa`, `alsa-pcm`, `pw-device`,
   `pw-node`, `pulse-node`, `jack-port`, `btdev`, `module`, `alias`, `pci`,
   `usb`, `platform`, `chardev`, `drm`, `input`, `hidraw`, …).
+- Boot/BIOS kinds (all group `boot`): `bios`, `system`, `baseboard`, `chassis`,
+  `boot` (boot mode), `efi-entry`, `bootloader`, `boot-entry`, `kernel`. IDs:
+  `bios:0`, `system:1`, `baseboard:2`, `chassis:3`, `boot:mode`,
+  `boot:efi:<4-hex>`, `boot:loader:grub`, `boot:loader:systemd-boot`,
+  `boot:grub:<n>`, `boot:sd-boot:<n>`, `boot:kernel`, `boot:kernel:<release>`.
 - `Label` is the short display name; `Title` the longer description;
   `Subtitle` the compact meta line under labels; `Status` drives status colour
   (`active`, `inactive`, `down`, `unbound`, `loaded`, `mounted`, `suspended`,
@@ -129,7 +135,7 @@ Edge `Kind` values include `pci-parent`, `usb-controller`, `usb-parent`,
 `platform-parent`, `hardware`, `partition`, `lvm-pv`, `lvm-vg`, `lvm-lv`,
 `dm-slave`, `md-member`, `filesystem`, `mount`, `mount-parent`, `swap`, `luks`,
 `netns`, `master`, `lower`, `veth`, `address`, `route`, `ovs-port`,
-`module-dep`, `module-provides`, `alsa`, `pw-device`, `pw-node`,
+`module-dep`, `module-provides` (hardware → module → logical), `alsa`, `pw-device`, `pw-node`,
 `pw-alsa-pcm`, `pw-link`, `jack-port`, `pulse-card`, `pulse-endpoint`,
 `pulse-stream`, `bt-audio`, `bt-link`, `alias`, `vt`, `pty`,
 `console-memory`, `drm-connector`, `input-handler`, `rfkill-control`, …
@@ -152,6 +158,9 @@ Operations:
 | `AddNode(n)` | Requires non-empty ID; fills default group/attrs; if the ID exists, merges non-empty fields and attrs into the existing node; otherwise appends |
 | `SetAttr(id,k,v)` | Sets an attr on an existing node |
 | `AddEdge(from,to,label,class,kind)` | Ignored for empty IDs, self-loops or missing endpoints; defaults class to `data`; dedupe key is `from\x00to\x00class\x00label`; appends and indexes |
+| `RemoveEdge(from,to,kind)` | Removes matching edges (kind optional) and rebuilds indexes; returns count. Used when module chains replace direct hardware shortcuts |
+| `ReverseEdges(kind)` | Flips `from`/`to` for all edges of `kind` and rebuilds indexes; used by `--flip-module-chain` on `module-provides` edges |
+| `Subgraph(allow)` | Deep-copies allowed nodes/attrs and edges with both endpoints allowed into a finalized graph; nil allow means all. Used by GUI/TUI export-visible view |
 | `Alias(id,label,title,category,target,detail)` | Adds an `alias` node in group `naming` with `alias`/`category` attrs and an `info` edge `alias of` to `target` |
 | `Warn(format,args...)` | Appends a unique warning string |
 | `Source(s)` | Appends a unique source string |
@@ -208,27 +217,38 @@ graph. `run()`:
    2. `collectHardware`
    3. `collectBlock`
    4. `collectFilesystems`
-   5. `collectNetwork`
-   6. `collectTTY`
-   7. `collectAudio`
-   8. `collectDevAndSysfs`
-   9. `linkModules`
-   10. `finalize` (fills empty titles, ensures attrs maps, calls `g.Finalize`)
+   5. `collectDMI` (inside `boot.go`)
+   6. `collectBoot` (inside `boot.go`)
+   7. `collectNetwork`
+   8. `collectTTY`
+   9. `collectAudio`
+   10. `collectSystemd`
+   11. `collectDevAndSysfs`
+   12. `linkNVMeNamespaces` (controller char device → namespace disk/generic)
+   13. `linkModules`
+   14. `finalize` (fills empty titles, ensures attrs maps, calls `g.Finalize`)
 5. Returns the graph.
 
 The order is a dependency chain: block devices need hardware nodes to attach
-to; filesystems need block info and mounts; modules link to all devices after
-they exist; `/dev` aliases resolve against nodes created by earlier collectors.
+to; filesystems need block info and mounts; boot/BIOS needs mounts, filesystems
+and block partitions for ESP/root/bootloader links; NVMe controller character
+nodes are linked to their namespace devices after devscan; modules link to all
+devices after they exist; `/dev` aliases resolve against nodes created by
+earlier collectors.
 
 ### Helper execution
 
 `runCmd(name,args...)` and `haveCmd(name)`:
 
 - return “commands disabled” when `DisableCommands` is set **or** `Root != "/"`;
-- look up the helper on `PATH`, run it with `CommandTimeout`, kill it and return
-  an error on timeout;
-- output is captured and parsed by subsystem code (`ip -j`, `pw-dump`, `pactl`,
-  `ovs-vsctl show`).
+- find the helper via `PATH`, then common administrative directories
+  (`/usr/sbin`, `/sbin`, `/usr/local/sbin`, `/usr/bin`, `/bin`) — needed for
+  `dmidecode`/`ovs-vsctl` on non-root `PATH`s;
+- run it with `CommandTimeout`, kill it and return an error on timeout;
+- capture stdout (`runCmd`) or stdout+stderr (`runCmdCombined`, used by
+  `dmidecode`/`efibootmgr` to detect permission errors);
+- subsystem code parses the output (`dmidecode`, `efibootmgr -v`, `ip -j`,
+  `pw-dump`, `pactl`, `ovs-vsctl show`).
 
 Collection is strictly sequential in one goroutine; helper commands are
 synchronous with a timeout.
@@ -247,13 +267,41 @@ synchronous with a timeout.
 - `moduleForFSType` maps filesystem types to loaded modules; `virtualNetModules`
   maps virtual interface kinds to modules (`bridge`, `bonding`, `vlan`, `veth`,
   `wireguard`, `tun`, …).
-- `linkModules()` runs last: builds reverse dependency attrs (`used_by`), then
-  for every non-module node collects provider modules from attrs and kind rules
-  (PCI/USB/platform drivers, block/NVMe/MMC/virtio drivers, `dm_mod`/`dm_crypt`
-  for DM/LVM, `md_mod`, loop/zram, netdev drivers and virtual kinds, TTY
-  serial/pty/vt modules, filesystem modules, ALSA drivers, class-device
-  drivers) and adds `mod:<m> → node` data edges labelled `drives` or
-  `implements`.
+- `nodeModules(n)` collects the loaded modules associated with a node from
+  attrs and kind rules (PCI/USB/platform drivers, block/NVMe/MMC/virtio
+  drivers, `dm_mod`/`dm_crypt` for DM/LVM, `md_mod`, loop/zram, netdev drivers
+  and virtual kinds, TTY serial/pty/vt modules, filesystem modules, ALSA
+  drivers — falling back to the attached hardware's driver for legacy ALSA
+  names such as `HDA-Intel` → `snd_hda_intel` — and class-device drivers).
+- `linkModules()` runs last. Direction is always **physical hardware → driver
+  module → logical node**:
+  1. Builds reverse dependency attrs (`used_by`).
+  2. **Physical bus nodes** (`pci`, `usb`, `platform`) point at their driver
+     modules: `hw → mod:<m>` label `driver`; all other nodes with a module get
+     `mod:<m> → node` label `provides`.
+  3. Walks direct `hardware` (and `usb-controller`) attachment edges and
+     replaces each with a module chain when modules exist on either side:
+     - hardware module only: `hw → mod → node` (PCI → `snd_hda_intel` → ALSA);
+     - logical module only: `hw → mod → node`;
+     - both and different: `hw → hwmod → nodemod → node` (USB → `usb_storage`
+       → `sd_mod` → disk);
+     - same module on both sides: `hw → mod → node` (PCI → `nvme` → disk).
+     The original shortcut edge is removed with `Graph.RemoveEdge` (which
+     rebuilds adjacency indexes). Nodes with no loaded module keep their direct
+     hardware edge (e.g. built-in `serial8250` TTYs).
+  4. `usb-controller` edges are rewired the same way so PCI → `xhci_pci` → USB
+     root hub. Hardware hierarchy edges (`pci-parent`, `usb-parent`,
+     `platform-parent`) and logical-to-logical edges are left untouched.
+- Module nodes are shared by all devices they drive: e.g. `sd_mod` is downstream
+  of `usb_storage` and upstream of every `sd_mod` disk by design.
+- **Optional flip:** `collect.Options.FlipModuleChain` (`--flip-module-chain`)
+  makes `linkModules` finish with `g.ReverseEdges("module-provides")`, flipping
+  every hardware→module and module→logical/provider edge to the reverse chain
+  (ALSA → `snd_hda_intel` → PCI, disk → `sd_mod` → `usb_storage` → USB).
+  Module dependency edges (`module-dep`) are left as dependency → module, and
+  direct hardware edges for nodes with no loaded module are untouched. The
+  option is plumbed through report/export/info, GUI and TUI options and is
+  preserved on GUI Reload / TUI refresh.
 
 ### Hardware (`hardware.go`)
 
@@ -298,6 +346,24 @@ synchronous with a timeout.
 Stable ordering is enforced by sorting block names and LVM names before
 creating nodes/edges so labels/attr values do not depend on map iteration.
 
+### NVMe controller/namespace links (`nvme.go`)
+
+`linkNVMeNamespaces` runs after devscan and before module linking. It indexes
+NVMe controller character nodes (`char:nvme:nvme0`, `/dev/nvme0`) by their
+resolved sysfs path/basename, then reads:
+
+- `/sys/class/block/nvme0n1/device` → `.../nvme/nvme0`: adds a data edge
+  `controller --namespace disk--> blk:nvme0n1` (kind `nvme-namespace`) and
+  sets the disk's `controller` attribute;
+- `/sys/class/nvme-generic/ng0n1/device` → same controller: adds
+  `controller --generic namespace--> nvme-generic:ng0n1`.
+
+The edge is independent of `--flip-module-chain`; module links still attach
+both controller and namespace to the `nvme` driver module. This makes the
+NVMe hierarchy (PCI → module → controller → namespace disk → partitions)
+explicit and keeps `/dev/char/*` and `/dev/block/*` aliases pointing at the
+right distinct nodes.
+
 ### Filesystems, mounts, swap and fstab (`filesystems.go`)
 
 1. `fsFromBlock` inspects each block device (mounted or not), skipping
@@ -326,6 +392,68 @@ creating nodes/edges so labels/attr values do not depend on map iteration.
    and creates pending `fstab` entries for configured but unmounted targets.
 6. `refreshFilesystemNodes` recomputes subtitles/attrs for filesystems and
    member blocks.
+
+### Boot and BIOS (`boot.go`)
+
+Two methods run after filesystems:
+
+**`collectDMI()`**
+
+- Tries `dmidecode` via `runCmdCombined` (src `dmidecode (SMBIOS)`) and parses
+  DMI types 0 BIOS, 1 System, 2 Baseboard, 3 Chassis into normalized attr maps.
+- If `dmidecode` fails or is unavailable, reads `/sys/class/dmi/id/*` fallback
+  fields (BIOS vendor/version/date, system/board/chassis identity, chassis
+  type). Permission-denied sysfs reads are tracked.
+- Creates `bios:0`, `system:1`, `baseboard:2`, `chassis:3` (group `boot`) with
+  `access`, `dmi_source`, and (when limited) `notice` attrs. Limited DMI nodes
+  get status `limited`, a `limited` subtitle suffix and a title mentioning
+  sudo/root. Full dmidecode data gets status `active` and `access=full`.
+- Emits one explicit warning/notice when limited:
+  - dmidecode present but permission denied → "requires sudo/root access to
+    read SMBIOS tables";
+  - dmidecode missing → install dmidecode + run with sudo/root;
+  - `--no-commands`/alternate root → dmidecode was not run.
+- `sysfsDMI` reads only root-aware paths via `readSysFile`; `chassisTypeName`
+  maps SMBIOS chassis numbers (35 = Mini PC, etc.).
+
+**`collectBoot()`**
+
+- Boot mode: detects `/sys/firmware/efi`, reads `fw_platform_size`,
+  `fw_vendor`, parses `SecureBoot`/`SetupMode` EFI variables via
+  `readEfiVarBool` (skips the 4-byte efivar attributes header) and creates
+  `boot:mode`. Edge `bios:0 → boot:mode` (`firmware`) when BIOS exists.
+- Running kernel: reads `/proc/cmdline` + `/proc/sys/kernel/osrelease`, parses
+  `BOOT_IMAGE`, `root=`, `rootfstype`, `resume`; locates initrd files under
+  `/boot`; creates `boot:kernel` with cmdline/image/initrd/root attrs. Edge
+  `boot:mode → boot:kernel` (`boots`).
+- Root link: `addRootInfoEdge` adds an **info** edge
+  `kernel → root filesystem` (`boots root`) resolved from `UUID=`, `PARTUUID=`,
+  `LABEL=`, `/dev/mapper/...`, or `/dev/...`. Using `ClassInfo` keeps the edge
+  out of rank assignment, avoiding a rank cycle through `/boot`.
+- EFI entries: tries `efibootmgr -v`; parses `BootCurrent`, `BootOrder`,
+  `Timeout` and `BootXXXX[*] description<TAB>devicepath` lines, extracting
+  `HD(...,GUID,...)` partition UUID and `.efi` loader path. If efibootmgr is
+  unavailable/fails, `parseEFIVars` reads `BootCurrent`/`BootOrder`/`Timeout`
+  and `BootXXXX-*` variables directly (UTF-16LE description, active bit,
+  device-path walk to the HD node GUID). Creates `boot:efi:XXXX` nodes with
+  active/current/order/partition/loader attrs, edges `boot:mode → entry` and
+  `ESP filesystem or block partition → entry` via `targetForPartUUID`
+  (`blockFS` preference). Warns when UEFI entries cannot be read either way.
+- Bootloaders: `collectBootloaders` parses GRUB (`/boot/grub/grub.cfg`,
+  `/boot/grub2/grub.cfg`, `/boot/efi/EFI/*/grub.cfg`) and systemd-boot
+  (`loader/entries/*.conf`). `parseGRUBCfg` tracks `menuentry` blocks,
+  `linux`/`initrd` lines, `set default=...`, recovery flags and root specs;
+  entries with no kernel (`fwsetup`) are kept as menu entries without a kernel
+  edge. Creates `boot:loader:*` and `boot:grub:N`/`boot:sd-boot:N` nodes, links
+  `current EFI entry → loader` (`loads`) and `config filesystem → loader`
+  (`bootloader files` via `fsForPath`), then `loader → entry` (`menu entry`).
+- Kernels: each menu entry's kernel path is mapped to a release
+  (`kernelReleaseFromPath`); entries for the running release reuse
+  `boot:kernel`, other releases get `boot:kernel:<release>`. Edges
+  `entry → kernel` (`boots`). If no bootloader is found, `boot:mode → kernel`
+  is added as direct boot.
+- `resolveRoot`/`specMatchesRoot` match root specs to filesystem nodes (by
+  UUID/label/backing block) for root info edges.
 
 ### Network (`network.go`)
 
@@ -384,6 +512,33 @@ creating nodes/edges so labels/attr values do not depend on map iteration.
   → sink; source → recording stream).
 - PulseAudio annotations are best-effort and skipped when no server is
   reachable for the current user.
+
+### Systemd units (`systemd.go`)
+
+`collectSystemd` reads unit files from `/usr/lib/systemd/system`,
+`/lib/systemd/system`, `/run/systemd/system` and `/etc/systemd/system` in
+increasing precedence (so `/etc` overrides `/run`, which overrides `/usr/lib`).
+Recognized suffixes map to node kinds in group `services`: `.service`, `.socket`,
+`.timer`, `.target`, `.mount` (`mount-unit`), `.automount`, `.swap`
+(`swap-unit`), `.path` (`path-unit`), `.slice`, `.scope`, `.device`
+(`device-unit`). A small INI reader handles `[Unit]` (Description, Requires,
+Requisite, Wants, BindsTo, PartOf, After, Before), `[Install]` (WantedBy,
+RequiredBy), `[Service]` (ExecStart), `[Mount]` (What/Where/Type) and
+`[Socket]` (Listen*).
+
+On the live root when commands are enabled it also runs `systemctl list-units
+--all --plain --no-legend --no-pager` and `systemctl list-unit-files --no-legend
+--no-pager` to enrich `load_state`/`active_state`/`sub_state`/`unit_file_state`
+and descriptions (runtime-only units such as mounts/scopes are added as nodes).
+`*.wants` and `*.requires` directories add dependency edges alongside the
+explicit `Requires`/`Wants`/`BindsTo`/`PartOf`/`WantedBy`/`RequiredBy` lists.
+Edges are `dependency → unit` data edges (`kind=systemd-dep`, labels `requires`,
+`requisite`, `wants`, `binds to`, `part of`). `.mount` units are linked to the
+matching WIRE mount node by `parseSystemdMountPath` (`boot.mount` → `/boot`,
+`-.mount` → `/`, `\x2d` escapes decoded) with `unit --mounts--> mount`
+(`kind=systemd-mount`). Referenced dependencies without a unit file are created
+as minimal unit nodes so edges remain valid. Node status is `active` for
+active/activating/reloading, `degraded` for failed, otherwise `inactive`.
 
 ### `/dev` and extra sysfs classes (`devscan.go`)
 
@@ -451,9 +606,15 @@ Entry points: `Compute` (all groups/filter none), `ComputeFiltered`,
    - alias (`naming`) nodes are included only when `includeAliases` is true;
    - non-alias groups are unrestricted when `groups` is nil/empty, otherwise
      must be enabled.
-   - Note: isolate passes `groups=nil, includeAliases=true, allow=set` so
+   - Note: isolation passes `groups=nil, includeAliases=true, allow=set` so
      chips are bypassed; Linked-only passes enabled groups plus closure nodes
      as `allow` and `groups=nil, includeAliases=true`.
+   - **Alias target visibility:** when `groups` enables at least one non-alias
+     group (normal GUI chips / TUI tabs), aliases are pruned unless their info
+     target is visible, following alias chains iteratively. An alias-only view
+     (only naming enabled) skips pruning and shows every alias as a naming
+     index; allow-map views (isolation, Linked, subsystem `/dev/aliases`) also
+     skip pruning because the allowed scope explicitly decides membership.
 2. **Visible edges:** edges whose both endpoints are visible (data and info
    both count for column ordering).
 3. **Compress ranks to columns:** collect used ranks, sort ascending, map rank
@@ -462,25 +623,46 @@ Entry points: `Compute` (all groups/filter none), `ComputeFiltered`,
 5. **Barycenter sweeps:** 10 iterations of forward sweep (sort each column by
    average predecessor position, stable fallback index) and backward sweep
    (average successor position). Positions are per-column row indexes.
-6. **Coordinates:** `gapX = 78*spacing`, `gapY = 16*spacing`. Every column is
-   vertically centred relative to the tallest column:
-   `x = Margin + col*(NodeW+gapX)`,
-   `y = Margin + (maxH-colH)/2 + row*(NodeH+gapY)`.
-   `W = 2*Margin + cols*NodeW + (cols-1)*gapX`,
-   `H = 2*Margin + maxH`, `Columns`, `MaxRank = highest used rank`, `Visible`.
-   Empty graph returns size 900×620.
+6. **Intelligent tier spacing:** base gaps are `gapX = 78*spacing`,
+   `gapY = 16*spacing`. Each tier (column, `n = len(cols[c])`) gets an adaptive
+   multiplier:
+   - `scale(c) = 1` when `n <= 8` (`densityThreshold`);
+   - otherwise `scale(c) = min(2.30, 1 + 0.18*log2(n/8))` (`densityCap`,
+     `densityGain`), so crowded tiers grow smoothly and huge tiers stay bounded.
+   - The tier's vertical row gap is `tierGapY[c] = gapY*scale(c)`.
+   - The horizontal gap between columns `c` and `c+1` is
+     `gapX*max(scale(c), scale(c+1))`, giving fan-out/fan-in room around a
+     crowded tier while sparse-to-sparse boundaries stay at the base gap.
+   - `Result.AdaptiveScale` is the largest `scale(c)` (1 when none) and
+     `Result.AdaptiveTiers` counts tiers with `scale > 1`.
+7. **Coordinates:** every column is vertically centred relative to the tallest
+   column:
+   `colX[0] = Margin`, `colX[c] = colX[c-1] + NodeW + gapBetween(c-1,c)`,
+   `colH(c) = n*NodeH + (n-1)*tierGapY[c]`,
+   `x = colX[c]`, `y = Margin + (maxH-colH(c))/2 + row*(NodeH+tierGapY[c])`.
+   `W = colX[last]+NodeW+Margin`, `H = 2*Margin + maxH`, `Columns`,
+   `MaxRank = highest used rank`, `Visible`.
+   Empty graph returns size 900×620 with `AdaptiveScale = 1`.
 
-Spacing affects only gaps; node dimensions are fixed. Re-layout is triggered by
-the GUI `layoutKey` when any input to visibility changes.
+Spacing affects only gaps; node dimensions are fixed. The GUI spacing slider
+sets the base `spacing` factor (0.40–2.50, default 1.60); adaptive scaling is
+applied by the layout on top of it. Re-layout is triggered by the GUI
+`layoutKey` when any input to visibility or base spacing changes. The layout
+tests use sparse graphs where all tiers are at or below the threshold, so
+existing base-gap expectations are unchanged.
 
 ## Renderers
 
 ### Text (`render/text.go`)
 
-- `Text(g, TextOptions)` — sections controlled by `Sections` (empty = all):
-  header/legend/summary; STORAGE FLOW; NETWORK FLOW; TTY & SERIAL FLOW; AUDIO
-  FLOW; FILESYSTEMS; MOUNTS; DEVICE-MAPPER MAPPINGS; KERNEL MODULES; ALIAS & NAME
-  INDEX; NOTES & WARNINGS; sources.
+- `Text(g, TextOptions)` — sections controlled by `Sections` (empty = all; see
+  `--sections`), including `services` (`textServices`: systemd units with
+  active/unit-file state and descriptions):
+  header/legend/summary; BOOT & FIRMWARE (`textBoot`: firmware/mode, EFI entries,
+  bootloaders + menu entries, kernels, DMI identity, limited notice); STORAGE
+  FLOW; NETWORK FLOW; TTY & SERIAL FLOW; AUDIO FLOW; FILESYSTEMS; MOUNTS;
+  DEVICE-MAPPER MAPPINGS; KERNEL MODULES; ALIAS & NAME INDEX; NOTES & WARNINGS;
+  sources.
 - Tree sections use `textTree` with `visited` de-duplication, depth handling,
   compact virtual-console grids and wrapped alias lists (`--width`).
 - `TextOptions`: `Color`, `Width`, `ShowAliases`, `Sections`, `HeaderOnly`.
@@ -554,12 +736,22 @@ Package `wire/internal/gui`.
 
 ### Files and flow
 
-- `backend.go` — `run(opts)`: collects with `collect.Options`, calls
-  `layout.AssignRanks`, handles `SnapshotPath` via `runSnapshot`, otherwise
-  chooses a backend (`wayland`/`wl`, `x11`/`x`, `auto`). Auto tries Wayland if
+- `backend.go` — `run(opts)`: applies persistent preferences
+  (`applyGUISettings`: groups/flow/spacing/driver priority/window size unless
+  `--no-settings`/snapshot; `--reset-settings` deletes the file first), collects
+  with `collect.Options`, calls `layout.AssignRanks`, handles `SnapshotPath`
+  via `runSnapshot`, otherwise chooses a backend (`wayland`/`wl`, `x11`/`x`, `auto`). Auto tries Wayland if
   `WAYLAND_DISPLAY` or `WAYLAND_SOCKET` is set, then X11 if `DISPLAY` is set.
   `WIRE_DEBUG=1` logs timings, globals, configure state and backend errors.
-- `ui.go` — `UI` state and logic (no OS/display calls).
+- `ui.go` — `UI` state and logic (no OS/display calls), selectors, module
+  priority flip, subsystem zoom filtering, actions and key handling.
+- `settings.go` — persistent GUI preferences (`guiSettings`: groups, flow lens,
+  spacing, driver priority, window size; path under
+  `os.UserConfigDir()/wire/gui.json`, sanitised load, atomic save on `Close`,
+  `applyGUISettings` with reset/no-settings handling).
+- `subsystem.go` — GUI wrappers for the shared `internal/subsystem` tree,
+  subsystem zoom filter/state (`u.subsystem`), selector navigation and the
+  `drawSysMenu` overlay.
 - `render.go` — draws a frame from state and registers hit regions; returns
   `*image.RGBA`.
 - `theme.go` — palette and group/kind helpers.
@@ -574,90 +766,259 @@ Package `wire/internal/gui`.
 `UI` fields (see `ui.go`):
 
 - graph/options; logical `width,height`; `scale` (device pixel ratio);
-- `groups map[string]bool`; `flow`; independent `isolate` and `linked`;
+- `groups map[string]bool`; `flow`; `isolation` (slider stop `isolationOff=0`
+  .. `isolationOnly=4`), `isolationLast` (last non-off stop restored by `i`,
+  default `isolationDirect`), `flipModules` (driver priority, initialized from
+  `Options.FlipModuleChain`); `linked`; `subsystem` (active subsystem zoom ID,
+  `""` = off); `sysMenuOpen`, `sysCursor`, `sysExpanded`, `sysOffset` (subsystem
+  tree selector state);
   `spacing` (default `spacingDefault = 1.60`, range `spacingMin=0.40` ..
   `spacingMax=2.50`, snap `0.05`);
-- `selected`, hover fields; search query/focus/matches/index; 30-entry history;
+- `selected`, `noSelection` (explicit deselection persists across relayouts),
+  hover fields; search query/focus/matches/selection/dropdown offset/rect;
+  right-click `contextNode`/`contextX,Y`/`contextBox`; 30-entry history;
 - computed `lay *layout.Result`, `layKey`, `view {scale,tx,ty}`, `viewReady`;
 - hit regions `hits`, inspector hit/scroll state;
-- `chooser`, `helpOpen`, `closed`, drag state (canvas pan or spacer slider),
-  last pointer position, status, `lastRefresh`, fonts, `snapshot`, `debug`,
-  trail nodes/rects.
+- `chooser`, `helpOpen`, `closed`, drag state (canvas pan, spacing slider,
+  isolation slider), `isolationRect`, last pointer position, status,
+  `lastRefresh`, fonts, `snapshot`, `debug`, trail nodes/rects, `edgeCache`
+  (static canvas edge layer cache), `saveSettings`/`settingsPath`.
 
 `NewUI(g, opts)` loads embedded fonts, applies defaults (size 1440×900 if
-unset, `FlowAll`, spacing 1.60, default groups HW/Storage/Net/TTY/FS/Audio on,
-Mods/Aliases off, or Aliases off if `InitialNoAliases`), applies snapshot-only
-env overrides (groups, flow, spacing), chooses an initial selection (snapshot
-`WIRE_SNAPSHOT_SELECT` or root `/` mount or first visible), builds the layout
-and centres the selection. Snapshot mode also applies overlay env. `Resize`
-clamps to a minimum width and updates size/scale, then layouts.
+unset, `FlowAll`, spacing 1.60, default groups HW/Boot/Storage/Net/TTY/FS/Audio
+on, Services/Mods/Aliases off, or Aliases off if `InitialNoAliases`), applies
+optional startup preference overrides (`InitialGroups`, `InitialFlow`,
+`InitialSpacing`), applies snapshot-only env overrides (groups, flow, spacing),
+chooses an initial selection (snapshot `WIRE_SNAPSHOT_SELECT` or root `/` mount
+or first visible), builds the layout and centres the selection. Snapshot mode
+also applies overlay env. `Resize` clamps to a minimum width and updates
+size/scale, then layouts.
 
 ### Layout keys and filter modes
 
-`layoutKey()` = enabled group key + spacing, plus:
+`layoutKey()` = enabled group key + spacing + `|flip:<flipModules>` +
+`|sub:<subsystem>`, plus:
 
-- if `isolate`: `|isolate:<selected>` + `:linked` when linked + `|flow:<flow>`;
+- if `isolation > isolationOff`: `|isolate:<level>:<selected>` + `:linked`
+  when linked + `|flow:<flow>`;
 - else if `linked`: `|linked:<selected>|flow:<flow>`.
 
 `rebuildLayout(resetView)` recomputes only when `lay` is nil or the key changed:
 
-- normal: `ComputeFilteredSpacing(g, groups, includeAliases, nil, spacing)`.
-- isolate: `groups=nil`, `includeAliases=true`,
-  `allow = isolateSet()` (selected + direct Upstream/Downstream neighbours in
-  the lens), or `relevantSet()` when linked is also on.
+- normal (no subsystem zoom): `ComputeFilteredSpacing(g, groups,
+  includeAliases, nil, spacing)`.
+- subsystem zoom only: `groups=nil`, `includeAliases=true`,
+  `allow = subsystemSet()`; group chips are suspended.
+- isolation: `groups=nil`, `includeAliases=true`,
+  `allow = effectiveIsolationSet(u.isolation)`; if subsystem zoom is active,
+  intersect with `subsystemSet()`. Group chips are bypassed.
 - linked only: `allow` = all enabled-group nodes (plus aliases when the alias
-  chip is on) union `relevantSet()`; call with `groups=nil`,
+  chip is on) union `relevantSet()`; with subsystem zoom active, chips are
+  suspended and `allow = closureSet() ∩ subsystemSet()`; call with `groups=nil`,
   `includeAliases=true`.
+- After layout, if `selected` is not in `lay.Pos` it is cleared and the first
+  visible node is selected (preferred group order in focused modes).
 
-`relevantSet()` computes the directional closure in the active lens:
-downstream traversal via `OutEdges` to fixpoint, then a fresh upstream
-traversal via `InEdges` to fixpoint, starting at `selected`. `isolateSet()`
-takes selected plus direct `Upstream`/`Downstream` in the lens.
-`isolateLinkedCount` counts unique direct neighbours (valid before/after
-isolation); `relevantCount = len(relevantSet)-1`;
-`isolatedScopeCount`/`isolatedScopeLabel` choose `relevant` when Linked is on,
-else `linked`.
+Isolation scope helpers:
 
-`toggleIsolate` and `toggleLinked` are independent and never clear each
-other. Turning Isolate off refits/centres the result; turning Linked off keeps
-Isolate if active and refits direct links; otherwise it preserves selection by
-enabling the selected object's group chip if needed.
+- `closureSet()` computes the directional closure in the active lens:
+  downstream traversal via `OutEdges` to fixpoint, then a fresh upstream
+  traversal via `InEdges` to fixpoint, starting at `selected`.
+  `relevantSet()` returns it only when `linked` is on; `relevantCount =
+  len(relevantSet)-1`.
+- `directSet()` = selected + direct `Upstream`/`Downstream` in the active lens.
+  `directNeighbourCount()` counts unique direct neighbours.
+- `dependencySet()` = selected + backing data-only closure. `dependencyNeighbors`
+  follows `InEdges` where `Class == data` (skipping `containmentEdge`, i.e.
+  `mount-parent`/`netns`); when `flipModules` is on it instead follows outgoing
+  `module-provides` edges and skips incoming `module-provides`, keeping the
+  backing order logical → driver → hardware in both priorities. It ignores
+  downstream non-module and info/alias edges and passes through filesystem
+  nodes; independent of the active flow lens.
+- `isolationBaseSet(level)` maps stops: Related → `closureSet`, Direct →
+  `directSet`, Dependencies → `dependencySet`, Only → `{selected}`.
+- `effectiveIsolationSet(level)` = base set, unioned with `closureSet()` when
+  `linked` is on (Linked is additive). `isolationCountFor(level)` =
+  `len(set)-1`; `isolationScopeCount()` evaluates the current stop.
+- `edgeMatches(e)` uses the active lens, except at the Dependencies stop where
+  data edges excluding containment are always shown so the chain stays
+  connected under the Info lens.
+
+`setIsolation(level)` updates state, rebuilds/fits or centres, and sets status;
+`setIsolationFromX` maps a pointer x to the nearest stop using
+`isolationRect`; `toggleIsolate` (the `i` key) toggles Off ↔ `isolationLast`
+(default Direct). `toggleLinked` is independent and never turns isolation off:
+turning Linked off while isolated narrows to the base stop; turning isolation
+off while Linked remains returns to the additive Linked map; otherwise turning
+Linked off preserves selection by enabling the selected object's group chip if
+needed. `Esc` order: clear search → isolation Off → Linked off.
+
+### Selection and deselection
+
+`runAction` handles `actSelect` (card click) and `actJump` (breadcrumb,
+neighbour row, chooser) by checking whether `arg == u.selected`: if so it calls
+`deselectNode`, otherwise `selectNode`. `deselectNode` sets `noSelection=true`,
+clears `selected`/trail/tooltip state, turns `isolation` off if active (isolation
+requires a selected centre; Linked and subsystem zoom are retained), clears the
+layout cache and calls `rebuildLayout(false)` without auto-selecting. The
+`noSelection` flag suppresses automatic first-object selection in
+`rebuildLayout`, `afterGroupsChanged`, `reload`, and subsystem application;
+`selectNode`, `chooseSearchMatch`, `goBack`, explicit `selectFirstVisible`, and
+subsystem zoom when not explicitly deselected clear it. Linked with subsystem
+zoom and no selection falls back to the subsystem allow-set rather than an empty
+closure. `defaultTooltip` shows `Click again to deselect.` on the selected
+node/breadcrumb and `Click to select.`/`Click to jump…` elsewhere.
+
+### Driver priority and subsystem zoom
+
+- **Driver priority:** `toggleModulePriority` (toolbar `HW→MOD`/`MOD→HW` chip or
+  `m`) calls `u.g.ReverseEdges("module-provides")` on the live graph, then
+  `u.g.Finalize()` and `layout.AssignRanks(u.g)` (when edges were reversed),
+  flips `u.flipModules`, updates `u.opts.FlipModuleChain`, clears `layKey` and
+  rebuilds/refits. Toggling twice restores the graph. `reload` collects with
+  `FlipModuleChain: u.flipModules`; exports serialize the live graph.
+- **Subsystem tree (`internal/subsystem` + GUI `subsystem.go`):**
+  `subsystem.Build(g)` creates a predicate tree with stable path IDs; GUI
+  helpers (`buildSubsystemTree`, `findSubsystem`, `visibleSubsystemRows`) are
+  thin wrappers so both front-ends share one definition:
+  - `Node{ID, Name, Path, Match, Children, Count}` and `Row{Node, Depth, Parent,
+    Expanded}`; `Build(g)` counts nodes per predicate, `Find`/`FindByPath`/
+    `FindParent` resolve IDs or `/sys/...` paths, `VisibleRows` flattens the
+    expanded branches, `ExpandAll` seeds the selector, `SetFor` builds the GUI
+    allow-map and `FirstMatching` picks the initial selection inside a branch.
+  - root `all` (match everything) → `sys` (`/sys`) and `dev` (`/dev`);
+  - `sys` → `bus` (pci/usb/platform), `class` (net, tty, sound, drm, input,
+    hidraw, leds, hwmon, power_supply, thermal, rtc, tpm, watchdog, bluetooth,
+    rfkill, gpio, i2c-dev, typec, other), `block` (disks, partitions,
+    device-mapper, LVM, MD RAID, loop/zram), `fs` (filesystems, mounts, swaps),
+    `firmware` (dmi, efi, boot), `module`;
+  - `dev` → `char`, `aliases`.
+  Counts scan the graph per node predicate; `/sys` and `/dev` branches cover
+  all nodes disjointly (chardev is under `/dev/char`, not `class/other`).
+  Lookup accepts IDs or `/sys/...` paths.
+- `subsystemSet()` builds the allow-map for `u.subsystem`; `zoomToSubsystem(id)`
+  applies/clears it, picks a first matching node (`firstMatchingNode`) before
+  rebuilding when the current selection is outside, fits the view and sets a
+  status; clearing keeps the selected object's group visible in normal mode.
+  `zoomToSubsystemPath` supports snapshot/test paths.
+- **Selector overlay:** `openSysMenu` (the `SYS` toolbar button or `s`) resets
+  cursor to the current subsystem (or `all`), expands all branches by default,
+  and closes help/chooser/search. `visibleSubsystemRows` flattens expanded
+  branches; `handleSysMenuKey` handles ↑↓/j/k/Home/End, ←/→/h/l, Enter, Esc/s.
+  `drawSysMenu` paints the modal card, rows (markers, counts, active dot),
+  scrollbar and registers backdrop `actSysClose`, card `actNone` swallow, row
+  `actSysZoom` and twisty `actSysToggle` hit regions with tooltips. Mouse wheel
+  moves the tree cursor by 3 rows. `zoomToSubsystem` closes the menu.
+- **Subsystem pill / notes:** when not isolated, `drawTrail` shows a clickable
+  `Subsystem zoom · <path>` pill (`actSubsystemPill` clears zoom); while
+  isolated the isolation pill keeps precedence and the inspector note appends
+  `sub · <path>`. Rendering, tooltips and search work as usual; selecting an
+  object outside the zoom clears `u.subsystem` first.
+- **Keys/Esc order:** normal-mode `s` opens the tree, `m` flips driver priority;
+  `Esc` clears search → turns isolation off → clears subsystem zoom → turns
+  Linked off. `sysMenuOpen` takes key precedence and suppresses canvas drag.
+
+### Search results dropdown
+
+`searchMatches` is filled by `g.Search` in `updateSearchMatches`. When the
+search field is focused and more than one object matches, `drawSearchDropdown`
+paints a card below `u.searchBox` (recorded by `drawToolbar`) with up to
+`searchDropMaxRows = 8` visible rows, a count/range header, scrollbar and
+`actSearchResult` hit regions (`idx` = match index, tooltip from
+`nodeTooltip` + match number). `searchSel` is the highlighted/selected match,
+`searchDropOffset` is the first visible row and `ensureSearchSelVisible` keeps
+the cursor in view. Keys while focused: ↑↓/PgUp/PgDn/Home/End move, Enter calls
+`chooseSearchMatch`, typing/Backspace/Ctrl+U update matches and reset the
+cursor, Esc calls `clearSearch`. Mouse wheel over `u.searchDropRect` moves the
+selection by 3; clicking a row selects it. `chooseSearchMatch` applies the
+existing match-jump rules (enable hidden group, clear subsystem zoom if needed,
+recompute Linked/isolation, centre selection), sets `searchFocused=false` and
+keeps the query/matches active. Enter while unfocused reopens the dropdown
+(`focusSearch`) with the previous match highlighted; a single match is selected
+directly. Clicking another control leaves search focus and closes the menu.
+
+### Context menu and export visible view
+
+- **Right-click menu:** backends deliver right-button press as
+  `Event{Type: EvDown, Right: true}`. `handleRightClick` opens
+  `contextNode`/`contextX,Y` at the clicked card (closing search/chooser/help/sys
+  overlays). `drawContextMenu` paints a clamped action card (Select/Deselect,
+  Center, Walk upstream/downstream, Isolate Direct/Related/Dependencies,
+  Stop isolation when active, Linked toggle, Export visible view), with a
+  full-window `actContextClose` backdrop and `actContextAction` rows carrying
+  tooltips. `runContextAction` selects the target when needed and invokes the
+  normal actions (`selectNode`, `openChooser`, `setIsolation`, `toggleLinked`,
+  `exportVisibleFiles`). Esc, an action, or clicking the backdrop closes it.
+- **Export visible view:** `exportFilesMode(dir, visible)` either serializes the
+  whole in-memory graph (`wire.*`) or builds `g.Subgraph(allow)` from
+  `u.lay.Pos` and writes `wire-view.txt/json/dot/mmd`; the status line reports
+  object/flow counts. Header **Export view** (`actExportView`) and `Shift+E`
+  call the visible version; **Export**/`e` remains full graph.
 
 ### Rendering and hit-testing
 
 `Render()` allocates an RGBA image at `width*scale × height*scale`, wraps it in
 a `canvas{scale}`, resets hit regions, then paints in order:
 
-1. canvas/background grid, edges, cards, trail/breadcrumb, legend;
-2. header (logo, title/bacronym, host info, buttons);
-3. toolbar (chips, selectors, flow segments, search, zoom controls);
-4. inspector (kind tile/status/title/meta/flow buttons/isolate button/note/
+1. canvas: cached background grid + normal edges (`edgeCache`), dynamic
+   highlighted/hovered edges, cards, trail/breadcrumb, legend, chooser;
+2. header (logo, title/bacronym, host info, Export view/Export/Reload/Back);
+3. toolbar (chips including Services, selectors, flow segments, search, zoom);
+4. inspector (kind tile/status/title/meta/flow buttons/Isolation slider/note/
    attrs/neighbour rows) with clipping and scroll;
 5. footer (status, spacing slider, hints);
-6. chooser and help overlay last (modal hit region closes help on any click).
+6. search results dropdown, right-click context menu, chooser/help/sys
+   overlays and tooltip last as applicable.
 
-Every interactive element calls `addHit(rect, action, arg, idx)` while drawing;
-`hitAt` searches `hits` in reverse paint order so overlays win. `runAction`
-dispatches actions (`actSelect`, `actJump`, `actUp`, `actDown`, `actIsolate`,
-`actLinked`, `actSpacing`, `actChoose`, `actChooserClose`, `actGroup`,
-`actAllGroups`, `actFlow`, `actZoomIn/Out`, `actFit`, `actSearchFocus/Clear`,
-`actBack`, `actReload`, `actExport`, `actHelp/HelpClose`, `actClose`).
+`edgeCache` stores the background grid plus every normal-style edge in an RGBA
+image keyed by `(graph pointer, layout pointer, width/height/scale, view,
+flow, isolation)`. `drawCanvas` copies the cached layer and draws highlighted
+or hovered edges, cards and overlays on top; hover/selection in the same layout
+and view reuse the cache, while pan/zoom/resize/relayout/flow/isolation changes
+recompute it.
+
+Every interactive element calls `addHit(rect, action, arg, idx)` while drawing
+(optionally with a `tooltip{title, body}`); `hitAt` searches `hits` in reverse
+paint order so overlays win. `runAction` dispatches actions (`actSelect`, `actJump`, `actUp`, `actDown`, `actIsolation`,
+`actIsolationPill`, `actLinked`, `actSpacing`, `actChoose`, `actChooserClose`, `actGroup`,
+`actAllGroups`, `actFlow`, `actZoomIn/Out`, `actFit`, `actSearchFocus/Clear/Result`,
+`actBack`, `actReload`, `actExport`, `actExportView`, `actContextClose/Action`,
+`actHelp/HelpClose`, `actClose`).
 
 The canvas paints edges with Bezier curves (solid for data, dashed for info)
 and arrowheads, highlights selected node/neighbours and their edges, labels
 highlighted edges, and draws cards with kind glyphs, labels/subtitles, status
 dots and group accents. The inspector is scrollable via `inspScroll` clamped to
-`inspMax`; `PgUp`/`PgDn` are TUI-only.
+`inspMax`; the GUI has no keyboard page-scroll (wheel over the inspector).
+
+**Tooltips:** `hitRegion.tip` holds optional custom `<title, body>` content
+(`addHit` variadic argument); `defaultTooltip(h)` derives content from the
+action and live UI state when no custom tip is set (node cards, chips, buttons,
+sliders, flow lenses, zoom, search, spacing, isolation, etc.). Custom hits cover
+neighbour rows (including edge label/class), attribute rows (full value),
+header host info (full snapshot/warning count) and the footer status line.
+`activeTooltip()` checks the topmost hit at the current pointer, returns empty
+while dragging (`mouseDown`, spacing/isolation drag, canvas drag), when the help
+overlay is open, when the search box is focused (`searchFocused` — typing or
+browsing the results dropdown), when the pointer is outside any hit
+(`hoverKey==""`, including `EvLeave`) or on the chooser backdrop. `drawTooltip` runs last in `Render`:
+wraps the body at ~320 px, clamps/flips near window edges and paints a shadowed
+accent card at pointer + (16,18). The chooser row tooltip is derived from
+`chooser.items[idx]` including the edge label/class.
 
 ### Events and input
 
 `HandleEvent(ev)` routes resize/close/key/down/up/motion/wheel/enter/leave.
-`handleKey` handles help/chooser/search capture modes first, then normal keys
-(`q`, `?`, `/`, `Esc` with order search → Isolate → Linked, `Backspace`, `u`,
-`d`, `f`, `i`, `l`, `a`, `[`, `]`, `\`, `0`, `+`/`=`, `-`, `r`, `e`, `Enter`,
-arrow pan, `Home`). `handleDown` dispatches hit actions, otherwise unfocuses
-search/closes overlays or starts canvas drag. `handleMotion` drags the slider
-or pans. `handleWheel`:
+`handleKey` handles context-menu Esc close, help/chooser/sys/search capture
+modes first, then normal keys (`q`, `?`, `/`, `Esc` with order search →
+isolation Off → subsystem → Linked, `Backspace`, `u`, `d`, `f`, `i`, `l`,
+`m`, `s`, `a`, `[`, `]`, `\`, `0`, `+`/`=`, `-`, `r`, `e`, `E`/`shift+e`,
+`Enter`, arrow pan, `Home`). Search capture handles typing, Backspace/Ctrl+U,
+Up/Down/PgUp/PgDn/Home/End for the results highlight and Enter to choose.
+`handleDown` dispatches hit actions (isolation slider drag/pill etc.), otherwise
+unfocuses search/closes overlays or starts canvas drag; right-button `EvDown`
+goes to `handleRightClick`. `handleMotion` drags the spacing slider, isolation
+slider, or pans. `handleWheel`:
 
 - chooser open → move highlight (wheel up = index-1);
 - pointer over inspector → `inspScroll -= delta*54` (clamped);
@@ -677,9 +1038,21 @@ to positive and button 5 to negative.
 then applies state changes in this order, re-rendering after each:
 
 1. `WIRE_SNAPSHOT_SELECT` (if valid node) via `selectNode(sel,false,true)`;
-2. `WIRE_SNAPSHOT_ISOLATE=1` via `toggleIsolate`;
-3. `WIRE_SNAPSHOT_LINKED=1` via `toggleLinked`;
-4. `WIRE_SNAPSHOT_OVERLAY` (`help`, `upstream`, `downstream`).
+2. `WIRE_SNAPSHOT_ISOLATE=1` via `setIsolation(isolationDirect)` (legacy);
+3. `WIRE_SNAPSHOT_ISOLATION` via `parseIsolationSpec` + `setIsolation(level)`
+   (names `off|related|direct|deps|only` or `0..4`; applied after the legacy
+   variable, so it wins if both are set);
+4. `WIRE_SNAPSHOT_LINKED=1` via `toggleLinked`;
+5. `WIRE_SNAPSHOT_OVERLAY` (`help`, `upstream`, `downstream`, `systems`);
+6. `WIRE_SNAPSHOT_SUBSYSTEM` via `zoomToSubsystemPath` (path or ID);
+7. `WIRE_SNAPSHOT_SEARCH` fills and focuses the search query (updating matches
+   and opening the multi-match dropdown); `WIRE_SNAPSHOT_SEARCH_INDEX` selects
+   a zero-based dropdown row;
+8. `WIRE_SNAPSHOT_CONTEXT` opens the right-click action menu for a node ID;
+9. `WIRE_SNAPSHOT_HOVER=x,y` via `HandleEvent(EvMotion)` + re-render (tooltip
+   at the logical pointer location; applied last).
+`--flip-module-chain` is applied during collection before `NewUI` (the UI
+initializes `flipModules` from `Options.FlipModuleChain`).
 
 Groups/flow/spacing were already applied in `NewUI`. PNG is written to the
 snapshot path (creating parent dirs) and the process exits.
@@ -757,62 +1130,125 @@ Pure-Go implementation over a Unix socket to the compositor:
 
 ## TUI architecture
 
-Package `wire/internal/tui` (`model.go`, `tui.go`).
+Package `wire/internal/tui` (`model.go`, `mouse.go`, `settings.go`, `tui.go`);
+it imports the shared `internal/subsystem` tree for the subsystem zoom selector.
 
-- `Options`: `Root`, `NoCommands`, `TimeoutSeconds`, `InitialNoAliases`.
-- `run` collects, calls `layout.AssignRanks`, builds `tuiModel`, and runs a
-  Bubble Tea program with `tea.WithAltScreen()`.
+- `Options`: `Root`, `NoCommands`, `FlipModuleChain`, `TimeoutSeconds`,
+  `InitialNoAliases`, `NoSettings`, plus startup preference overrides
+  (`InitialTab`/`hasInitialTab`, `InitialFlow`, `settingsPath`,
+  `saveSettings`).
+- `run` calls `applyTUISettings` (loads `$XDG_CONFIG_HOME/wire/tui.json` unless
+  `NoSettings`; sets initial tab/aliases/flow and flipped module priority
+  before collection), collects, calls `layout.AssignRanks`, builds `tuiModel`,
+  and runs a Bubble Tea program with `tea.WithAltScreen()` and
+  `tea.WithMouseCellMotion()`. After `p.Run()` returns, the final `*tuiModel`
+  persists preferences via `persistSettings` (`settings.go`).
 - `tuiModel` state: graph/options/dimensions/init duration; `tabIndex`,
-  `showAliases`, `flow`, `isolate`, `linked`, `query`, `mode`
-  (`normal`/`search`/`choose`/`help`); `selected`; `visible []*model.Node`;
-  list/detail scroll offsets and detail max; chooser title/items/index; 30-entry
+  `showAliases`, `flow`, `linked`, `isolation` (`tuiIsoOff`..`tuiIsoOnly`),
+  `isolationLast`, `flipModules`, `subsystemID`, `query`, `mode`
+  (`normal`/`search`/`choose`/`sys`/`help`), `helpOffset`; `selected`;
+  `visible []*model.Node`; list/detail scroll offsets and detail max; chooser
+  title/items/index; subsystem `sysExpanded`/`sysCursor`/`sysOffset`; 30-entry
   history; status.
-- Tabs (`tabs` slice): All, Storage, Network, TTY, Filesystems, Audio, Hardware,
-  Modules, Aliases. `nodeAllowed(n)` applies tab group, alias visibility
-  (`showAliases`) and query match.
-- `tuiKindOrder` controls sort order inside a group (hardware roots, disks,
+- Tabs (`tabs` slice): All, Storage, Net, TTY, Filesystems, Audio, HW, Modules,
+  Aliases, Boot, Services. Each entry has an explicit digit `key`: `1`–`9` map
+  to the first nine, `0` to Boot (kept at index 9 for settings compatibility),
+  and Services has an empty key so it is reached via `Tab`/`Shift+Tab` or by
+  clicking its tab.
+  `nodeAllowed(n, subMatch)` applies tab group, alias visibility
+  (`showAliases`) and query match; when a subsystem zoom is active (`subMatch`
+  non-nil) it ignores the tab and alias toggle but still applies `query`.
+  On non-Aliases tabs an alias also requires `aliasTargetVisible` (its target
+  chain must end at a node visible under the active tab); the Aliases tab is a
+  standalone index and does not require targets.
+- `tuiKindOrder` controls sort order inside a group (boot: DMI roles, boot mode,
+  kernels, EFI entries, bootloader, boot entries; hardware roots, disks,
   partitions, PV/VG/LV, arrays, fs, mounts, swaps, network, tty, audio, module,
   alias).
 - `rebuildList`:
-  - Linked on (with selection): visible = `relevantSet()`, regardless of
-    tabs/alias/query (focused list);
-  - else Isolate on (with selection): visible = selected + direct
-    `Upstream`/`Downstream` neighbours, regardless of filters;
+  - if `subsystemID` is set, resolve `subMatch` with `subsystem.Build`/`Find`
+    (clear the zoom if the branch vanished);
+  - isolation active (with selection): visible = `effectiveIsolationSet()`
+    (the selected stop's base scope, unioned with `closureSet()` when Linked is
+    on), intersected with `subMatch`;
+  - else Linked on (with selection): visible = `closureSet()`, intersected with
+    `subMatch` when a subsystem zoom is active (focused list);
   - else: nodes passing `nodeAllowed`.
   It sorts by group → kind order → lowercase label → ID, repairs the selection
   if it vanished, clamps scroll offsets, resets detail scroll and ensures the
   selected row is visible.
-- `relevantSet` mirrors the GUI directional closure (outgoing closure ∪
-  incoming closure in the active lens); `isolateLinkedCount` counts unique
-  direct neighbours. When both Linked and Isolate are on, the Linked branch
-  wins (closure, filters bypassed).
-- `Update` dispatches `WindowSizeMsg` and `KeyMsg`; `ctrl+c` always quits;
-  help/choose/search modes have dedicated update functions; otherwise
-  `updateNormal`.
-- Normal keys: selection movement (up/down/j/k/Home/End), PgUp/PgDn detail
-  scroll, Tab/Shift+Tab cycle tabs, digits jump tabs (blocked by focus modes),
-  `/` search (blocked by focus modes), `Esc` (clear query → exit Linked → exit
-  Isolate), `f` flow, `l` Linked, `i` Isolate, `a` aliases (blocked by focus
-  modes), `u`/`d` neighbour chooser, `Backspace` history, `r` refresh, `e`
-  export, `?` help, `q` quit.
-- `toggleLinked` on clears the query and enters the focused list; off keeps
-  Isolate if active, otherwise adjusts the current tab/alias visibility so the
-  selected object stays visible. `toggleIsolate` leaves view filters untouched
-  (they are bypassed while active). Focus modes do not clear each other.
+- Isolation scopes mirror the GUI: `closureSet` (outgoing ∪ incoming closure in
+  the active lens), `directSet` (direct neighbours in the lens),
+  `dependencySet`/`dependencyNeighbors` (backing data chain; ordinary edges
+  incoming, `module-provides` incoming in HW→MOD and outgoing in flipped
+  MOD→HW, containment skipped), `isolationBaseSet` mapping stops, and
+  `effectiveIsolationSet` unioning `closureSet()` when Linked is on. Because
+  isolation takes precedence in `rebuildList` and unions the closure, Linked +
+  isolation always shows the full closure, matching the GUI.
+- **Driver priority (`m`):** `flipModules` starts from `Options.FlipModuleChain`;
+  `toggleModulePriority` calls `g.ReverseEdges("module-provides")`, flips the
+  flag, updates `opts.FlipModuleChain`, then `g.Finalize()` and
+  `layout.AssignRanks(g)` when edges were reversed, rebuilds the list and sets
+  a status. The context line shows neutral `HW→MOD` or amber `MOD→HW`.
+  `refresh` passes `FlipModuleChain: m.flipModules`; exports serialize the
+  live graph.
+- **Subsystem selector (`s`):** `openSysMenu` expands all branches with
+  `subsystem.ExpandAll` if needed and sets `mode="sys"` with the active zoom
+  (or `all`) under the cursor. The right pane renders `subsystemLines` (title,
+  hint, flattened rows with marker/path/count/active dot, scroll footer);
+  `updateSys` handles ↑↓/j/k, PgUp/PgDn (5 rows), Home/End, ←→/h/l,
+  Enter/return, Esc/q/s. `zoomToSubsystem` sets/clears `subsystemID`, clears an
+  active query, picks `subsystem.FirstMatching` when the selection is outside,
+  rebuilds and restores tab/alias state on clear so the selected object stays
+  visible. TUI view tabs and alias toggles are suspended while zoomed; search
+  narrows within the branch.
+- `Update` dispatches `WindowSizeMsg`, `KeyMsg` and `MouseMsg`; `ctrl+c` always
+  quits; help/choose/search/sys modes have dedicated update functions
+  (`updateHelp` scrolls wrapped help with ↑↓/j/k/PgUp/PgDn/Home/End and closes
+  on any other key; `updateSearch` supports ↑↓/Home/End/PgUp/PgDn through
+  filtered results and Enter selects the highlighted match); otherwise
+  `updateNormal`. `run` enables mouse cell-motion reporting
+  (`tea.WithMouseCellMotion`). `handleMouse` (`mouse.go`) uses the same pane
+  geometry as `View` (`paneGeometry`: leftW/rightW/contentH/bodyTop=4) for tab
+  clicks (`tabAtX`/`clickTab`), object-row clicks (`clickListRow`), 3-row wheel
+  selection (`moveListBy`), detail wheel scrolling (`scrollDetailBy`), chooser
+  row click/wheel, subsystem row click/twisty/wheel (`clickSysRow`,
+  `moveSysRow`) and help click-to-close.
+- Normal keys: selection movement (up/down/j/k/Home/End), PgUp/PgDn page the
+  object list (`pageList`), detail scrolling on Shift/Ctrl+Up/Down and
+  Ctrl+PgUp/PgDn (`scrollDetail`; also handled in search mode and paging in the
+  chooser), Tab/Shift+Tab cycle tabs, digits jump tabs (blocked by focus modes
+  and subsystem zoom), `/` search (blocked by Linked/isolation), `Esc` (clear
+  query → turn isolation off → clear subsystem zoom → exit Linked), `f` flow,
+  `m` driver priority, `s` subsystem tree, `l` Linked, `i` toggle isolation
+  Off ↔ last stop, `I`/`shift+i` cycle stops Related → Direct → Dependencies →
+  Only, `a` aliases (blocked by focus modes and subsystem zoom), `u`/`d`
+  neighbour chooser, `Backspace` history, `r` refresh, `e` full export, `E`
+  visible-view export, `?` help, `q` quit. The Services tab has no digit key
+  (use Tab/Shift+Tab or click its tab).
+- `toggleLinked` on clears the query and enters the focused list/closure; off
+  keeps the active isolation stop, otherwise adjusts the current tab/alias
+  visibility so the selected object stays visible. `toggleIsolate` and
+  `setIsolation` leave view filters untouched (they are bypassed while active);
+  `cycleIsolationStop` advances the stop and restores `isolationLast` on
+  `i`. Focus modes do not clear each other.
 - `openChoose` builds `Upstream`/`Downstream` in the lens: none → status hint,
   one → jump, several → chooser mode. `jumpTo`/`goBack` push/pop history and
   rebuild the list.
-- `View()` computes header/tab/context lines, a two-pane body (left list ~42%
-  width clamped 34–76 columns; right detail/chooser/help), and footer hints plus
-  status or trail. Selected rows use a dark highlight; group colours come from
-  `render.GroupColor`; glyphs from `render.KindGlyph`.
+- `View()` computes header/tab/context lines (flow, aliases, `HW→MOD`/`MOD→HW`,
+  active `sys` path, isolation stop/count, focus/search/mode hints), a two-pane
+  body (left list ~42%
+  width clamped 34–76 columns; right detail/chooser/help/subsystem tree), and
+  footer hints plus status or trail. Selected rows use a dark highlight; group
+  colours come from `render.GroupColor`; glyphs from `render.KindGlyph`.
 - Detail pane shows kind glyph, label, status, kind/group/ID, wrapped
   title/subtitle, curated attrs, and upstream/downstream neighbour lists with
   `[data]`/`[info]` and edge labels. `flowTrail`/`bestDataPath` compute the
   longest data-only upstream path avoiding modules/netns for the footer trail.
 - `export()` writes `wire.txt` (uncoloured, width 110, aliases per
   `showAliases`), `wire.json`, `wire.dot`, `wire.mmd` to `wire-export/`.
-  `refresh()` re-collects and preserves selection/flow/focus modes.
+  `refresh()` re-collects with `m.flipModules` and preserves
+  selection/flow/focus/subsystem state.
 
 ## Performance and concurrency
 
@@ -825,9 +1261,11 @@ Package `wire/internal/tui` (`model.go`, `tui.go`).
   full layout recomputation; layout is O(iterations × edges + n log n) with 10
   barycenter sweeps. Layout recomputes only when `layoutKey` changes.
 - GUI rendering is single-threaded CPU rasterisation into an `image.RGBA`.
-  Wayland buffers are pooled (max 3 live) to avoid reallocating on every frame;
-  X11 uploads strip-wise. Redraws happen on input/state change or buffer release
-  while dirty.
+  `lineSeg` draws anti-aliased lines with a major-axis scanline band (not a
+  full bounding-box Hypot per pixel), and `edgeCache` reuses the grid + normal
+  edges across hover/selection redraws. Wayland buffers are pooled (max 3 live);
+  X11 uploads strip-wise. Redraws happen on input/state change or buffer
+  release while dirty.
 - No shared mutable state exists between collectors, renderers and front-ends
   beyond the graph built before the UI starts. Reload/refresh replaces the graph
   on the UI goroutine (Bubble Tea update or GUI event loop).
@@ -851,9 +1289,40 @@ When changing code, preserve these:
 - [ ] `Finalize` is called once after all collectors; ranks are assigned by
       `layout.AssignRanks` after collection, not by collectors.
 - [ ] `layoutKey` includes every input that changes visible nodes or spacing
-      (groups, spacing, isolate/linked, selection, flow lens).
-- [ ] Linked and Isolate remain independent toggles in both GUI and TUI;
-      combined semantics are: only full closure, filters/chips suspended.
+      (groups, spacing, isolation stop, linked, selection, flow lens). Adaptive
+      tier spacing depends only on the visible columns, so visibility changes
+      recompute it automatically; keep spacing tests aware of dense-tier
+      auto-expansion (use sparse tiers for exact base-gap assertions).
+- [ ] New groups are added consistently to `model.GroupOrder`/`GroupTitles`/
+      `GroupForKind`, text renderer colours/glyphs/sections, GUI chips/defaults
+      and snapshot group parsing, TUI tabs/digit handling and `tuiKindOrder`.
+- [ ] Linked and the Isolation slider remain independent in the GUI; Linked is
+      additive to any stop. TUI Linked and isolation stops behave the same
+      (i toggles Off ↔ last stop, I cycles Related/Direct/Dependencies/Only;
+      Linked unions the closure into the active stop). Group chips/view filters
+      stay suspended while isolated or while a subsystem zoom is active.
+- [ ] `layoutKey` includes `flipModules` and `subsystem`; subsystem zoom
+      intersects isolation/Linked scopes and clears when selection jumps outside.
+- [ ] GUI and TUI share the subsystem tree in `internal/subsystem`; `m` flips
+      driver priority live in both and `r`/Reload keep the current orientation.
+- [ ] Every new GUI control registers a hit region and a tooltip; update the
+      help overlay, GUI/user docs and snapshot capture list with it.
+- [ ] Full export (`wire.*`) and visible-view export (`wire-view.*` from
+      `g.Subgraph`) stay distinct; `Export view`/`Shift+E` and TUI `E` use the
+      visible layout/list scope. Right-click context actions reuse normal
+      selection/isolation/Linked/export paths.
+- [ ] New groups (e.g. `services`) are added to GroupOrder/titles/kinds, group
+      colors/glyphs, GUI chips/default groups/snapshot parser, TUI tabs/key
+      mapping, text sections and settings sanitisation.
+- [ ] Preferences (`gui.json`/`tui.json`) only store view preferences and are
+      sanitised, atomic, skipped in snapshots/`--no-settings`, and reset by
+      `--reset-settings`; schema changes preserve/ignore old files safely.
+- [ ] Normal group/tab views hide aliases whose target chain does not reach a
+      visible non-alias node; aliases-only and allow-map views keep them.
+- [ ] `Dependencies` follows backing data edges (ordinary data edges upstream,
+      module-provides in logical → driver → hardware order regardless of
+      `flipModules`), skips `mount-parent`/`netns` containment, and passes
+      through filesystem nodes.
 - [ ] Snapshot environment overrides are applied in documented order and only
       with `--snapshot`.
 - [ ] Wheel delta sign is positive = wheel up / zoom in / scroll up for both
@@ -864,7 +1333,38 @@ When changing code, preserve these:
 
 ## Known internal caveats
 
-- **Relevant closure direction:** `relevantSet()` in both GUI and TUI computes
+- **Dependencies semantics:** `dependencySet()`/`dependencyNeighbors()` walks
+  backing data edges: ordinary edges are followed via `InEdges`, while
+  `module-provides` edges follow the logical → driver → hardware dependency
+  order (incoming in default HW→MOD, outgoing in flipped MOD→HW so the flipped
+  display direction never hides modules/hardware). It skips `mount-parent` and
+  `netns` containment and ignores info/alias edges. It is intentionally not a
+  general SAT/dependency solver: it only reflects edges present in the graph,
+  and the displayed dependency chain is forced visible under any flow lens.
+- **GUI slider interaction with Linked:** because Linked unions the full closure
+  into the selected stop, every non-Off stop effectively shows the closure while
+  Linked is on. This preserves the old Linked + Isolate combination and is
+  documented; turn Linked off to use narrower stops.
+- **Boot edges and ranks:** `boots root` edges from kernels to root filesystems
+  are intentionally `ClassInfo` so they do not inflate ranks or create a cycle
+  through the `/boot` offset; they still appear in All/Info views. GRUB entries
+  for the running kernel share `boot:kernel`; recovery entries link to the same
+  kernel node but are not marked current/active. Bootloader menu parsing is
+  regex/brace based and covers standard generated GRUB/systemd-boot configs, not
+  arbitrary scripts; `fwsetup`-style entries are kept without a kernel edge.
+- **Systemd units:** collection combines unit files and optional `systemctl`
+  state; it does not model cgroup/PID process trees. Template units are listed
+  as units; dependency edges come from [Unit]/[Install] keys and `.wants`/
+  `.requires` directories; mount units link only when a matching WIRE mount
+  exists. On alternate roots or `--no-commands`, unit-file data is available
+  but runtime active/sub state is absent (nodes default to `inactive` unless
+  the file is present, with `unit_file_state` unavailable).
+- **DMI/sudo notification invariants:** when `dmidecode` is not fully readable
+  the collector must keep the readable `/sys/class/dmi/id` fields, mark DMI
+  nodes `limited`, set `access`/`notice` attrs and emit one warning containing
+  the sudo/root guidance. Tests in `boot_test.go` and text `textBoot` rely on
+  this; do not silently drop the notice when changing helper handling.
+- **Relevant closure direction:** `relevantSet()`/`closureSet()` in both GUI and TUI computes
   outgoing reachability from the selected object and incoming reachability from
   the selected object separately. It does **not** alternate directions, so an
   alias pointing at a downstream descendant is not included unless it is
@@ -879,9 +1379,10 @@ When changing code, preserve these:
 - **`--no-aliases` affects text only.** JSON/DOT/Mermaid always include alias
   nodes/edges. GUI export always writes text with aliases; TUI export text
   follows current alias visibility.
-- **GUI export ignores current filters and spacing:** it exports the full
-  in-memory graph (uncoloured text width 110, all renderers), not the visible
-  subset.
+- **Full GUI export ignores filters/spacing** (it exports the full in-memory
+  graph; uncoloured text width 110, all renderers). **Export view** / TUI `E`
+  instead exports `g.Subgraph` of visible objects/edges as `wire-view.*`;
+  spacing/viewport are layout-only and not serialized.
 - **X11 uses a 1× logical frame** (no automatic HiDPI scaling), while Wayland
   supports compositor buffer scales and `preferred_buffer_scale`.
 - **Wayland relies on compositor keymap text** for non-US layouts; if the keymap
@@ -892,8 +1393,18 @@ When changing code, preserve these:
   windows still work but upload in more requests.
 - **Routes:** only default routes become nodes; all routes live in interface
   attributes. Cross-netns peers are placeholders.
-- **No persistent settings:** window size, groups, flow lens and spacing reset
-  on each launch except within a session (Resize/Reload preserve state).
+- **Persistent settings:** the GUI saves view preferences (group chips, flow
+  lens, base spacing, driver priority) and the logical window size on `Close()`
+  to `$XDG_CONFIG_HOME/wire/gui.json` via `settings.go` (`guiSettings` JSON,
+  atomic write, sanitised on load; `applyGUISettings` restores before
+  collection, with explicit `--width`/`--height` overriding saved size). The
+  TUI saves its active tab, alias visibility, flow lens and driver priority
+  after exit to `$XDG_CONFIG_HOME/wire/tui.json` via
+  `internal/tui/settings.go` (`tuiSettings`; `applyTUISettings` runs before
+  collection so flipped module priority shapes the graph). `--no-settings`
+  disables load/save on both; snapshots never read or write GUI settings.
+  Selection, Linked, isolation, subsystem zoom, search and zoom/pan still
+  reset each launch.
 - **Snapshot env variables are debug-only** and intentionally not exposed as
   normal GUI flags; normal runs ignore them.
 - **Text/DOT/Mermaid output can be large** (thousands of nodes, hundreds of

@@ -64,14 +64,33 @@ func TestLiveMappings(t *testing.T) {
 		}
 	}
 	if countKind("netdev") > 0 && countKind("pci") > 0 && countKind("usb") > 0 {
+		// A NIC is either attached directly to hardware (no loaded module) or
+		// through a driver module: hardware -> module -> netdev.
 		nic := false
 		for _, e := range g.Edges {
 			if e.Kind == "hardware" && strings.HasPrefix(e.To, "net:") {
 				nic = true
 			}
 		}
+		for _, n := range g.Nodes {
+			if n.Kind != "netdev" {
+				continue
+			}
+			for _, in := range g.InEdges(n.ID) {
+				if in.Kind != "module-provides" || !strings.HasPrefix(in.From, "mod:") {
+					continue
+				}
+				for _, hw := range g.InEdges(in.From) {
+					if hw.Kind == "module-provides" {
+						if from := g.Node(hw.From); from != nil && from.Kind != "module" && from.Group == model.GroupHardware {
+							nic = true
+						}
+					}
+				}
+			}
+		}
 		if !nic {
-			t.Errorf("expected at least one hardware -> netdev edge")
+			t.Errorf("expected at least one hardware -> (module ->) netdev path")
 		}
 	}
 
@@ -120,7 +139,7 @@ func TestLiveMappings(t *testing.T) {
 			t.Errorf("expected module dependency edges")
 		}
 		if prov == 0 {
-			t.Errorf("expected module -> device edges")
+			t.Errorf("expected module-provides edges")
 		}
 	}
 
@@ -185,4 +204,89 @@ EOF
 	checkEdge("net:br-int", "ovsbr:br-int")
 	checkEdge("net:vnet0", "ovsbr:br-int")
 	checkEdge("net:eth0", "ovsbr:br-ex")
+}
+
+func TestDevIndexAliasCategories(t *testing.T) {
+	c := newCollector(Options{Root: t.TempDir(), DisableCommands: true})
+	c.g.AddNode(&model.Node{ID: "char:test", Kind: "chardev", Group: model.GroupHardware, Label: "nvme0"})
+	c.g.AddNode(&model.Node{ID: "blk:test", Kind: "disk", Group: model.GroupStorage, Label: "nvme0n1"})
+	c.g.AddNode(&model.Node{ID: "blk:test2", Kind: "disk", Group: model.GroupStorage, Label: "vda"})
+
+	charAl := c.addDevAlias("/dev/char/244:0", "char:test", "symlink to /dev/nvme0")
+	if charAl == nil {
+		t.Fatal("char index alias not created")
+	}
+	if charAl.Subtitle != "char index symlink" || charAl.Attrs["detail"] != "symlink to /dev/nvme0" {
+		t.Errorf("char index alias = subtitle %q detail %q", charAl.Subtitle, charAl.Attrs["detail"])
+	}
+	if charAl.Title != "/dev/char/244:0" || charAl.Label != "char/244:0" {
+		t.Errorf("char index alias label/title = %q / %q", charAl.Label, charAl.Title)
+	}
+	blockAl := c.addDevAlias("/dev/block/259:0", "blk:test", "symlink to /dev/nvme0n1")
+	if blockAl == nil || blockAl.Subtitle != "block index symlink" {
+		t.Fatalf("block index alias = %+v", blockAl)
+	}
+	// Descriptive aliases keep their path-derived category.
+	byID := c.addDevAlias("/dev/disk/by-id/virtio-vda", "blk:test2", "symlink to /dev/vda")
+	if byID == nil || byID.Subtitle != "disk/by-id" {
+		t.Errorf("by-id alias subtitle = %v, want disk/by-id", byID)
+	}
+}
+
+func TestNVMeControllerNamespaceLinks(t *testing.T) {
+	root := t.TempDir()
+	ctrlRel := "sys/devices/pci0000:00/0000:00:01.0/0000:01:00.0/nvme/nvme0"
+	if err := os.MkdirAll(filepath.Join(root, ctrlRel), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// sys/class/block/nvme0n1/device -> ../../../devices/.../nvme/nvme0
+	blockDir := filepath.Join(root, "sys/class/block/nvme0n1")
+	if err := os.MkdirAll(blockDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../../devices/pci0000:00/0000:00:01.0/0000:01:00.0/nvme/nvme0", filepath.Join(blockDir, "device")); err != nil {
+		t.Fatal(err)
+	}
+	// sys/class/nvme-generic/ng0n1/device -> same controller.
+	genDir := filepath.Join(root, "sys/class/nvme-generic/ng0n1")
+	if err := os.MkdirAll(genDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../../devices/pci0000:00/0000:00:01.0/0000:01:00.0/nvme/nvme0", filepath.Join(genDir, "device")); err != nil {
+		t.Fatal(err)
+	}
+
+	c := newCollector(Options{Root: root, DisableCommands: true})
+	ctrlSys := "devices/pci0000:00/0000:00:01.0/0000:01:00.0/nvme/nvme0"
+	c.g.AddNode(&model.Node{
+		ID: "char:nvme:nvme0", Kind: "chardev", Group: model.GroupHardware, Label: "nvme0",
+		Attrs: map[string]string{"dev": "/dev/nvme0", "subsystem": "nvme", "sysfs": ctrlSys},
+	})
+	c.g.AddNode(&model.Node{ID: "blk:nvme0n1", Kind: "disk", Group: model.GroupStorage, Label: "nvme0n1", Attrs: map[string]string{}})
+	c.g.AddNode(&model.Node{ID: "nvme-generic:ng0n1", Kind: "nvme-generic", Group: model.GroupHardware, Label: "ng0n1",
+		Attrs: map[string]string{"sysfs": "/sys/class/nvme-generic/ng0n1"}})
+	c.blockBySys["nvme0n1"] = &blockInfo{name: "nvme0n1", id: "blk:nvme0n1", kind: "disk"}
+
+	c.linkNVMeNamespaces()
+
+	hasEdge := func(from, to, label string) bool {
+		for _, e := range c.g.OutEdges(from) {
+			if e.To == to && e.Label == label && e.Class == model.ClassData && e.Kind == "nvme-namespace" {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasEdge("char:nvme:nvme0", "blk:nvme0n1", "namespace disk") {
+		t.Errorf("missing NVMe controller -> namespace disk edge")
+	}
+	if !hasEdge("char:nvme:nvme0", "nvme-generic:ng0n1", "generic namespace") {
+		t.Errorf("missing NVMe controller -> generic namespace edge")
+	}
+	if got := c.g.Node("blk:nvme0n1").Attrs["controller"]; got != "nvme0" {
+		t.Errorf("namespace disk controller attr = %q, want nvme0", got)
+	}
+	if got := c.g.Node("nvme-generic:ng0n1").Attrs["controller"]; got != "nvme0" {
+		t.Errorf("generic namespace controller attr = %q, want nvme0", got)
+	}
 }

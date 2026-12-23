@@ -16,8 +16,8 @@ type TextOptions struct {
 	Color       bool
 	Width       int
 	ShowAliases bool
-	// Sections optionally limits output to a subset: storage, network, tty,
-	// audio, filesystems, dm, aliases, modules. Empty means all sections.
+	// Sections optionally limits output to a subset: boot, storage, network,
+	// tty, audio, filesystems, dm, aliases, modules. Empty means all sections.
 	Sections []string
 	// HeaderOnly suppresses sections (used by tests and summaries).
 	HeaderOnly bool
@@ -48,6 +48,10 @@ func GroupColor(group string) (int, int, int) {
 	switch group {
 	case model.GroupHardware:
 		return 148, 163, 184
+	case model.GroupBoot:
+		return 249, 115, 22
+	case model.GroupServices:
+		return 14, 165, 233
 	case model.GroupStorage:
 		return 96, 165, 250
 	case model.GroupNetwork:
@@ -74,6 +78,24 @@ func rgbString(group string) string {
 // KindGlyph returns a compact Unicode glyph for a node kind.
 func KindGlyph(kind string) string {
 	switch kind {
+	case "bios":
+		return "⚙"
+	case "system":
+		return "▣"
+	case "baseboard":
+		return "▦"
+	case "chassis":
+		return "▥"
+	case "boot":
+		return "⏻"
+	case "kernel":
+		return "✦"
+	case "efi-entry":
+		return "▷"
+	case "bootloader":
+		return "▤"
+	case "boot-entry":
+		return "▸"
 	case "pci":
 		return "▣"
 	case "usb":
@@ -124,6 +146,28 @@ func KindGlyph(kind string) string {
 		return "◈"
 	case "module":
 		return "⬢"
+	case "service":
+		return "⚙"
+	case "socket":
+		return "◉"
+	case "timer":
+		return "⏱"
+	case "target":
+		return "◎"
+	case "mount-unit":
+		return "▤"
+	case "automount":
+		return "↻"
+	case "swap-unit":
+		return "⇄"
+	case "path-unit":
+		return "⌁"
+	case "slice", "scope":
+		return "▦"
+	case "device-unit":
+		return "◈"
+	case "unit":
+		return "⚙"
 	case "alias":
 		return "⌁"
 	case "chardev":
@@ -197,6 +241,10 @@ func Text(g *model.Graph, opt TextOptions) string {
 		g: g, p: p, width: opt.Width, visited: map[string]bool{},
 		showAliases: opt.ShowAliases,
 	}
+	if section("boot") {
+		w("\n%s\n", p.bold(p.fg(rgbString(model.GroupBoot), "━━ BOOT & FIRMWARE ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")))
+		textBoot(&sb, g, p)
+	}
 	if se := section("storage"); se {
 		w("\n%s\n", p.bold(p.fg(rgbString(model.GroupStorage), "━━ STORAGE FLOW ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")))
 		tt.visited = map[string]bool{}
@@ -239,6 +287,10 @@ func Text(g *model.Graph, opt TextOptions) string {
 		w("\n%s\n", p.bold(p.fg(rgbString(model.GroupModules), "━━ KERNEL MODULES: PROVIDES / REQUIRES ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")))
 		textModules(&sb, g, p)
 	}
+	if section("services") {
+		w("\n%s\n", p.bold(p.fg(rgbString(model.GroupServices), "━━ SYSTEMD SERVICES & UNITS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")))
+		textServices(&sb, g, p)
+	}
 	if section("aliases") && opt.ShowAliases {
 		w("\n%s\n", p.bold(p.fg(rgbString(model.GroupNaming), "━━ ALIAS & NAME INDEX (alias → target) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")))
 		textAliases(&sb, g, p)
@@ -259,6 +311,10 @@ func groupSampleKind(group string) string {
 	switch group {
 	case model.GroupHardware:
 		return "pci"
+	case model.GroupBoot:
+		return "bios"
+	case model.GroupServices:
+		return "service"
 	case model.GroupStorage:
 		return "lv"
 	case model.GroupNetwork:
@@ -870,6 +926,216 @@ func audioChildOrder(n *model.Node) int {
 
 // ---- tables ----
 
+func textBoot(sb *strings.Builder, g *model.Graph, p textPainter) {
+	byID := func(id string) *model.Node { return g.Node(id) }
+	// A single clear notice when DMI/BIOS details are limited by permissions.
+	for _, id := range []string{"bios:0", "system:1", "baseboard:2", "chassis:3"} {
+		if n := byID(id); n != nil && n.Attrs["notice"] != "" {
+			sb.WriteString("  " + p.fg("251;191;36", "!") + " " + n.Attrs["notice"] + "\n")
+			break
+		}
+	}
+	if m := byID("boot:mode"); m != nil {
+		parts := []string{m.Label}
+		if v := m.Attrs["platform_size"]; v != "" {
+			parts = append(parts, v)
+		}
+		if v := m.Attrs["secure_boot"]; v != "" && v != "not applicable" {
+			parts = append(parts, "Secure Boot "+v)
+		}
+		if v := m.Attrs["setup_mode"]; v != "" && v != "not applicable" {
+			parts = append(parts, "Setup mode "+v)
+		}
+		if v := m.Attrs["fw_vendor"]; v != "" {
+			parts = append(parts, "vendor "+v)
+		}
+		sb.WriteString("  " + p.bold("firmware:") + " " + strings.Join(parts, " · ") + "\n")
+		var extra []string
+		if v := m.Attrs["boot_current"]; v != "" {
+			extra = append(extra, "current "+v)
+		}
+		if v := m.Attrs["boot_order"]; v != "" {
+			extra = append(extra, "order "+v)
+		}
+		if v := m.Attrs["boot_timeout"]; v != "" {
+			extra = append(extra, "timeout "+v)
+		}
+		if len(extra) > 0 {
+			sb.WriteString("            " + p.dim(strings.Join(extra, " · ")) + "\n")
+		}
+	}
+	// EFI boot entries.
+	var efi []*model.Node
+	for _, n := range g.Nodes {
+		if n.Kind == "efi-entry" {
+			efi = append(efi, n)
+		}
+	}
+	sort.SliceStable(efi, func(i, j int) bool {
+		oi, _ := strconv.Atoi(efi[i].Attrs["order"])
+		oj, _ := strconv.Atoi(efi[j].Attrs["order"])
+		if oi != 0 && oj != 0 && oi != oj {
+			return oi < oj
+		}
+		if oi == 0 && oj != 0 {
+			return false
+		}
+		if oi != 0 && oj == 0 {
+			return true
+		}
+		return efi[i].ID < efi[j].ID
+	})
+	if len(efi) > 0 {
+		sb.WriteString("  " + p.bold("EFI boot entries:") + "\n")
+		for _, n := range efi {
+			mark := " "
+			if n.Attrs["current"] == "true" {
+				mark = "*"
+			} else if n.Attrs["active"] != "true" {
+				mark = "x"
+			}
+			flags := joinNonEmpty(", ", map[bool]string{true: "current", false: ""}[n.Attrs["current"] == "true"],
+				map[bool]string{true: "", false: "inactive"}[n.Attrs["active"] == "true"])
+			note := n.Label
+			if n.Attrs["loader"] != "" {
+				note += " → " + n.Attrs["loader"]
+			} else if n.Attrs["device_path"] != "" {
+				note += " · " + n.Attrs["device_path"]
+			}
+			if flags != "" {
+				note += " [" + flags + "]"
+			}
+			sb.WriteString(fmt.Sprintf("    %s Boot%s %s\n", p.fg(rgbString(model.GroupBoot), mark), n.Attrs["boot_number"], note))
+		}
+	}
+	// Bootloaders and their menu entries.
+	var loaders []*model.Node
+	for _, n := range g.Nodes {
+		if n.Kind == "bootloader" {
+			loaders = append(loaders, n)
+		}
+	}
+	sort.SliceStable(loaders, func(i, j int) bool { return loaders[i].Label < loaders[j].Label })
+	for _, l := range loaders {
+		info := joinNonEmpty(" · ", l.Attrs["config"], l.Attrs["entries"]+" entries", func() string {
+			if l.Attrs["default"] != "" {
+				return "default " + l.Attrs["default"]
+			}
+			return ""
+		}())
+		sb.WriteString("  " + p.bold("bootloader:") + " " + l.Label)
+		if info != "" {
+			sb.WriteString("  " + p.dim(info))
+		}
+		sb.WriteString("\n")
+		var entries []*model.Node
+		for _, e := range g.Edges {
+			if e.From != l.ID {
+				continue
+			}
+			if n := g.Node(e.To); n != nil && n.Kind == "boot-entry" {
+				entries = append(entries, n)
+			}
+		}
+		sort.SliceStable(entries, func(i, j int) bool {
+			ii, _ := strconv.Atoi(entries[i].Attrs["entry_index"])
+			ij, _ := strconv.Atoi(entries[j].Attrs["entry_index"])
+			return ii < ij
+		})
+		for _, n := range entries {
+			var tags []string
+			if n.Attrs["current"] == "true" {
+				tags = append(tags, "current")
+			}
+			if n.Attrs["default"] == "true" {
+				tags = append(tags, "default")
+			}
+			if n.Attrs["recovery"] == "true" {
+				tags = append(tags, "recovery")
+			}
+			line := "      " + p.fg(rgbString(model.GroupBoot), "▸") + " " + n.Label
+			if len(tags) > 0 {
+				line += " " + p.dim("["+strings.Join(tags, ", ")+"]")
+			}
+			if n.Attrs["kernel"] != "" {
+				line += "  → Linux " + n.Attrs["kernel"]
+			}
+			if n.Attrs["kernel_image"] != "" {
+				line += "  " + p.dim(n.Attrs["kernel_image"])
+			}
+			sb.WriteString(line + "\n")
+		}
+	}
+	// Kernels.
+	var kernels []*model.Node
+	for _, n := range g.Nodes {
+		if n.Kind == "kernel" {
+			kernels = append(kernels, n)
+		}
+	}
+	sort.SliceStable(kernels, func(i, j int) bool {
+		ci, cj := kernels[i].Attrs["current"] == "yes", kernels[j].Attrs["current"] == "yes"
+		if ci != cj {
+			return ci
+		}
+		return kernels[i].Label < kernels[j].Label
+	})
+	for _, k := range kernels {
+		line := "  " + p.bold("kernel:") + " " + k.Label
+		if k.Attrs["current"] == "yes" {
+			line += " " + p.dim("[running]")
+		}
+		if k.Attrs["boot_image"] != "" {
+			line += " · " + k.Attrs["boot_image"]
+		}
+		if k.Attrs["root_spec"] != "" {
+			line += " · root=" + k.Attrs["root_spec"]
+		}
+		if k.Attrs["initrd"] != "" {
+			line += " · initrd " + k.Attrs["initrd"]
+		}
+		sb.WriteString(line + "\n")
+		if k.Attrs["current"] == "yes" && k.Attrs["cmdline"] != "" {
+			sb.WriteString("            " + p.dim("cmdline: "+k.Attrs["cmdline"]) + "\n")
+		}
+	}
+	// DMI identity.
+	for _, id := range []string{"bios:0", "system:1", "baseboard:2", "chassis:3"} {
+		n := byID(id)
+		if n == nil {
+			continue
+		}
+		role := dmiRole(n.Kind)
+		line := "  " + p.bold(role+":")
+		sameLabel := strings.EqualFold(n.Label, role)
+		if !sameLabel {
+			line += " " + n.Label
+		}
+		if n.Subtitle != "" {
+			if sameLabel {
+				line += " " + n.Subtitle
+			} else {
+				line += " · " + n.Subtitle
+			}
+		}
+		sb.WriteString(line + "\n")
+	}
+}
+
+func dmiRole(kind string) string {
+	switch kind {
+	case "bios":
+		return "BIOS"
+	case "system":
+		return "System"
+	case "baseboard":
+		return "Baseboard"
+	case "chassis":
+		return "Chassis"
+	}
+	return kind
+}
+
 func textFilesystems(sb *strings.Builder, g *model.Graph, p textPainter) {
 	var fsNodes []*model.Node
 	for _, n := range g.Nodes {
@@ -981,6 +1247,41 @@ func dmNumber(s string) int {
 	}
 	n, _ := strconv.Atoi(s[i+1:])
 	return n
+}
+
+func textServices(sb *strings.Builder, g *model.Graph, p textPainter) {
+	var units []*model.Node
+	for _, n := range g.Nodes {
+		if n.Group == model.GroupServices {
+			units = append(units, n)
+		}
+	}
+	if len(units) == 0 {
+		fmt.Fprintf(sb, "  %s\n", p.dim("(no systemd units discovered)"))
+		return
+	}
+	sort.SliceStable(units, func(i, j int) bool { return units[i].Label < units[j].Label })
+	for _, n := range units {
+		active := n.Attrs["active_state"]
+		if active == "" {
+			active = "file"
+		}
+		enabled := n.Attrs["unit_file_state"]
+		if enabled == "" {
+			enabled = "-"
+		}
+		glyph := KindGlyph(n.Kind)
+		desc := n.Attrs["description"]
+		extra := ""
+		if mount := n.Attrs["mountpoint"]; mount != "" {
+			extra = "  →  mount " + mount
+		}
+		if deps := n.Attrs["requires"]; deps != "" && extra == "" {
+			extra = "  requires " + deps
+		}
+		fmt.Fprintf(sb, "  %s %-38s %-9s %-9s %s%s\n",
+			p.fg(rgbString(model.GroupServices), glyph), p.bold(n.Label), active, enabled, desc, extra)
+	}
 }
 
 func textModules(sb *strings.Builder, g *model.Graph, p textPainter) {

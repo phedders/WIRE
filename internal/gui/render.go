@@ -25,14 +25,29 @@ func (u *UI) Render() *image.RGBA {
 	u.drawToolbar(c)
 	u.drawHeader(c)
 	u.drawFooter(c)
+	u.searchDropRect = rect{}
+	if u.searchDropdownVisible() {
+		u.drawSearchDropdown(c)
+	}
+	if u.contextNode != "" {
+		u.drawContextMenu(c)
+	}
 	if u.helpOpen {
 		u.drawHelp(c)
 	}
+	if u.sysMenuOpen {
+		u.drawSysMenu(c)
+	}
+	u.drawTooltip(c)
 	return img
 }
 
-func (u *UI) addHit(r rect, a action, arg string, idx int) {
-	u.hits = append(u.hits, hitRegion{r: r, action: a, arg: arg, idx: idx})
+func (u *UI) addHit(r rect, a action, arg string, idx int, tips ...tooltip) {
+	h := hitRegion{r: r, action: a, arg: arg, idx: idx}
+	if len(tips) > 0 {
+		h.tip = tips[0]
+	}
+	u.hits = append(u.hits, h)
 }
 
 func (u *UI) hoveredHit(a action, arg string, idx int) bool {
@@ -41,52 +56,34 @@ func (u *UI) hoveredHit(a action, arg string, idx int) bool {
 
 // ---- canvas ----
 
-func (u *UI) drawCanvas(c *canvas) {
-	cr := u.canvasRect()
-	c.fillRect(cr.X, cr.Y, cr.W, cr.H, pal.Bg, 1)
-	// Subtle dot grid that moves with panning.
-	const grid = 28.0
-	offX := math.Mod(u.view.tx, grid)
-	if offX < 0 {
-		offX += grid
-	}
-	offY := math.Mod(u.view.ty, grid)
-	if offY < 0 {
-		offY += grid
-	}
-	for y := cr.Y + offY - grid; y < cr.Y+cr.H; y += grid {
-		if y < cr.Y+1 {
-			continue
-		}
-		for x := cr.X + offX - grid; x < cr.X+cr.W; x += grid {
-			if x < cr.X+1 {
-				continue
-			}
-			c.fillRect(x-0.8, y-0.8, 1.6, 1.6, pal.BgCanvasGrid, 0.75)
-		}
-	}
-	if u.lay == nil || u.lay.Visible == 0 || len(u.lay.Pos) == 0 {
-		u.drawCanvasEmpty(c, cr)
-		return
-	}
-	sel := u.g.Node(u.selected)
-	selectedNeighbors := map[string]bool{}
-	if sel != nil {
-		for _, nb := range u.g.Upstream(sel.ID, u.flow) {
-			selectedNeighbors[nb.Node.ID] = true
-		}
-		for _, nb := range u.g.Downstream(sel.ID, u.flow) {
-			selectedNeighbors[nb.Node.ID] = true
-		}
-	}
-	// Edges: normal first, highlighted on top.
-	type edgeDraw struct {
-		e              *model.Edge
-		p0, p1, p2, p3 pt
-		hot            bool
-		hover          bool
-	}
-	var normal, hot []edgeDraw
+// edgeCache caches the static canvas layer (background grid + all normal
+// edges) so hover, tooltip and selection-only redraws skip the expensive
+// anti-aliased curve rasterisation. Any view change (pan/zoom/resize/layout/
+// flow lens/isolation) changes the key and rebuilds the layer.
+type edgeCacheKey struct {
+	g         *model.Graph
+	lay       *layout.Result
+	width     int
+	height    int
+	scale     int
+	view      viewState
+	flow      string
+	isolation int
+}
+
+type edgeCache struct {
+	key edgeCacheKey
+	img *image.RGBA
+}
+
+type edgeGeom struct {
+	e              *model.Edge
+	p0, p1, p2, p3 pt
+	hot            bool
+	hover          bool
+}
+
+func (u *UI) visibleEdgeGeoms(cr rect, sel *model.Node) []edgeGeom {
 	visibleHit := func(id string) (rect, bool) {
 		p, ok := u.lay.Pos[id]
 		if !ok {
@@ -95,8 +92,9 @@ func (u *UI) drawCanvas(c *canvas) {
 		x, y := u.toScreen(p)
 		return rect{x, y, layout.NodeW * u.view.scale, layout.NodeH * u.view.scale}, true
 	}
+	var out []edgeGeom
 	for _, e := range u.g.Edges {
-		if !model.FlowMatch(e, u.flow) {
+		if !u.edgeMatches(e) {
 			continue
 		}
 		if _, ok := u.lay.Pos[e.From]; !ok {
@@ -124,23 +122,93 @@ func (u *UI) drawCanvas(c *canvas) {
 		if _, ok := cull.intersect(cr); !ok {
 			continue
 		}
-		ed := edgeDraw{e: e, p0: p0, p1: p1, p2: p2, p3: p3}
+		ed := edgeGeom{e: e, p0: p0, p1: p1, p2: p2, p3: p3}
 		ed.hot = sel != nil && (e.From == sel.ID || e.To == sel.ID)
 		ed.hover = u.hovered != "" && (e.From == u.hovered || e.To == u.hovered)
-		if ed.hot || (ed.hover && sel == nil) {
-			hot = append(hot, ed)
-		} else {
-			normal = append(normal, ed)
+		out = append(out, ed)
+	}
+	return out
+}
+
+func (u *UI) drawCanvasBackground(c *canvas, cr rect) {
+	c.fillRect(cr.X, cr.Y, cr.W, cr.H, pal.Bg, 1)
+	// Subtle dot grid that moves with panning.
+	const grid = 28.0
+	offX := math.Mod(u.view.tx, grid)
+	if offX < 0 {
+		offX += grid
+	}
+	offY := math.Mod(u.view.ty, grid)
+	if offY < 0 {
+		offY += grid
+	}
+	for y := cr.Y + offY - grid; y < cr.Y+cr.H; y += grid {
+		if y < cr.Y+1 {
+			continue
+		}
+		for x := cr.X + offX - grid; x < cr.X+cr.W; x += grid {
+			if x < cr.X+1 {
+				continue
+			}
+			c.fillRect(x-0.8, y-0.8, 1.6, 1.6, pal.BgCanvasGrid, 0.75)
 		}
 	}
-	for _, ed := range normal {
-		u.drawEdge(c, ed.e, ed.p0, ed.p1, ed.p2, ed.p3, false, ed.hover, false)
+}
+
+func (u *UI) drawCanvas(c *canvas) {
+	cr := u.canvasRect()
+	if u.lay == nil || u.lay.Visible == 0 || len(u.lay.Pos) == 0 {
+		u.drawCanvasBackground(c, cr)
+		u.drawCanvasEmpty(c, cr)
+		return
 	}
-	for _, ed := range hot {
+	sel := u.g.Node(u.selected)
+	selectedNeighbors := map[string]bool{}
+	if sel != nil {
+		for _, e := range u.g.Edges {
+			if !u.edgeMatches(e) {
+				continue
+			}
+			if e.From == sel.ID {
+				selectedNeighbors[e.To] = true
+			}
+			if e.To == sel.ID {
+				selectedNeighbors[e.From] = true
+			}
+		}
+	}
+	edges := u.visibleEdgeGeoms(cr, sel)
+	key := edgeCacheKey{
+		g: u.g, lay: u.lay, width: u.width, height: u.height, scale: u.scale,
+		view: u.view, flow: u.flow, isolation: u.isolation,
+	}
+	if u.edgeCache == nil || u.edgeCache.key != key || u.edgeCache.img == nil ||
+		u.edgeCache.img.Rect.Dx() != c.img.Rect.Dx() || u.edgeCache.img.Rect.Dy() != c.img.Rect.Dy() {
+		base := image.NewRGBA(c.img.Rect)
+		bc := newCanvas(base, u.fonts, c.scale)
+		u.drawCanvasBackground(bc, cr)
+		for _, ed := range edges {
+			u.drawEdge(bc, ed.e, ed.p0, ed.p1, ed.p2, ed.p3, false, false, false)
+		}
+		u.edgeCache = &edgeCache{key: key, img: base}
+	}
+	copy(c.img.Pix, u.edgeCache.img.Pix)
+
+	// Draw highlighted/hovered edges on top of the cached static edge layer.
+	hotCount := 0
+	for _, ed := range edges {
+		if ed.hot || (ed.hover && sel == nil) {
+			hotCount++
+		}
+	}
+	for _, ed := range edges {
+		if !ed.hot && !ed.hover {
+			continue
+		}
 		// When many edges are highlighted at once (for example all aliases of a
 		// selected device), repeated informational labels become visual noise;
 		// the dashed pink curves already identify alias edges.
-		showLabel := !(len(hot) > 5 && ed.e.Class == model.ClassInfo)
+		showLabel := !(hotCount > 5 && ed.e.Class == model.ClassInfo)
 		u.drawEdge(c, ed.e, ed.p0, ed.p1, ed.p2, ed.p3, ed.hot, ed.hover, showLabel)
 	}
 	// Nodes: non-neighbours, neighbours, selected, hovered last.
@@ -336,7 +404,7 @@ func (u *UI) drawNode(c *canvas, n *model.Node, cr rect, sel *model.Node, neighb
 	inset := math.Max(1.0, strokeW*0.85)
 	c.roundRect(r.X+inset, r.Y+inset, r.W-2*inset, r.H-2*inset, math.Max(2, radius-inset), fill, 1)
 
-	showText := r.W >= 78 && r.H >= 22
+	showText := r.W >= 60 && r.H >= 14
 	// Icon tile.
 	tile := math.Min(27*sc, r.H-12*sc)
 	tile = math.Max(0, tile)
@@ -483,21 +551,21 @@ func (u *UI) drawTrail(c *canvas, cr rect) {
 	if u.selected == "" {
 		return
 	}
-	if u.isolate {
-		// In isolate mode the breadcrumb would point at hidden objects; show a
-		// clear isolated-view badge instead (clicking it toggles isolation off).
+	if u.isolation > isolationOff {
+		// While isolated the breadcrumb would point at hidden objects; show a
+		// clear isolated-view badge instead (clicking it exits isolation).
 		n := u.g.Node(u.selected)
 		if n == nil {
 			return
 		}
 		const px = 10
-		title := "Isolated view · "
+		title := "Isolated (" + isolationLevelShort(u.isolation) + ") · "
 		if u.linked {
-			title = "Isolated + Linked · "
+			title = "Isolated (" + isolationLevelShort(u.isolation) + ") + Linked · "
 		}
 		label := u.fonts.fit(fontBold, px, title+n.Label, int(cr.W-300))
-		cnt := u.isolatedScopeCount()
-		sub := fmt.Sprintf("%d %s object%s · %s flow · click to exit", cnt, u.isolatedScopeLabel(), plural(cnt), u.flow)
+		cnt := u.isolationScopeCount()
+		sub := fmt.Sprintf("%d object%s · click to exit", cnt, plural(cnt))
 		sw := u.fonts.measure(fontRegular, 9, sub)
 		lw := u.fonts.measure(fontBold, px, label)
 		w := float64(lw+sw) + 58
@@ -515,7 +583,39 @@ func (u *UI) drawTrail(c *canvas, cr rect) {
 		if lx+float64(sw) < x+w-8 {
 			c.text(fontRegular, 9, sub, lx, y+19, pal.TextMuted, 1)
 		}
-		u.addHit(rect{x, y, w, h}, actIsolate, "", 0)
+		u.addHit(rect{x, y, w, h}, actIsolationPill, "", 0)
+		return
+	}
+	if u.subsystem != "" {
+		// Show the active subsystem zoom; while isolated, the inspector note
+		// mentions the subsystem and the isolation pill keeps precedence.
+		path := u.subsystemPath()
+		if path == "" {
+			path = u.subsystem
+		}
+		const px = 10
+		title := "Subsystem zoom · "
+		label := u.fonts.fit(fontBold, px, title+path, int(cr.W-360))
+		cnt := u.subsystemObjectCount()
+		sub := fmt.Sprintf("%d object%s · s change · click to exit", cnt, plural(cnt))
+		sw := u.fonts.measure(fontRegular, 9, sub)
+		lw := u.fonts.measure(fontBold, px, label)
+		w := float64(lw+sw) + 58
+		if w > cr.W-28 {
+			w = cr.W - 28
+			label = u.fonts.fit(fontBold, px, label, int(w-float64(sw)-40))
+		}
+		x, y, h := cr.X+14, cr.Y+12, 30.0
+		c.roundRect(x+1, y+2, w, h, 10, pal.Black, 0.25)
+		c.roundRect(x, y, w, h, 10, pal.BgBar, 0.93)
+		c.roundRectStroke(x, y, w, h, 10, 1.2, pal.Accent, 0.95)
+		c.circle(x+14, y+h/2, 4.0, pal.Accent, 1)
+		c.text(fontBold, px, label, x+24, y+19.5, pal.Text, 1)
+		lx := x + 24 + float64(u.fonts.measure(fontBold, px, label)) + 10
+		if lx+float64(sw) < x+w-8 {
+			c.text(fontRegular, 9, sub, lx, y+19, pal.TextMuted, 1)
+		}
+		u.addHit(rect{x, y, w, h}, actSubsystemPill, "", 0)
 		return
 	}
 	u.trail = u.computeTrail(u.selected)
@@ -787,6 +887,7 @@ func (u *UI) drawHeader(c *canvas) {
 	btns := []btn{
 		{"×", actClose, 32, true},
 		{"?", actHelp, 32, true},
+		{"Export view", actExportView, 86, true},
 		{"Export", actExport, 64, true},
 		{"Reload", actReload, 64, true},
 		{"‹ Back", actBack, 62, len(u.history) > 0},
@@ -831,11 +932,17 @@ func (u *UI) drawHeader(c *canvas) {
 		c.text(fk, fs, b.label, bx+(b.w-float64(tw))/2, by+20, tc, 1)
 		if b.en {
 			u.addHit(rect{bx, by, b.w, 30}, b.act, "", 0)
+		} else if b.act == actBack {
+			u.addHit(rect{bx, by, b.w, 30}, actNone, "", 0, tooltip{
+				title: "Back (disabled)",
+				body:  "No earlier object in history yet. Selecting objects builds up to 30 steps of history.",
+			})
 		}
 	}
 	// Left info block.
 	infoX := 308.0
-	infoMax := visX[0] - 16 - infoX
+	// visX was appended right-to-left, so the last entry is the leftmost button.
+	infoMax := visX[len(btns)-1] - 16 - infoX
 	if infoMax > 80 {
 		scope := "non-root"
 		if u.g.IsRoot {
@@ -850,11 +957,27 @@ func (u *UI) drawHeader(c *canvas) {
 		}
 		line2 = u.fonts.fit(fontRegular, 10, line2, int(infoMax))
 		c.text(fontRegular, 10, line2, infoX, 42, pal.TextDim, 1)
+		warn := ""
+		if len(u.g.Warnings) > 0 {
+			warn = fmt.Sprintf("\n%d warning%s — inspect the boot/notes data or see the CLI report.", len(u.g.Warnings), plural(len(u.g.Warnings)))
+		}
+		u.addHit(rect{infoX, 10, infoMax, 38}, actNone, "", 0, tooltip{
+			title: "System snapshot",
+			body: fmt.Sprintf("%s · %s\nkernel %s · uid %d (%s)\n%d objects · %d flows (%d data, %d info)\ncollected %s%s",
+				u.g.Hostname, u.g.OS, u.g.Kernel, u.g.UID, func() string {
+					if u.g.IsRoot {
+						return "root"
+					}
+					return "non-root"
+				}(), len(u.g.Nodes), len(u.g.Edges), u.g.Summary.DataEdges, u.g.Summary.InfoEdges,
+				u.g.GeneratedAt.Format("2006-01-02 15:04:05"), warn),
+		})
 	}
 }
 
 func (u *UI) drawToolbar(c *canvas) {
 	W := float64(u.width)
+	u.searchBox = rect{}
 	ty := headerH
 	c.fillRect(0, ty, W, toolbarH, pal.BgBar, 1)
 	c.fillRect(0, ty+toolbarH-1, W, 1, pal.Border, 1)
@@ -862,6 +985,15 @@ func (u *UI) drawToolbar(c *canvas) {
 	x := 14.0
 	y := ty + 10
 	h := 26.0
+	compact := u.width < 1280
+	chipPad := 20.0
+	chipGap := 6.0
+	chipInset := 10.0
+	if compact {
+		chipPad = 12.0
+		chipGap = 4.0
+		chipInset = 8.0
+	}
 	// Group chips: All + compact group labels.
 	chipDefs := []struct {
 		label string
@@ -869,8 +1001,9 @@ func (u *UI) drawToolbar(c *canvas) {
 	}{
 		{"All", "*"},
 		{"Linked", "@linked"},
-		{"Isolate", "@isolate"},
 		{"HW", model.GroupHardware},
+		{"Boot", model.GroupBoot},
+		{"Svc", model.GroupServices},
 		{"Storage", model.GroupStorage},
 		{"Net", model.GroupNetwork},
 		{"TTY", model.GroupTTY},
@@ -890,10 +1023,7 @@ func (u *UI) drawToolbar(c *canvas) {
 		if cd.group == "@linked" {
 			dot = 12
 		}
-		if cd.group == "@isolate" {
-			dot = 13
-		}
-		cw := tw + 20 + dot
+		cw := tw + chipPad + dot
 		active := false
 		switch cd.group {
 		case "*":
@@ -905,8 +1035,6 @@ func (u *UI) drawToolbar(c *canvas) {
 			}
 		case "@linked":
 			active = u.linked
-		case "@isolate":
-			active = u.isolate
 		default:
 			active = u.groups[cd.group]
 		}
@@ -918,9 +1046,6 @@ func (u *UI) drawToolbar(c *canvas) {
 		case "@linked":
 			hov = u.hoveredHit(actLinked, "", 0)
 			act = actLinked
-		case "@isolate":
-			hov = u.hoveredHit(actIsolate, "", 0)
-			act = actIsolate
 		default:
 			hov = u.hoveredHit(actGroup, cd.group, 0)
 			act = actGroup
@@ -931,7 +1056,7 @@ func (u *UI) drawToolbar(c *canvas) {
 		tc := pal.TextMuted
 		if active {
 			gc := pal.Accent
-			if cd.group != "*" && cd.group != "@linked" && cd.group != "@isolate" {
+			if cd.group != "*" && cd.group != "@linked" {
 				gc = groupColor(cd.group)
 			}
 			bg = mix(pal.BgBar, gc, 0.22)
@@ -949,7 +1074,7 @@ func (u *UI) drawToolbar(c *canvas) {
 		}
 		c.roundRect(x, y, cw, h, 7, bg, 1)
 		c.roundRectStroke(x, y, cw, h, 7, 1.1, bd, 1)
-		ix := x + 10
+		ix := x + chipInset
 		switch cd.group {
 		case "*":
 		case "@linked":
@@ -962,28 +1087,107 @@ func (u *UI) drawToolbar(c *canvas) {
 			c.circle(ix+2, y+h/2+2.5, 2.4, lc, 1)
 			c.circle(ix+8, y+h/2-2.5, 2.4, lc, 1)
 			ix += 12
-		case "@isolate":
-			// Small target glyph: outer ring, cut-out, centre dot.
-			lc := pal.Accent
-			if active {
-				lc = pal.White
-			}
-			c.circle(ix+6, y+h/2, 4.2, lc, 0.95)
-			c.circle(ix+6, y+h/2, 2.7, bg, 1)
-			c.circle(ix+6, y+h/2, 1.4, lc, 1)
-			ix += 13
 		default:
 			c.circle(ix+3, y+h/2, 3.0, groupColor(cd.group), 1)
 			ix += 10
 		}
 		c.text(fontBold, chipPx, cd.label, ix, y+17.3, tc, 1)
 		u.addHit(rect{x, y, cw, h}, act, arg, 0)
-		x += cw + 6
+		x += cw + chipGap
 	}
 	// Separator.
 	x += 2
 	c.fillRect(x, y+4, 1, h-8, pal.BorderStrong, 0.8)
 	x += 11
+	// Driver priority toggle: default HW→MOD, flipped MOD→HW.
+	{
+		label := "HW→MOD"
+		tint := pal.Accent
+		if u.flipModules {
+			label = "MOD→HW"
+			tint = pal.Warning
+		}
+		tw := float64(u.fonts.measure(fontBold, chipPx, label))
+		iconOff := 29.0
+		cw := tw + 42
+		if compact {
+			iconOff = 25.0
+			cw = tw + 34
+		}
+		hov := u.hoveredHit(actModulePriority, "", 0)
+		bg := hex("#10192d")
+		bd := pal.Border
+		tc := pal.TextMuted
+		if u.flipModules {
+			bg = mix(pal.BgBar, tint, 0.20)
+			bd = mix(pal.BgBar, tint, 0.80)
+			tc = pal.Text
+		}
+		if hov {
+			bd = pal.Accent
+			tc = pal.White
+			if !u.flipModules {
+				bg = hex("#16223c")
+			}
+		}
+		c.roundRect(x, y, cw, h, 7, bg, 1)
+		c.roundRectStroke(x, y, cw, h, 7, 1.1, bd, 1)
+		ix, cy := x+9, y+h/2
+		if compact {
+			ix = x + 8
+		}
+		c.line(ix, cy-3, ix+10, cy-3, 1.4, tc, 0.95)
+		c.arrow(pt{ix + 12, cy - 3}, 1, 0, 5, tc, 0.95)
+		c.line(ix+12, cy+3, ix+2, cy+3, 1.4, tc, 0.95)
+		c.arrow(pt{ix, cy + 3}, -1, 0, 5, tc, 0.95)
+		c.text(fontBold, chipPx, label, x+iconOff, y+17.3, tc, 1)
+		u.addHit(rect{x, y, cw, h}, actModulePriority, "", 0)
+		x += cw + 8
+	}
+	// Subsystem zoom menu button (opens the /sys-modeled tree, shortcut s).
+	{
+		const label = "SYS"
+		tw := float64(u.fonts.measure(fontBold, chipPx, label))
+		textOff := 21.0
+		cw := tw + 30
+		if compact {
+			textOff = 20.0
+			cw = tw + 27
+		}
+		hov := u.hoveredHit(actSysOpen, "", 0)
+		active := u.subsystem != ""
+		bg := hex("#10192d")
+		bd := pal.Border
+		tc := pal.TextMuted
+		if active {
+			bg = mix(pal.BgBar, pal.Accent, 0.22)
+			bd = mix(pal.BgBar, pal.Accent, 0.80)
+			tc = pal.Text
+		}
+		if hov {
+			bd = pal.Accent
+			tc = pal.White
+			if !active {
+				bg = hex("#16223c")
+			}
+		}
+		c.roundRect(x, y, cw, h, 7, bg, 1)
+		c.roundRectStroke(x, y, cw, h, 7, 1.1, bd, 1)
+		// Small hierarchical tree icon.
+		ix, cy := x+8, y+h/2
+		c.line(ix, cy-5, ix, cy+5, 1.3, tc, 0.95)
+		c.circle(ix, cy-5, 1.7, tc, 0.95)
+		c.line(ix, cy, ix+5, cy, 1.2, tc, 0.85)
+		c.circle(ix+6, cy, 1.7, tc, 0.95)
+		c.line(ix, cy+5, ix+5, cy+5, 1.2, tc, 0.85)
+		c.circle(ix+6, cy+5, 1.7, tc, 0.95)
+		c.text(fontBold, chipPx, label, x+textOff, y+17.3, tc, 1)
+		// Dropdown chevron.
+		cx, cy2 := x+cw-13, y+h/2-1.5
+		c.fillPolygon([]pt{{cx - 3, cy2 - 1.8}, {cx + 3, cy2 - 1.8}, {cx, cy2 + 2.0}}, tc, 0.9)
+		u.addHit(rect{x, y, cw, h}, actSysOpen, "", 0)
+		x += cw + 10
+	}
 	// Flow lens segmented control.
 	const flowPx = 11
 	segs := []struct {
@@ -998,7 +1202,11 @@ func (u *UI) drawToolbar(c *canvas) {
 	total := 0.0
 	ws := make([]float64, len(segs))
 	for i, s := range segs {
-		ws[i] = float64(u.fonts.measure(fontBold, flowPx, s.label)) + 20
+		pad := 20.0
+		if compact {
+			pad = 14.0
+		}
+		ws[i] = float64(u.fonts.measure(fontBold, flowPx, s.label)) + pad
 		total += ws[i]
 	}
 	c.roundRect(x, y, total, h, 7, hex("#10192d"), 1)
@@ -1057,14 +1265,14 @@ func (u *UI) drawToolbar(c *canvas) {
 			// Match count.
 			cnt := fmt.Sprintf("%d", len(u.searchMatches))
 			if len(u.searchMatches) > 0 {
-				cur := u.searchIdx
-				if cur > len(u.searchMatches) {
-					cur = len(u.searchMatches)
-				}
-				if cur > 0 && !u.searchFocused {
-					cnt = fmt.Sprintf("%d/%d", cur, len(u.searchMatches))
-				} else {
+				if u.searchFocused {
 					cnt = fmt.Sprintf("%d match%s", len(u.searchMatches), plural(len(u.searchMatches)))
+				} else {
+					cur := u.searchSel + 1
+					if cur > len(u.searchMatches) {
+						cur = len(u.searchMatches)
+					}
+					cnt = fmt.Sprintf("%d/%d", cur, len(u.searchMatches))
 				}
 			} else {
 				cnt = "0"
@@ -1100,7 +1308,8 @@ func (u *UI) drawToolbar(c *canvas) {
 				c.fillRect(textX+sw+1, y+6, 1.6, 14, pal.Accent, 1)
 			}
 		}
-		u.addHit(rect{searchX, y, searchW, sh}, actSearchFocus, "", 0)
+		u.searchBox = rect{searchX, y, searchW, sh}
+		u.addHit(u.searchBox, actSearchFocus, "", 0)
 	}
 	// Zoom control cluster.
 	zx := zStart
@@ -1179,7 +1388,7 @@ type footerLayout struct {
 func (u *UI) footerGeometry(W float64) footerLayout {
 	fl := footerLayout{
 		y:        float64(u.height) - footerH,
-		hints:    "click object · u/d walk · i isolate · l linked · scroll zoom · drag pan · ? help",
+		hints:    "click object · u/d walk · i isolate · l linked · m driver · s systems · scroll zoom · drag pan · ? help",
 		trackW:   112.0,
 		valueW:   44.0,
 		baseline: float64(u.height) - footerH + 21.5,
@@ -1225,8 +1434,13 @@ func (u *UI) drawFooter(c *canvas) {
 		maxW = 80
 	}
 	c.circle(17, y+footerH/2, 3.0, pal.Accent, 1)
+	fullStatus := status
 	status = u.fonts.fit(fontRegular, 11, status, maxW-14)
 	c.text(fontRegular, 11, status, 26, fg.baseline, col, 1)
+	if fullStatus != "" {
+		u.addHit(rect{8, y + 3, math.Max(80, fg.sliderLeft-18), footerH - 6}, actNone, "", 0,
+			tooltip{title: "Status", body: fullStatus})
+	}
 
 	// Spacing slider: label, track, knob and current value.
 	hover := u.hoveredHit(actSpacing, "", 0) || u.draggingSlider
@@ -1374,16 +1588,31 @@ func (u *UI) drawInspector(c *canvas) {
 	u.flowButton(c, rect{x0, btnY, btnW, btnH}, "▲ Upstream", upN, actUp, true)
 	u.flowButton(c, rect{x0 + btnW + btnGap, btnY, btnW, btnH}, "▼ Downstream", downN, actDown, false)
 	isoY := btnY + btnH + 8
-	isoH := 30.0
-	u.isolateButton(c, rect{x0, isoY, w, isoH})
+	isoH := 54.0
+	u.isolationSlider(c, rect{x0, isoY, w, isoH})
 	curY = isoY + isoH + 8
 	// Flow note.
 	note := "flow lens: " + u.flow + "  ·  click a flow row or use u / d to walk"
-	if u.isolate && u.linked {
-		cnt := u.isolatedScopeCount()
-		note = fmt.Sprintf("flow lens: %s  ·  isolate + linked: only %d relevant object%s (chips paused)", u.flow, cnt, plural(cnt))
-	} else if u.isolate {
-		note = "flow lens: " + u.flow + "  ·  isolated to direct links (group chips paused)"
+	if u.isolation > isolationOff {
+		mode := isolationLevelShort(u.isolation)
+		if u.linked {
+			mode += " + Linked"
+		}
+		cnt := u.isolationScopeCount()
+		note = fmt.Sprintf("flow lens: %s  ·  isolation: %s  ·  %d object%s (chips paused)", u.flow, mode, cnt, plural(cnt))
+		if u.subsystem != "" {
+			path := u.subsystemPath()
+			if path == "" {
+				path = u.subsystem
+			}
+			note += " · sub " + path
+		}
+	} else if u.subsystem != "" {
+		path := u.subsystemPath()
+		if path == "" {
+			path = u.subsystem
+		}
+		note = fmt.Sprintf("flow lens: %s  ·  subsystem: %s  ·  %d object%s (chips paused)", u.flow, path, u.subsystemObjectCount(), plural(u.subsystemObjectCount()))
 	} else if u.linked {
 		note = fmt.Sprintf("flow lens: %s  ·  linked selector: %d relevant object%s", u.flow, u.relevantCount(), plural(u.relevantCount()))
 	}
@@ -1434,6 +1663,12 @@ func (u *UI) drawInspector(c *canvas) {
 					c.text(fontRegular, 11, ln, x0, vy, pal.Text, 1)
 				}
 				vy += 15.5
+			}
+			rowTop := math.Max(top, scrollTop)
+			rowBot := math.Min(top+it.height, scrollTop+viewH)
+			if rowBot-rowTop >= 8 {
+				u.addHit(rect{x0 - 4, rowTop, w + 8, rowBot - rowTop}, actNone, "", 0,
+					tooltip{title: it.key, body: it.value})
 			}
 		case inspHeading:
 			hy := top + 18
@@ -1504,7 +1739,18 @@ func (u *UI) drawInspector(c *canvas) {
 			}
 			// Hit region clipped to the scroll viewport.
 			hr := rect{rr.X, rowTop, rr.W, rowBot - rowTop}
-			u.addHit(hr, actJump, it.nodeID, 0)
+			tip := u.nodeTooltip(it.node)
+			if it.edge != nil {
+				via := it.edge.Label
+				if via == "" {
+					via = it.edge.Kind
+				}
+				if tip.body != "" {
+					tip.body += "\n"
+				}
+				tip.body += fmt.Sprintf("Via %s [%s] · click to jump.", via, it.edge.Class)
+			}
+			u.addHit(hr, actJump, it.nodeID, 0, tip)
 		}
 	}
 	// Scrollbar.
@@ -1581,57 +1827,100 @@ func (u *UI) flowButton(c *canvas, r rect, label string, count int, act action, 
 	u.addHit(r, act, "", 0)
 }
 
-func (u *UI) isolateButton(c *canvas, r rect) {
-	hov := u.hoveredHit(actIsolate, "", 0)
-	active := u.isolate
-	cnt := u.isolateLinkedCount()
-	unit := "linked"
-	if u.linked {
-		// With Linked enabled, Isolate expands from direct links to the full
-		// relevant closure.
-		cnt = u.relevantCount()
-		unit = "relevant"
-	}
-	bg := hex("#12203a")
-	bd := hex("#2b4166")
-	tc := pal.Text
+// isolationSlider draws the inspector's isolation scale: Off, Related,
+// Direct, Dependencies and Only selected. Clicking or dragging anywhere on the
+// control snaps to the nearest stop.
+func (u *UI) isolationSlider(c *canvas, r rect) {
+	hov := u.hoveredHit(actIsolation, "", 0) || u.draggingIsolation
+	active := u.isolation > isolationOff
+	bg := hex("#0c162a")
+	bd := hex("#26324f")
 	if active {
-		bg = mix(pal.BgPanel, pal.Accent, 0.30)
-		bd = pal.Accent
-		tc = pal.White
+		bg = mix(pal.BgPanel, pal.Accent, 0.10)
+		bd = mix(pal.BgPanel, pal.Accent, 0.62)
 	}
 	if hov {
-		if active {
-			bg = mix(pal.BgPanel, pal.Accent, 0.44)
-		} else {
-			bg = pal.CardHover
-		}
 		bd = pal.Accent
-		tc = pal.White
 	}
 	c.roundRect(r.X, r.Y, r.W, r.H, 8, bg, 1)
 	c.roundRectStroke(r.X, r.Y, r.W, r.H, 8, 1.2, bd, 1)
-	label := "◎  Isolate"
-	if active {
-		label = "◉  Isolate"
+
+	labelCol := pal.TextMuted
+	if active || hov {
+		labelCol = pal.Text
 	}
-	badge := fmt.Sprintf("%d %s", cnt, unit)
+	c.text(fontBold, 9, "ISOLATION", r.X+10, r.Y+16, labelCol, 1)
+
+	val := isolationLevelName(u.isolation)
 	if active {
-		badge = "ON · " + badge
+		if u.isolation != isolationOnly || u.linked {
+			val = fmt.Sprintf("%s · %d", val, u.isolationScopeCount())
+		}
 	}
-	bw := math.Max(34, float64(u.fonts.measure(fontBold, 9, badge))+14)
-	br := rect{r.X + r.W - bw - 6, r.Y + 5, bw, 20}
-	badgeBg := hex("#0c162a")
-	badgeCol := pal.TextMuted
+	val = u.fonts.fit(fontBold, 9, val, int(r.W-84))
+	valCol := pal.TextMuted
 	if active {
-		badgeCol = pal.Accent
+		valCol = pal.Accent
 	}
-	c.roundRect(br.X, br.Y, br.W, br.H, 6, badgeBg, 1)
-	btw := u.fonts.measure(fontBold, 9, badge)
-	c.text(fontBold, 9, badge, br.X+(br.W-float64(btw))/2, br.Y+13.6, badgeCol, 1)
-	lw := int(r.W - bw - 26)
-	c.text(fontBold, 12, u.fonts.fit(fontBold, 12, label, lw), r.X+11, r.Y+r.H/2+4, tc, 1)
-	u.addHit(r, actIsolate, "", 0)
+	if hov {
+		valCol = pal.White
+	}
+	vw := float64(u.fonts.measure(fontBold, 9, val))
+	c.text(fontBold, 9, val, r.X+r.W-10-vw, r.Y+16, valCol, 1)
+
+	x0, x1 := r.X+10, r.X+r.W-10
+	cy := r.Y + 29
+	c.roundRect(x0, cy-2, x1-x0, 4, 2, hex("#1e293b"), 1)
+	t := float64(u.isolation) / float64(isolationOnly)
+	if t < 0 {
+		t = 0
+	}
+	if t > 1 {
+		t = 1
+	}
+	kx := x0 + t*(x1-x0)
+	if active && kx > x0+1 {
+		c.roundRect(x0, cy-2, kx-x0, 4, 2, pal.Accent, 0.95)
+	}
+	for i := isolationOff; i <= isolationOnly; i++ {
+		tx := x0 + float64(i)/float64(isolationOnly)*(x1-x0)
+		dotCol := hex("#3b4a66")
+		if active && i <= u.isolation {
+			dotCol = pal.AccentSoft
+		}
+		if hov {
+			dotCol = mix(dotCol, pal.White, 0.45)
+		}
+		c.circle(tx, cy, 2.1, dotCol, 1)
+		lbl := isolationLevelShort(i)
+		lc := pal.TextDim
+		if i == u.isolation {
+			if active {
+				lc = pal.White
+			} else {
+				lc = pal.TextMuted
+			}
+		}
+		lw := float64(u.fonts.measure(fontRegular, 8, lbl))
+		lx := tx - lw/2
+		if lx < r.X+7 {
+			lx = r.X + 7
+		}
+		if lx+lw > r.X+r.W-7 {
+			lx = r.X + r.W - 7 - lw
+		}
+		c.text(fontRegular, 8, lbl, lx, r.Y+46, lc, 1)
+	}
+	ring := pal.Accent
+	if hov {
+		ring = pal.White
+	}
+	c.circle(kx, cy, 6.4, ring, 1)
+	c.circle(kx, cy, 4.4, pal.BgPanel, 1)
+	c.circle(kx, cy, 2.5, ring, 1)
+
+	u.isolationRect = r
+	u.addHit(r, actIsolation, "", 0)
 }
 
 func (u *UI) buildInspectorItems(n *model.Node, w int) []inspItem {
@@ -1661,7 +1950,7 @@ func (u *UI) buildInspectorItems(n *model.Node, w int) []inspItem {
 		}
 		_ = truncated
 		h := 28 + float64(len(lines))*15.5 + 9
-		items = append(items, inspItem{typ: inspAttr, key: model.AttrDisplayName(k), lines: lines, height: h})
+		items = append(items, inspItem{typ: inspAttr, key: model.AttrDisplayName(k), value: v, lines: lines, height: h})
 	}
 	// Upstream.
 	up := u.g.Upstream(n.ID, u.flow)
@@ -1687,13 +1976,319 @@ func (u *UI) buildInspectorItems(n *model.Node, w int) []inspItem {
 	return items
 }
 
+// ---- tooltips ----
+
+// drawTooltip renders the hover tooltip near the pointer, clamped inside the
+// window. Tooltips are drawn last so they sit above the canvas, inspector and
+// controls; they are suppressed while dragging or while the help overlay is
+// open (see activeTooltip).
+// drawSearchDropdown paints the search results menu below the search field
+// when several objects match. Rows are clickable and tooltips reuse the object
+// tooltip plus a match hint.
+func (u *UI) drawSearchDropdown(c *canvas) {
+	matches := u.searchMatches
+	if len(matches) <= 1 || u.searchBox.W <= 0 {
+		return
+	}
+	u.ensureSearchSelVisible()
+	W := float64(u.width)
+	const headerH = 30.0
+	const rowH = 36.0
+	visible := searchDropMaxRows
+	if visible > len(matches) {
+		visible = len(matches)
+	}
+	off := u.searchDropOffset
+	if off < 0 {
+		off = 0
+	}
+	if off+visible > len(matches) {
+		off = len(matches) - visible
+	}
+	if off < 0 {
+		off = 0
+	}
+	// Keep the selected row in the computed slice.
+	if u.searchSel < off {
+		off = u.searchSel
+	}
+	if u.searchSel >= off+visible {
+		off = u.searchSel - visible + 1
+	}
+
+	width := math.Max(u.searchBox.W, 386)
+	if width > 460 {
+		width = 460
+	}
+	if maxW := W - 16; width > maxW {
+		width = maxW
+	}
+	x := u.searchBox.X + u.searchBox.W - width
+	if x < 8 {
+		x = 8
+	}
+	if x+width > W-8 {
+		x = W - 8 - width
+	}
+	y := u.searchBox.Y + u.searchBox.H + 6
+	cardH := 8 + headerH + float64(visible)*rowH + 8
+	card := rect{x, y, width, cardH}
+	u.searchDropRect = card
+
+	c.roundRect(card.X+4, card.Y+6, card.W, card.H, 12, pal.Black, 0.42)
+	c.roundRect(card.X, card.Y, card.W, card.H, 12, hex("#101a30"), 0.995)
+	c.roundRectStroke(card.X, card.Y, card.W, card.H, 12, 1.3, pal.BorderStrong, 1)
+	u.addHit(card, actNone, "", 0, tooltip{
+		title: "Search results",
+		body:  "Choose one of the matching objects with ↑↓/PgUp/PgDn and Enter, click a row, or scroll with the mouse wheel. Esc clears the search.",
+	})
+
+	// Header: match count / range and key hints.
+	title := fmt.Sprintf("%d match%s", len(matches), plural(len(matches)))
+	if len(matches) > visible {
+		title = fmt.Sprintf("%d matches · %d–%d", len(matches), off+1, off+visible)
+	}
+	c.text(fontBold, 11, u.fonts.fit(fontBold, 11, title, int(width-24)), x+12, y+20, pal.Text, 1)
+	hint := "↑↓ move · Enter select · Esc clear"
+	if len(matches) > visible {
+		hint = "↑↓/PgUp PgDn · Enter select"
+	}
+	hw := u.fonts.measure(fontRegular, 9, hint)
+	if float64(hw)+float64(u.fonts.measure(fontBold, 11, title))+32 <= width {
+		c.text(fontRegular, 9, hint, x+width-10-float64(hw), y+20, pal.TextDim, 1)
+	}
+	c.fillRect(x+8, y+headerH-1, width-16, 1, pal.Border, 0.9)
+
+	for i := 0; i < visible; i++ {
+		idx := off + i
+		if idx >= len(matches) {
+			break
+		}
+		n := matches[idx]
+		ry := y + 8 + headerH + float64(i)*rowH
+		rr := rect{x + 5, ry, width - 10, rowH - 2}
+		sel := idx == u.searchSel
+		hov := u.hoveredHit(actSearchResult, "", idx)
+		bg := hex("#0f182c")
+		bd := pal.Border
+		if hov {
+			bg = pal.CardHover
+			bd = pal.BorderStrong
+		}
+		if sel {
+			bg = pal.CardSel
+			bd = pal.Selected
+		}
+		c.roundRect(rr.X, rr.Y, rr.W, rr.H, 7, bg, 1)
+		if sel || hov {
+			c.roundRectStroke(rr.X, rr.Y, rr.W, rr.H, 7, 1.1, bd, 1)
+		}
+		// Kind tile.
+		gcol := groupColor(n.Group)
+		tile := 22.0
+		tx, ty := rr.X+7, rr.Y+(rr.H-tile)/2
+		c.roundRect(tx, ty, tile, tile, 5, mix(bg, gcol, 0.26), 1)
+		c.roundRectStroke(tx, ty, tile, tile, 5, 1, mix(bg, gcol, 0.82), 0.95)
+		code := kindCode(n.Kind)
+		fpx := 7
+		if len(code) == 2 {
+			fpx = 8
+		} else if len(code) == 1 {
+			fpx = 9
+		}
+		cw := u.fonts.measure(fontBold, fpx, code)
+		c.text(fontBold, fpx, code, tx+(tile-float64(cw))/2, ty+tile/2+float64(fpx)*0.36, mix(gcol, pal.White, 0.4), 1)
+		// Label + id/group summary.
+		tx2 := tx + tile + 8
+		textW := int(rr.X + rr.W - tx2 - 8)
+		if textW < 20 {
+			textW = 20
+		}
+		if sel {
+			c.text(fontBold, 11, u.fonts.fit(fontBold, 11, n.Label, textW), tx2, rr.Y+15, pal.White, 1)
+		} else {
+			c.text(fontBold, 11, u.fonts.fit(fontBold, 11, n.Label, textW), tx2, rr.Y+15, pal.Text, 1)
+		}
+		sub := n.Kind + " · " + model.GroupTitles[n.Group] + " · " + n.ID
+		c.text(fontRegular, 9, u.fonts.fit(fontRegular, 9, sub, textW), tx2, rr.Y+27, pal.TextMuted, 1)
+		u.addHit(rr, actSearchResult, "", idx)
+	}
+
+	// Scrollbar when more matches exist than rows.
+	if len(matches) > visible {
+		trackX := x + width - 8
+		trackY := y + 8 + headerH + 2
+		trackH := cardH - headerH - 16
+		c.roundRect(trackX, trackY, 3, trackH, 1.5, hex("#1c2740"), 1)
+		thumbH := math.Max(22, trackH*float64(visible)/float64(len(matches)))
+		maxOff := len(matches) - visible
+		thumbY := trackY
+		if maxOff > 0 {
+			thumbY += (trackH - thumbH) * float64(off) / float64(maxOff)
+		}
+		c.roundRect(trackX, thumbY, 3, thumbH, 1.5, pal.BorderStrong, 1)
+	}
+}
+
+// drawContextMenu paints the right-click object actions menu and registers
+// its backdrop/row hit regions.
+func (u *UI) drawContextMenu(c *canvas) {
+	n := u.g.Node(u.contextNode)
+	if n == nil {
+		u.closeContextMenu()
+		return
+	}
+	items := u.contextItems()
+	W, H := float64(u.width), float64(u.height)
+	u.addHit(rect{0, 0, W, H}, actContextClose, "", 0)
+	const rowH = 28.0
+	const headerH = 38.0
+	const width = 242.0
+	h := headerH + float64(len(items))*rowH + 8
+	x, y := u.contextX, u.contextY
+	if x+width > W-8 {
+		x = W - 8 - width
+	}
+	if x < 8 {
+		x = 8
+	}
+	if y+h > H-8 {
+		y = H - 8 - h
+	}
+	if y < 8 {
+		y = 8
+	}
+	card := rect{x, y, width, h}
+	u.contextBox = card
+	c.roundRect(card.X+4, card.Y+6, card.W, card.H, 12, pal.Black, 0.45)
+	c.roundRect(card.X, card.Y, card.W, card.H, 12, hex("#101a30"), 0.995)
+	c.roundRectStroke(card.X, card.Y, card.W, card.H, 12, 1.3, pal.BorderStrong, 1)
+	u.addHit(card, actNone, "", 0, tooltip{
+		title: "Actions for " + n.Label,
+		body:  "Right-click an object to open this menu. Choose an action below, click outside or press Esc to close.",
+	})
+	gcol := groupColor(n.Group)
+	c.roundRect(x+12, y+12, 22, 22, 6, mix(pal.BgPanel, gcol, 0.25), 1)
+	c.roundRectStroke(x+12, y+12, 22, 22, 6, 1, mix(pal.BgPanel, gcol, 0.85), 1)
+	code := kindCode(n.Kind)
+	fpx := 7
+	if len(code) == 2 {
+		fpx = 8
+	} else if len(code) == 1 {
+		fpx = 9
+	}
+	cw := u.fonts.measure(fontBold, fpx, code)
+	c.text(fontBold, fpx, code, x+12+(22-float64(cw))/2, y+12+11+float64(fpx)*0.36, mix(gcol, pal.White, 0.4), 1)
+	c.text(fontBold, 12, u.fonts.fit(fontBold, 12, n.Label, int(width-58)), x+42, y+20, pal.White, 1)
+	c.text(fontRegular, 9, u.fonts.fit(fontRegular, 9, n.Kind+" · "+model.GroupTitles[n.Group]+" · id "+n.ID, int(width-58)), x+42, y+32, pal.TextMuted, 1)
+	c.fillRect(x+8, y+headerH-2, width-16, 1, pal.Border, 0.9)
+	for i, it := range items {
+		ry := y + headerH + float64(i)*rowH
+		rr := rect{x + 5, ry, width - 10, rowH - 2}
+		hov := u.hoveredHit(actContextAction, it.arg, 0)
+		bg := pal.BgPanel
+		bd := pal.Border
+		tc := pal.Text
+		if hov {
+			bg = pal.CardHover
+			bd = pal.BorderStrong
+			tc = pal.White
+		}
+		c.roundRect(rr.X, rr.Y, rr.W, rr.H, 6, bg, 0.92)
+		if hov {
+			c.roundRectStroke(rr.X, rr.Y, rr.W, rr.H, 6, 1.1, bd, 1)
+		}
+		c.text(fontRegular, 11, u.fonts.fit(fontRegular, 11, it.label, int(rr.W-18)), rr.X+9, rr.Y+17, tc, 1)
+		u.addHit(rr, actContextAction, it.arg, 0, it.tip)
+	}
+}
+
+func (u *UI) drawTooltip(c *canvas) {
+	tip := u.activeTooltip()
+	if tip.title == "" && tip.body == "" {
+		return
+	}
+	W, H := float64(u.width), float64(u.height)
+	maxW := math.Min(340, W-24)
+	if maxW < 140 {
+		return
+	}
+	title := tip.title
+	if title == "" {
+		title = "Info"
+	}
+	title = u.fonts.fit(fontBold, 11, title, int(maxW-20))
+	const lineH = 15.0
+	var lines []string
+	for _, raw := range strings.Split(tip.body, "\n") {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			if len(lines) > 0 && lines[len(lines)-1] != "" {
+				lines = append(lines, "")
+			}
+			continue
+		}
+		lines = append(lines, u.fonts.wrap(fontRegular, 11, raw, int(maxW-20))...)
+	}
+	for len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	tw := float64(u.fonts.measure(fontBold, 11, title))
+	bodyW := 0.0
+	for _, ln := range lines {
+		if w := float64(u.fonts.measure(fontRegular, 11, ln)); w > bodyW {
+			bodyW = w
+		}
+	}
+	contentW := math.Max(tw, bodyW)
+	w := math.Min(maxW, contentW+20)
+	if w < 96 {
+		w = 96
+	}
+	titleBlock := 16.0
+	if len(lines) == 0 {
+		titleBlock = 12
+	}
+	h := 10 + titleBlock + float64(len(lines))*lineH + 8
+	if h > H-16 {
+		h = H - 16
+	}
+	x := u.lastMouseX + 16
+	y := u.lastMouseY + 18
+	if x+w > W-8 {
+		x = u.lastMouseX - w - 12
+	}
+	if x < 8 {
+		x = 8
+	}
+	if y+h > H-8 {
+		y = u.lastMouseY - h - 12
+	}
+	if y < 8 {
+		y = 8
+	}
+	// Soft shadow, body and accent edge.
+	c.roundRect(x+3, y+4, w, h, 10, pal.Black, 0.42)
+	c.roundRect(x, y, w, h, 10, hex("#101c34"), 0.995)
+	c.roundRectStroke(x, y, w, h, 10, 1.2, pal.BorderStrong, 1)
+	c.roundRect(x+10, y+7, 24, 2.4, 1.2, pal.Accent, 1)
+	c.text(fontBold, 11, title, x+10, y+24, pal.Text, 1)
+	ly := y + 42
+	for _, ln := range lines {
+		if ln != "" {
+			c.text(fontRegular, 11, ln, x+10, ly, pal.TextMuted, 1)
+		}
+		ly += lineH
+	}
+}
+
 // ---- help overlay ----
 
 func (u *UI) drawHelp(c *canvas) {
 	W, H := float64(u.width), float64(u.height)
 	c.fillRect(0, 0, W, H, hex("#030712"), 0.62)
-	cardW := math.Min(800, W-80)
-	cardH := math.Min(620, H-70)
+	cardW := math.Min(820, W-80)
+	cardH := math.Min(820, H-70)
 	if cardW < 420 {
 		cardW = W - 24
 	}
@@ -1727,12 +2322,14 @@ func (u *UI) drawHelp(c *canvas) {
 	}
 	blocks := []block{
 		{"NAVIGATE & INSPECT", pal.Accent, []string{
-			"Click any object, neighbour row, breadcrumb segment or toolbar chip — every object is clickable.",
+			"Click any object, neighbour, breadcrumb or toolbar chip — click again to deselect; right-click an object for actions (center, walk, isolate, Linked, export view).",
+			"Hover any card, chip, button, slider, attribute, breadcrumb segment or status line for a tooltip.",
 			"u / d   walk upstream / downstream. One neighbour jumps directly; several open a chooser (↑↓ + Enter).",
-			"Backspace / ‹ Back   history.   /   search: type to highlight, Enter jumps to the next match.",
+			"Backspace / ‹ Back   history.   /   search: type to highlight; multiple matches open a dropdown (↑↓/PgUp PgDn, Enter or click selects one; Esc clears).",
 			"Drag the canvas to pan. Scroll to zoom at the pointer. + / − zoom, 0 or Fit = whole-map overview.",
-			"Drag the footer Spacing slider to tighten or spread the map (0.40×–2.50×, default 1.60×); [ / ] step it, backslash resets to 1.60×.",
-			"f cycle flow lens (All → Data → Info)   ·   i Isolate (only linked; +l = full relevant closure)   ·   l Linked selector   ·   a aliases   ·   r rescan   ·   e export   ·   ? help   ·   q quit.",
+			"Drag Spacing to tighten/spread (0.40×–2.50× base, default 1.60×; dense tiers auto-expand); [ / ] step, \\ resets.",
+			"f cycle flow lens (All → Data → Info)   ·   i toggle isolation (Off ↔ last stop)   ·   l Linked selector   ·   a aliases   ·   r rescan   ·   e export   ·   ? help   ·   q quit.",
+			"s open the subsystem zoom tree (/sys-modeled /sys/bus, /sys/class, /sys/block, /sys/fs, /sys/firmware, /sys/module, /dev). ↑↓ move, ←→ expand/collapse, Enter zooms, Esc/click the pill exits.",
 		}},
 		{"UPSTREAM  ←  where it comes from", pal.Accent, []string{
 			"Hardware and physical ports, backing disks/partitions/members, lower interfaces, module dependencies,",
@@ -1744,15 +2341,19 @@ func (u *UI) drawHelp(c *canvas) {
 		}},
 		{"EDGES & GROUPS", pal.InfoEdge, []string{
 			"Solid lines = data / logical flows.   Dashed pink lines = informational alias flows (alias → target).",
-			"HW = PCI/USB/DRM/input/chardevs · Storage = disks, partitions, LVM, DM, MD · Net = interfaces, IPs, routes.",
-			"TTY = serial ports, consoles, PTYs · FS = all filesystems, mounts, swaps · Audio = ALSA, PipeWire, PulseAudio, JACK.",
-			"Mods = kernel modules plus the devices they provide to · Aliases = every name mapping to an object.",
+			"HW = PCI/USB/DRM/input/chardevs · Boot = BIOS/UEFI, system/board/chassis, EFI entries, GRUB/systemd-boot, kernels.",
+			"Storage = disks, partitions, LVM, DM, MD · Net = interfaces, IPs, routes · TTY = serial, consoles, PTYs.",
+			"FS = filesystems, mounts, swaps · Audio = ALSA, PipeWire, PulseAudio, JACK · Services = systemd units · Mods = driver modules (PCI→MOD→ALSA) · Aliases = names (only visible targets, or all in Aliases-only view).",
 		}},
 		{"TIPS", pal.Warning, []string{
-			"i, the Isolate toolbar chip or the inspector 'Isolate' button shows ONLY the selected object and its linked objects. l or the 'Linked' chip keeps the selected object and ALL objects relevant to it (its full upstream + downstream closure) visible even when their group chips are off — unrelated disabled groups stay hidden. They combine: Isolate + Linked shows ONLY the full relevant closure, ignoring group chips. i, l and Esc toggle these modes.",
+			"Drag the inspector ISOLATION slider: Off → Related (full closure) → Direct (direct links) → Deps (backing data chain: filesystem, devices, buses, modules — module links stay logical→driver→hardware even in MOD→HW; no parent mounts, submounts or aliases) → Only selected. i toggles Off ↔ last stop; Esc turns isolation off. Group chips pause while isolated.",
+			"l / 'Linked' keeps the selected object and ALL relevant objects visible even when group chips are off. It is additive to isolation: Direct + Linked shows the full closure, ignoring group chips.",
+			"Example: isolate a mount at Deps to see only the devices it depends on, the PCI/USB ports they connect through, and the modules/drivers — not the parent mount or submounts.",
+			"Boot & BIOS: select BIOS/System or the Boot group chip to explore firmware, EFI entries, GRUB/systemd-boot and kernels. dmidecode needs sudo/root for full SMBIOS details; the Boot nodes flag limited access.",
+			"Driver modules sit between physical hardware and logical device nodes: PCI → snd_hda_intel → ALSA card, USB → usb_storage → sd_mod → disk. The toolbar HW→MOD button, m key or --flip-module-chain flips this to logical → driver → hardware.",
 			"Select / (root mount) and press d to follow storage downstream, or u to climb back to the physical port.",
 			"Click an alias (ID tile) and press d to resolve it; press u on a disk to see every name that refers to it.",
-			"Export writes text, JSON (Graphviz/Mermaid) DOT and Mermaid files into ./wire-export.",
+			"Export (e) writes the full graph and Export view / Shift+E writes only visible objects as wire-view.* into ./wire-export/.",
 		}},
 	}
 	curY := y + 86

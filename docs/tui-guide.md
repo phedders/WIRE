@@ -8,10 +8,14 @@ needing a display server — useful locally, in tmux, or over SSH.
 wire tui
 wire tui --no-aliases
 wire tui --root /mnt/target --no-commands --timeout 3
+wire tui --no-settings
 ```
 
-Flags: `--no-aliases`, `--root DIR`, `--no-commands`, `--timeout SECONDS`.
-The alternate screen is used; `q` or `Ctrl+C` exits and restores the terminal.
+Flags: `--no-aliases`, `--root DIR`, `--no-commands`, `--flip-module-chain`,
+`--timeout SECONDS`, `--no-settings`. `--flip-module-chain` starts with reversed module-provides
+edges (default hardware → driver → logical; flipped logical → driver →
+hardware), and `m` flips the live graph in either direction. The alternate
+screen is used; `q` or `Ctrl+C` exits and restores the terminal.
 
 The TUI needs at least **70×16** terminal cells. Below that it displays a resize
 message instead of the UI.
@@ -21,13 +25,16 @@ message instead of the UI.
 ## Contents
 
 - [Layout](#layout)
+- [Mouse support](#mouse-support)
 - [Views (tabs)](#views-tabs)
 - [Key reference](#key-reference)
 - [Navigation and chooser](#navigation-and-chooser)
 - [Search and filtering](#search-and-filtering)
-- [Linked and Isolate](#linked-and-isolate)
+- [Linked and isolation](#linked-and-isolation)
+- [Subsystem zoom and driver priority](#subsystem-zoom-and-driver-priority)
 - [Flow lenses and trail](#flow-lenses-and-trail)
 - [Export and refresh](#export-and-refresh)
+- [Persistent settings](#persistent-settings)
 - [Differences from the GUI](#differences-from-the-gui)
 
 ## Layout
@@ -35,20 +42,22 @@ message instead of the UI.
 - **Header line 1** — `WIRE TUI`, hostname, kernel, object/flow counts,
   root/non-root and collection time.
 - **Header line 2** — numbered view tabs with object counts:
-  `1 All`, `2 Storage`, `3 Network`, `4 TTY`, `5 Filesystems`, `6 Audio`,
-  `7 Hardware`, `8 Modules`, `9 Aliases`.
+  `1 All`, `2 Storage`, `3 Net`, `4 TTY`, `5 Filesystems`, `6 Audio`,
+  `7 HW`, `8 Modules`, `9 Aliases`, `0 Boot`.
 - **Context line** — active flow lens (`flow: all|data|info`), alias visibility
-  (`aliases: on|off`), and mode indicator (`isolate: N linked`,
-  `linked: N relevant`, `isolate+linked: N relevant`). During search it shows the
-  query and match count; during a chooser it shows the chooser hint.
+  (`aliases: on|off`), driver priority (`HW→MOD` or amber `MOD→HW`), active
+  subsystem zoom (`sys: /sys/...`), and mode indicator (`isolate: <stop> · N
+  objects`, `linked: N relevant`, `isolate+linked: <stop> · N relevant`). During
+  search it shows the query and match count; during a chooser or the subsystem
+  tree it shows the relevant key hint.
 - **Left pane** — the object list, sorted by group, then kind order, then label
   and ID. The title shows the active view/count, or the focus mode, selected
   label and count. The selected row is highlighted with `▸`.
 - **Right pane** — normally the inspector for the selected object: kind glyph,
   label, status badge, kind/group/ID, title/subtitle, and wrapped attributes
-  with upstream/downstream flow lists. It scrolls with `PgUp`/`PgDn` and shows
-  a scroll position line. In help or chooser mode it shows that overlay
-  instead.
+  with upstream/downstream flow lists. It scrolls with `Shift+↑`/`Shift+↓`,
+  `Ctrl+↑`/`Ctrl+↓` or `Ctrl+PgUp`/`Ctrl+PgDn` and shows a scroll position line.
+  In help, chooser or subsystem-tree (`sys`) mode it shows that overlay instead.
 - **Footer** — a line of key hints and a second line with the current status
   message, or the selected object's **trail** when there is no status.
 
@@ -56,29 +65,68 @@ The initial selection is the `/` mount when present, otherwise the first
 visible object. The initial view is **All** with aliases shown unless
 `--no-aliases` was passed.
 
+## Mouse support
+
+Mouse reporting is enabled (click + wheel + drag-motion tracking, no hover
+noise). TUI mouse actions mirror the keyboard:
+
+| Area / mode | Mouse action |
+|---|---|
+| Header tab bar | Click a tab to switch views (same guards as digit keys while Linked/isolation/subsystem zoom is active) |
+| Object list | Click a visible row to select that object; wheel moves the selection by 3 rows |
+| Detail pane | Wheel scrolls the detail/inspector by 3 lines (same range status as keyboard paging) |
+| Chooser | Click a row to jump to that neighbour; wheel moves the highlight |
+| Subsystem tree (`s`) | Click a row label to zoom to that branch; click the `▸`/`▾` twisty to expand/collapse; wheel moves the tree cursor by 3 rows |
+| Help (`?`) | Any click closes the help overlay |
+
+Clicking an object row while in search mode leaves search input mode but keeps
+the active query filter. Clicks in the linked/isolation/chooser/subsystem modes
+re-centre their scope around the chosen object just like keyboard navigation.
+Terminals must forward mouse events (Bubble Tea enables xterm mouse reporting;
+most modern terminals including tmux do).
+
 ## Views (tabs)
 
 | Key | View | Contents |
 |---|---|---|
 | `1` | All | Every group |
 | `2` | Storage | Disks, partitions, LVM, DM, MD, loop, zram |
-| `3` | Network | Interfaces, addresses, routes, veth peers, namespaces |
+| `3` | Net | Interfaces, addresses, routes, veth peers, namespaces |
 | `4` | TTY | Serial ports, consoles, PTYs |
 | `5` | Filesystems | Filesystems, mounts, swaps |
 | `6` | Audio | ALSA, PipeWire, PulseAudio, JACK, Bluetooth audio |
-| `7` | Hardware | PCI, USB, platform, class devices, char devices |
+| `7` | HW | PCI, USB, platform, class devices, char devices |
 | `8` | Modules | Loaded kernel modules |
-| `9` | Aliases | Naming/alias nodes (automatically enables alias visibility) |
+| `9` | Aliases | Standalone naming index of every alias (automatically enables alias visibility) |
+| `0` | Boot | BIOS/system/baseboard/chassis, UEFI/Legacy mode, EFI entries, bootloaders/menu entries, kernels |
+| — (Tab) | Services | systemd units: services, sockets, timers, targets, mount units, … |
 
 `Tab` and `Shift+Tab` cycle through the views in the same order. Selecting the
 Aliases view turns alias visibility on; toggling aliases off while on that tab
-returns to the All view.
+returns to the All view. **Services** has no digit key (`1`–`9`, `0` stay
+assigned to the original ten views); use `Tab`/`Shift+Tab` or click its tab.
+
+On non-Aliases views, an alias is listed only when its target is visible under
+the active tab (following alias chains to a visible target). For example, on
+the Storage view the aliases of visible disks/partitions appear, but aliases of
+hidden hardware/char controllers do not. The **Aliases** tab itself is the
+standalone naming index and shows every alias without requiring its target
+group. Isolation and Linked scopes are unaffected (their closure decides what
+is listed).
+
+The **Boot** view shows DMI nodes with an amber `● limited` status when
+`dmidecode` could not read the SMBIOS tables; the detail pane lists the
+`Access` and `Notice` attributes telling you to run with sudo/root for full
+BIOS/system/board/chassis details.
 
 While **Linked** or **Isolate** is active, view tabs, digits, alias toggle and
 search are bypassed and reserved: pressing them shows a status hint instead
 (`Linked/Isolate is on — press l or i to exit before …`). The previous view and
 alias setting remain intact to apply again when the focus mode ends. (Turning
 Linked on clears an active search query; Isolate leaves the query untouched.)
+While a **subsystem zoom** is active, view tabs and the alias toggle are
+similarly suspended (digits/`a` show a hint); search still narrows the objects
+inside the selected subsystem.
 
 ## Key reference
 
@@ -86,32 +134,48 @@ Linked on clears an active search query; Isolate leaves the query untouched.)
 |---|---|
 | `↑`/`↓`, `j`/`k` | Move selection in the list |
 | `Home` / `End` | First / last object |
-| `PgUp` / `PgDn` | Scroll the detail pane |
+| `PgUp` / `PgDn` | Page the **object list** up / down (moves selection by one visible page) |
+| `Shift+↑` / `Shift+↓`, `Ctrl+↑` / `Ctrl+↓`, `Ctrl+PgUp` / `Ctrl+PgDn` | Scroll the detail/inspector pane by half a page |
 | `u` / `d` | Walk upstream / downstream (chooser if several, direct jump if one) |
-| `Enter` | In chooser: choose highlighted neighbour; in search: accept filter and select first match |
-| `Esc` | Close help/chooser; clear search; otherwise exit Linked, then Isolate |
+| `Enter` | In chooser: choose highlighted neighbour; in search: accept filter and select first match; in the subsystem tree: zoom to the highlighted branch |
+| `Esc` | Close help/chooser/subsystem tree; clear search; otherwise exit isolation, then subsystem zoom, then Linked |
+| `m` | Flip **driver priority** live: hardware → module → logical ↔ logical → module → hardware (re-ranks the graph) |
+| `s` | Open the `/sys`-modeled **subsystem zoom tree** (same tree as the GUI) |
 | `Backspace` | Back in walk history |
 | `Tab` / `Shift+Tab` | Cycle views |
-| `1` … `9` | Jump to view (see table above) |
+| `1` … `9`, `0` | Jump to view (`0` = Boot & BIOS; see table above) |
 | `/` | Enter search/filter mode |
 | `Ctrl+U` | In search: clear the query; `Ctrl+C` always quits |
 | `f` | Cycle flow lens All → Data → Info |
-| `i` | Toggle **Isolate** (combines with `l`) |
-| `l` | Toggle **Linked** selector (combines with `i`) |
+| `i` | Toggle **isolation** Off ↔ the last stop (default **Direct**); combines with `l` |
+| `I` | Cycle the isolation stop: Related → Direct → Dependencies → Only selected → Related |
+| `l` | Toggle **Linked** selector (combines with isolation) |
 | `a` | Show/hide aliases (naming group) |
 | `r` | Rescan the system in place |
-| `e` | Export text/JSON/DOT/Mermaid to `./wire-export/` |
-| `?` | Help overlay (any key closes) |
+| `e` | Export full graph (text/JSON/DOT/Mermaid) to `./wire-export/` |
+| `E` / `Shift+E` | Export the currently visible list's subset as `wire-view.*` |
+| `?` | Help overlay (scroll with `↑↓`/`j`/`k`/`PgUp`/`PgDn`/`Home`/`End`; any other key closes) |
 | `q` | Quit |
 
 ## Navigation and chooser
 
+- `↑`/`↓` (or `j`/`k`) move one object; `PgUp`/`PgDn` move by a full visible
+  page of the object list and keep the selection on the new page (`Home`/`End`
+  jump to the first/last object). When the list is already at the first/last
+  object the status line says so.
+- The detail/inspector pane scrolls independently with `Shift+↑`/`Shift+↓`,
+  `Ctrl+↑`/`Ctrl+↓` or `Ctrl+PgUp`/`Ctrl+PgDn`. Its last row shows the visible
+  line range and a reminder (`── Shift+↑↓ / Ctrl+PgUp/Dn ── 1–34 / 37`). If the
+  detail fits on one page the status line says there is nothing to scroll;
+  at the top/bottom it reports `Top of detail pane` / `End of detail pane`.
+  Detail scrolling also works while in search mode.
 - `u` opens the **upstream** chooser from the selected object in the active flow
   lens; `d` opens the **downstream** chooser.
 - If there are no neighbours, the status line explains that and suggests trying
   another flow lens. If there is exactly one, WIRE jumps directly to it.
 - With several neighbours, the right pane becomes a chooser:
   - `↑`/`↓` or `k`/`j` move the highlight;
+  - `PgUp`/`PgDn` move five rows at a time;
   - `Home`/`End` jump to the ends;
   - `Enter` moves to the highlighted neighbour;
   - `Esc` or `q` cancels.
@@ -129,46 +193,133 @@ Linked on clears an active search query; Isolate leaves the query untouched.)
   device paths, IPs, mountpoints, routes, module names, …).
 - The context line shows the query, a cursor and `(N matches)`; the list title
   shows the filter and count.
-- `Enter` keeps the filter active, selects the first match and leaves search
-  mode. `Backspace` deletes characters. `Esc` leaves search and clears the
-  query. `Ctrl+U` clears the query while staying in search mode.
+- `↑`/`↓`, `Home`/`End`, `PgUp`/`PgDn` move the list selection through the
+  filtered results while the query stays editable. `Enter` keeps the filter
+  active, selects the highlighted match and leaves search mode. `Backspace`
+  deletes characters. `Esc` leaves search and clears the query. `Ctrl+U` clears
+  the query while staying in search mode.
 - With a filter active, normal-mode `Esc` clears it first.
 - Search is bypassed while Linked or Isolate is active; exit those modes to use
-  it again.
+  it again. With a subsystem zoom active, search filters only objects inside
+  that branch (selecting a branch clears an older query).
 
-## Linked and Isolate
+## Linked and isolation
 
-The TUI's `l` and `i` toggles are independent and can both be on.
+The TUI exposes the same four isolation stops as the GUI, plus Off, and they
+combine with Linked additively.
 
-| Linked | Isolate | TUI list |
+![WIRE TUI isolation at the Dependencies stop on the root mount](screenshots/tui-isolation.png)
+
+| Isolation stop | TUI list (Linked off) |
+|---|---|
+| **Off** | Current tab, alias setting and search filter |
+| **Related** | Selected object plus its full relevant closure in the active flow lens |
+| **Direct** (default) | Selected object plus its direct upstream/downstream neighbours in the active flow lens |
+| **Dependencies** | Selected object plus its backing **data-only** dependency chain: filesystem, devices, buses and driver modules; parent-mount/namespace containment and aliases are skipped. Module-provides links follow logical → driver → hardware in both HW→MOD and MOD→HW priority, so modules/hardware stay visible after `m`. The active flow lens is ignored. |
+| **Only selected** | Selected object only |
+
+| Linked | Isolation | TUI list |
 |---|---|---|
 | off | off | Current tab, alias setting and search filter |
-| on | off | Selected object plus its full relevant closure (a focused list; filters bypassed) |
-| off | on | Selected object plus its direct linked neighbours only (filters bypassed) |
-| on | on | Selected object plus its full relevant closure (filters bypassed) |
+| on | off | Selected object plus its full relevant closure (focused list; filters bypassed) |
+| off | on | Selected stop's scope only (filters bypassed) |
+| on | on | Full relevant closure unioned into the stop (filters bypassed) |
 
 Details:
 
-- **Linked (`l`)** clears any active search and shows exactly the closure:
-  every object reachable by repeatedly following outgoing edges downstream,
-  every object reachable by repeatedly following incoming edges upstream, plus
-  the selected object, all in the active flow lens. The header shows
-  `linked: N relevant` and the list title `Linked selector · <label> · N relevant shown`.
-- **Isolate (`i`)** shows exactly the selected object and its direct upstream
-  and downstream neighbours in the active flow lens. The header shows
-  `isolate: N linked` and the title `Isolate · <label> · N linked shown`.
-- **Both on** shows the full closure and the header/title read
-  `isolate+linked: N relevant` / `Isolate + Linked · <label> · N relevant shown`.
-- Turning Linked off while Isolate is on narrows the list back to direct links
-  and keeps Isolate on with its bypassed filters. Turning Isolate off while
-  Linked is on keeps the focused closure list. Turning both off restores the
-  tab and alias state (Linked clears the query when turned on; Isolate leaves
-  it untouched).
-- Turning Linked off without Isolate adjusts the view if necessary so the
+- **Isolation keys:** `i` toggles isolation Off ↔ the last non-off stop (default
+  **Direct**). `I` (Shift+i) cycles through the stops Related → Direct →
+  Dependencies → Only selected → Related; from Off it enters at the last stop.
+  Every stop ignores view tabs, alias visibility and search; their state is
+  preserved for when isolation ends. The context line shows
+  `isolate: <stop> · N objects` (or `isolate+linked: <stop> · N relevant`) and
+  the list title shows the stop and count.
+- **Linked (`l`)** clears any active search and shows exactly the closure: every
+  object reachable by repeatedly following outgoing edges downstream, every object
+  reachable by repeatedly following incoming edges upstream, plus the selected
+  object, all in the active flow lens. The header shows `linked: N relevant` and
+  the title `Linked selector · <label> · N relevant shown`.
+- **Linked + isolation** is additive: Linked unions the full relevant closure
+  into the active stop, so the list shows the closure while the stop stays
+  selected. Turning Linked off narrows back to the selected stop; turning
+  isolation off while Linked is on keeps the closure list.
+- Turning Linked off without isolation adjusts the view if necessary so the
   selected object remains visible under the restored filters (for example it
   switches to All if the object is outside the current group tab).
-- `Esc` exits search first, then Linked, then Isolate.
-- Changing the flow lens (`f`) recomputes the closure/direct set immediately.
+- `Esc` exits search first, then isolation, then subsystem zoom (if active), then
+  Linked. With isolation + Linked on, one `Esc` turns isolation off and keeps
+  Linked; another turns Linked off.
+- Changing the flow lens (`f`) recomputes Related/Direct and the Linked closure
+  immediately; Dependencies always uses backing data edges.
+- While a subsystem zoom is active, Linked and isolation scopes are intersected
+  with the selected subsystem branch (so only relevant objects inside that
+  branch are listed).
+
+## Subsystem zoom and driver priority
+
+The TUI exposes the same `/sys`-modeled subsystem zoom tree and live driver
+priority toggle as the GUI, using the same tree/counts/predicates from
+`internal/subsystem`.
+
+### Subsystem zoom (`s`)
+
+Press `s` to replace the right pane with the **Subsystem zoom** tree:
+
+![WIRE TUI subsystem zoom tree with /sys/class/sound active](screenshots/tui-subsystem.png)
+
+- **All systems** — clear the zoom and show the whole map.
+- **`/sys`** — `bus` (`pci`, `usb`, `platform`), `class` (`net`, `tty`,
+  `sound`, `drm`, `input`, `hidraw`, `leds`, `hwmon`, `power_supply`,
+  `thermal`, `rtc`, `tpm`, `watchdog`, `bluetooth`, `rfkill`, `gpio`,
+  `i2c-dev`, `typec`, `other`), `block` (`disks`, `partitions`,
+  `device-mapper`, `LVM`, `MD RAID`, `loop / zram`), `fs` (`filesystems`,
+  `mounts`, `swaps`), `firmware` (`dmi`, `efi`, `boot`), `module`.
+- **`/dev`** — `char`, `aliases`.
+
+Each row shows the `/sys` path and object count; `●` marks the active branch.
+Top-level branches start expanded. While the tree is open:
+
+| Key | Action |
+|---|---|
+| `↑`/`↓`, `j`/`k` | Move the tree cursor |
+| `PgUp`/`PgDn` | Move five rows |
+| `Home`/`End` | First / last row |
+| `→` / `l` | Expand a closed branch; on an expanded branch move to its first child |
+| `←` / `h` | Collapse an expanded branch; otherwise move to its parent |
+| `Enter` | Zoom to the highlighted branch and close the tree |
+| `Esc` / `q` / `s` | Close the tree without changing the zoom |
+
+Choosing a branch applies the subsystem zoom:
+
+- The object list shows **only** objects in that branch, with the title
+  `Subsystem · /sys/... · N shown`. The current tab and alias toggle are
+  suspended (their state is preserved for when the zoom ends).
+- The current selection is kept if it lies in the branch; otherwise WIRE
+  selects the first matching object (preferring storage, filesystem, network,
+  TTY, audio, hardware, boot, modules, aliases).
+- The context line shows `sys: /sys/...`; the footer/status reports the path
+  and count. `s` reopens the tree with the active branch highlighted.
+- **Linked** and **Isolate** intersect their closure/direct scope with the
+  subsystem branch.
+- `Esc` on the normal screen clears the zoom; so does choosing **All systems**
+  in the tree. Clearing restores the previous tab/alias state when necessary
+  so the selected object remains visible.
+- `r` refresh keeps the zoom (subsystem IDs are stable paths). If the branch no
+  longer exists after refresh, the zoom is cleared automatically.
+
+### Driver priority (`m`)
+
+The TUI context line shows the current module direction:
+
+- **HW→MOD** (default): physical hardware → driver module → logical node, e.g.
+  PCI → `snd_hda_intel` → ALSA card.
+- **MOD→HW** (amber): module-provides edges are flipped to logical → driver →
+  hardware, e.g. ALSA → `snd_hda_intel` → PCI.
+
+Press `m` to reverse the live graph in place (`ReverseEdges("module-provides")`,
+`Finalize`, `AssignRanks`), rebuilding the list with the same selection.
+`r` refresh and `e` export use the current orientation. `--flip-module-chain`
+starts the TUI in the flipped state; `m` then toggles back.
 
 ## Flow lenses and trail
 
@@ -191,29 +342,75 @@ quick way to read the storage/backing chain without leaving the list.
 
 ## Export and refresh
 
-- `e` writes four files to `./wire-export/` relative to the directory you
-  started WIRE in:
+- `e` writes four full-graph files to `./wire-export/` relative to the
+  directory you started WIRE in:
   - `wire.txt` — text report, uncoloured, width 110; respects the current
     `aliases: on/off` setting;
   - `wire.json`, `wire.dot`, `wire.mmd` — full graph (always include aliases
     regardless of `aliases: on/off`).
+- `E` / `Shift+E` exports the currently visible list instead (view tab, filter,
+  Linked, isolation stop, subsystem zoom and search applied) as
+  `wire-view.txt`, `wire-view.json`, `wire-view.dot`, `wire-view.mmd`. Only
+  objects in `m.visible` and edges with both endpoints visible are included.
 - `r` re-collects the graph in place. Selection is preserved if the node still
-  exists; Linked/Isolate and flow lens remain active and are recomputed. The
-  status line reports the refresh time and counts.
+  exists; Linked, isolation stop, subsystem zoom, flow lens and driver priority
+  remain active and are recomputed. The status line reports the refresh time and
+  counts.
+
+## Persistent settings
+
+The TUI remembers a few view preferences between runs in:
+
+```text
+$XDG_CONFIG_HOME/wire/tui.json      # ~/.config/wire/tui.json by default on Linux
+```
+
+(On other platforms it uses the platform config directory from Go's
+`os.UserConfigDir()`.)
+
+Saved after the TUI exits (subject to successful run):
+
+- **View tab** — the active tab index (All, Storage, …, Boot);
+- **Alias visibility** — show/hide aliases as set with `a` / the Aliases tab;
+- **Flow lens** — All / Data / Info;
+- **Driver priority** — the current `HW→MOD` / `MOD→HW` orientation.
+
+Restored on the next normal launch (driver priority before collection so the
+edges start in the right orientation). Selection, Linked, isolation stop,
+subsystem zoom, search query, tree expansion and terminal size are
+intentionally **not** persisted.
+
+- `wire tui --no-settings` disables both loading and saving;
+  `wire tui --reset-settings` deletes the saved file and starts with defaults
+  (saving fresh preferences after exit unless combined with `--no-settings`).
+- Launch status shows `Preferences restored.` or `Preferences reset to
+  defaults.` when applicable.
+- CLI flags still override: `--flip-module-chain` forces flipped priority and
+  `--no-aliases` forces aliases hidden.
+- Missing, unreadable or malformed files are ignored (debug logging with
+  `WIRE_DEBUG=1`); settings are sanitised on load and written atomically.
+  Delete the file to reset preferences.
 
 ## Differences from the GUI
 
 | Aspect | TUI | GUI |
 |---|---|---|
 | Linked selector | Focused closure-only list | Additive to enabled group chips |
-| Isolate | Ignores tabs/aliases/search | Ignores group chips |
-| Combined Linked+Isolate | Full closure | Full closure |
+| Isolation | `i` toggles Off ↔ last stop, `I` cycles Related/Direct/Dependencies/Only; ignores tabs/aliases/search | Inspector **Isolation** slider with the same stops; ignores group chips |
+| Combined Linked + isolation | Full closure (Linked unions the closure into the active stop) | Full closure (Linked unions the closure into any stop) |
 | Views/selectors | One group tab at a time + alias toggle | Multiple group chips on at once |
 | Layout | Object list + detail pane | Pan/zoom flow canvas |
 | Spacing slider | — | Footer slider (`0.40×`–`2.50×`, default `1.60×`) |
 | History | `Backspace` | `Backspace` / **‹ Back** |
 | Trail | Footer line | Clickable canvas breadcrumb |
 | Export text aliases | Follows `aliases: on/off` | Always includes aliases in text export |
+| Export visible view | `E` writes `wire-view.*` for the visible list | **Export view** button / `Shift+E` writes `wire-view.*` for the visible canvas |
+| Systemd services | `Tab` → Services view | **Svc** chip |
+| Persistent settings | `tui.json` (tab/aliases/flow/priority; reset with `--reset-settings`) | `gui.json` (groups/flow/spacing/priority/window size; reset with `--reset-settings`) |
 | Help | `?` replaces the detail pane | Modal overlay |
+| Mouse | Click tabs/list/chooser/subsystem-tree rows and wheel-scroll list/detail | Full pointer interaction, hover, drag/pan, sliders and tooltips |
+| Tooltips | — | Hover any card, chip, button, slider, row, attribute or status/host info |
+| Driver priority | `m` toggles live; context chip `HW→MOD` / amber `MOD→HW`; `--flip-module-chain` at startup | Toolbar **HW→MOD / MOD→HW** button or `m` (live re-rank) |
+| Subsystem zoom tree | `s` opens the same `/sys`-modeled tree in the right pane; `↑↓/←→/Enter` zooms; `Esc` clears | **SYS** button or `s` opens the tree overlay; click/Enter zooms; pill/`Esc` clears |
 
 See [Internals → TUI](internals.md#tui-architecture) for the implementation.

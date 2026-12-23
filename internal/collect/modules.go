@@ -195,18 +195,155 @@ var virtualNetModules = map[string]string{
 	"nlmon-link": "nlmon", "netdevsim": "netdevsim", "virt_wifi": "virt_wifi",
 }
 
-func (c *collector) addModuleEdge(module, nodeID, label string) {
-	if module == "" || !c.modules[module] {
-		return
+// nodeModules returns the loaded modules that drive/implement a node.
+// Physical bus nodes (PCI/USB/platform) bind to driver modules; logical
+// device nodes are provided by their driver/class/filesystem modules.
+func (c *collector) nodeModules(n *model.Node) []string {
+	mods := map[string]bool{}
+	add := func(m string) {
+		if m != "" && c.modules[m] {
+			mods[m] = true
+		}
 	}
-	if c.g.Node(nodeID) == nil {
-		return
+	if m := n.Attrs["module"]; m != "" {
+		add(m)
 	}
-	c.g.AddEdge("mod:"+module, nodeID, label, model.ClassData, "module-provides")
+	switch n.Kind {
+	case "pci":
+		addr := strings.TrimPrefix(n.ID, "pci:")
+		drv := c.driverFromPath("sys/bus/pci/devices/" + addr)
+		add(c.moduleForDriver(drv))
+	case "usb":
+		name := strings.TrimPrefix(n.ID, "usb:")
+		for _, m := range c.usbDeviceModules(name) {
+			add(m)
+		}
+	case "platform":
+		name := strings.TrimPrefix(n.ID, "platform:")
+		drv := c.driverFromPath("sys/bus/platform/devices/" + name)
+		add(c.moduleForDriver(drv))
+	case "disk", "part":
+		name := n.Attrs["kernel"]
+		if name == "" {
+			name = strings.TrimPrefix(n.ID, "blk:")
+		}
+		drv := c.driverFromPath("sys/block/" + name + "/device")
+		add(c.moduleForDriver(drv))
+		switch {
+		case strings.HasPrefix(name, "nvme"):
+			add("nvme")
+		case strings.HasPrefix(name, "mmcblk"):
+			add("mmc_block")
+		case strings.HasPrefix(name, "virtio"):
+			add("virtio_blk")
+		case strings.HasPrefix(name, "xvd"):
+			add("xen-blkfront")
+		case strings.HasPrefix(name, "vd"):
+			add("virtio_blk")
+		}
+	case "dm", "lv":
+		add("dm_mod")
+		if n.Attrs["dm_type"] == "crypt" {
+			add("dm_crypt")
+		}
+		if strings.HasPrefix(n.Attrs["dm_uuid"], "LVM-") {
+			add("dm_mod")
+		}
+	case "lvm-pv", "lvm-vg":
+		add("dm_mod")
+	case "md":
+		add("md_mod")
+	case "loop":
+		add("loop")
+	case "zram":
+		add("zram")
+	case "netdev":
+		add(n.Attrs["module"])
+		if drv := n.Attrs["driver"]; drv != "" {
+			add(c.moduleForDriver(drv))
+		}
+		if kind := n.Attrs["kind"]; kind != "" {
+			if m, ok := virtualNetModules[kind]; ok {
+				add(m)
+			}
+		}
+	case "tty":
+		add(n.Attrs["module"])
+		if drv := n.Attrs["driver"]; drv != "" {
+			add(c.moduleForDriver(drv))
+		}
+		switch n.Attrs["tty_class"] {
+		case "serial":
+			if strings.HasPrefix(n.Label, "ttyS") {
+				add("serial8250")
+			}
+			if strings.HasPrefix(n.Label, "ttyUSB") {
+				add("usbserial")
+			}
+			if strings.HasPrefix(n.Label, "ttyACM") {
+				add("cdc_acm")
+			}
+		case "pty":
+			add("pty")
+		case "vt":
+			add("vt")
+		}
+	case "fs":
+		ft := n.Attrs["fstype"]
+		add(moduleForFSType(ft))
+	case "alsa":
+		if drv := n.Attrs["driver"]; drv != "" {
+			add(c.moduleForDriver(drv))
+		}
+		// ALSA's legacy driver names (HDA-Intel, USB-Audio, ...) rarely match
+		// the kernel module; if the card is attached to physical hardware, use
+		// the hardware's driver module instead (e.g. snd_hda_intel).
+		if len(mods) == 0 {
+			for _, e := range c.g.InEdges(n.ID) {
+				if e.Kind == "hardware" {
+					for _, m := range c.nodeModules(c.g.Node(e.From)) {
+						add(m)
+					}
+				}
+			}
+		}
+	case "alsa-pcm":
+		add(n.Attrs["module"])
+	case "chardev", "drm", "input", "hidraw", "video4linux", "i2c", "gpio", "leds", "hwmon", "power", "bluetooth", "rfkill", "watchdog", "rtc", "tpm", "accel", "mei", "bsg", "scsi-generic", "dma-heap", "ptp", "pps":
+		add(n.Attrs["module"])
+		if drv := n.Attrs["driver"]; drv != "" {
+			add(c.moduleForDriver(drv))
+		}
+	}
+	out := make([]string, 0, len(mods))
+	for m := range mods {
+		out = append(out, m)
+	}
+	sort.Strings(out)
+	return out
 }
 
-// linkModules connects kernel modules to the devices and filesystems they
-// provide drivers/services for. It runs after all device collectors.
+// physicalBusKind reports whether a node kind is a physical bus/device node
+// that sits upstream of its driver module.
+func physicalBusKind(kind string) bool {
+	switch kind {
+	case "pci", "usb", "platform":
+		return true
+	}
+	return false
+}
+
+// linkModules connects kernel modules to the hardware and logical nodes they
+// drive/provide. It runs after all device collectors.
+//
+// Flow direction is always:
+//
+//	physical hardware -> driver module -> logical device node
+//
+// so for example PCI -> snd_hda_intel -> ALSA card, or
+// USB -> usb_storage -> sd_mod -> disk. Direct hardware attachment edges are
+// replaced by the module chain when one or more modules are involved; nodes
+// with no loaded module keep their direct hardware edge.
 func (c *collector) linkModules() {
 	// Build reverse dependency lists for module details.
 	usedBy := map[string][]string{}
@@ -222,129 +359,70 @@ func (c *collector) linkModules() {
 		}
 	}
 
+	// Collect the loaded modules associated with every non-module node.
+	nodeMods := map[string][]string{}
 	for _, n := range c.g.Nodes {
 		if n.Kind == "module" {
 			continue
 		}
-		mods := map[string]string{} // module -> label
-		add := func(m, label string) {
-			if m != "" && c.modules[m] {
-				mods[m] = label
+		if mods := c.nodeModules(n); len(mods) > 0 {
+			nodeMods[n.ID] = mods
+		}
+	}
+
+	// 1. Physical hardware -> driver modules; logical nodes are provided by
+	// their modules (module -> logical node).
+	for _, n := range c.g.Nodes {
+		if n.Kind == "module" {
+			continue
+		}
+		for _, m := range nodeMods[n.ID] {
+			if physicalBusKind(n.Kind) {
+				c.g.AddEdge(n.ID, "mod:"+m, "driver", model.ClassData, "module-provides")
+			} else {
+				c.g.AddEdge("mod:"+m, n.ID, "provides", model.ClassData, "module-provides")
 			}
 		}
-		if m := n.Attrs["module"]; m != "" {
-			add(m, "drives")
+	}
+
+	// 2. Insert the module chain between physical hardware and the logical
+	// device nodes it provides by replacing direct hardware attachment edges
+	// (and PCI -> USB root hub controller edges) when modules exist on either
+	// side. Snapshot the edge slice because RemoveEdge rebuilds g.Edges.
+	edges := append([]*model.Edge(nil), c.g.Edges...)
+	for _, e := range edges {
+		if e.Kind != "hardware" && e.Kind != "usb-controller" {
+			continue
 		}
-		switch n.Kind {
-		case "pci":
-			addr := strings.TrimPrefix(n.ID, "pci:")
-			drv := c.driverFromPath("sys/bus/pci/devices/" + addr)
-			add(c.moduleForDriver(drv), "drives")
-		case "usb":
-			name := strings.TrimPrefix(n.ID, "usb:")
-			for _, m := range c.usbDeviceModules(name) {
-				add(m, "drives")
-			}
-		case "platform":
-			name := strings.TrimPrefix(n.ID, "platform:")
-			drv := c.driverFromPath("sys/bus/platform/devices/" + name)
-			add(c.moduleForDriver(drv), "drives")
-		case "disk", "part":
-			name := n.Attrs["kernel"]
-			if name == "" {
-				name = strings.TrimPrefix(n.ID, "blk:")
-			}
-			drv := c.driverFromPath("sys/block/" + name + "/device")
-			add(c.moduleForDriver(drv), "drives")
-			switch {
-			case strings.HasPrefix(name, "nvme"):
-				add("nvme", "drives")
-			case strings.HasPrefix(name, "mmcblk"):
-				add("mmc_block", "drives")
-			case strings.HasPrefix(name, "virtio"):
-				add("virtio_blk", "drives")
-			case strings.HasPrefix(name, "xvd"):
-				add("xen-blkfront", "drives")
-			case strings.HasPrefix(name, "vd"):
-				add("virtio_blk", "drives")
-			}
-		case "dm", "lv":
-			add("dm_mod", "drives")
-			if n.Attrs["dm_type"] == "crypt" {
-				add("dm_crypt", "drives")
-			}
-			if strings.HasPrefix(n.Attrs["dm_uuid"], "LVM-") {
-				add("dm_mod", "drives")
-			}
-		case "lvm-pv", "lvm-vg":
-			add("dm_mod", "drives")
-		case "md":
-			add("md_mod", "drives")
-		case "loop":
-			add("loop", "drives")
-		case "zram":
-			add("zram", "drives")
-		case "netdev":
-			if n.Attrs["module"] != "" {
-				add(n.Attrs["module"], "drives")
-			}
-			if drv := n.Attrs["driver"]; drv != "" {
-				add(c.moduleForDriver(drv), "drives")
-			}
-			if kind := n.Attrs["kind"]; kind != "" {
-				if m, ok := virtualNetModules[kind]; ok {
-					add(m, "implements")
+		hm := nodeMods[e.From]
+		nm := nodeMods[e.To]
+		if len(hm) == 0 && len(nm) == 0 {
+			continue
+		}
+		// Link hardware driver modules to logical provider modules when both
+		// sides have modules (e.g. usb_storage -> sd_mod -> disk). If both
+		// sides share the same module (nvme), no extra edge is needed.
+		if len(hm) > 0 && len(nm) > 0 {
+			for _, a := range hm {
+				for _, b := range nm {
+					if a != b {
+						c.g.AddEdge("mod:"+a, "mod:"+b, "provides", model.ClassData, "module-provides")
+					}
 				}
 			}
-		case "tty":
-			if n.Attrs["module"] != "" {
-				add(n.Attrs["module"], "drives")
-			}
-			if drv := n.Attrs["driver"]; drv != "" {
-				add(c.moduleForDriver(drv), "drives")
-			}
-			switch n.Attrs["tty_class"] {
-			case "serial":
-				if strings.HasPrefix(n.Label, "ttyS") {
-					add("serial8250", "drives")
-				}
-				if strings.HasPrefix(n.Label, "ttyUSB") {
-					add("usbserial", "drives")
-				}
-				if strings.HasPrefix(n.Label, "ttyACM") {
-					add("cdc_acm", "drives")
-				}
-			case "pty":
-				add("pty", "implements")
-			case "vt":
-				add("vt", "implements")
-			}
-		case "fs":
-			ft := n.Attrs["fstype"]
-			add(moduleForFSType(ft), "implements")
-		case "alsa":
-			if drv := n.Attrs["driver"]; drv != "" {
-				add(c.moduleForDriver(drv), "drives")
-			}
-		case "alsa-pcm":
-			if m := n.Attrs["module"]; m != "" {
-				add(m, "drives")
-			}
-		case "chardev", "drm", "input", "hidraw", "video4linux", "i2c", "gpio", "leds", "hwmon", "power", "bluetooth", "rfkill", "watchdog", "rtc", "tpm", "accel", "mei", "bsg", "scsi-generic", "dma-heap", "ptp", "pps":
-			if m := n.Attrs["module"]; m != "" {
-				add(m, "drives")
-			}
-			if drv := n.Attrs["driver"]; drv != "" {
-				add(c.moduleForDriver(drv), "drives")
-			}
 		}
-		modNames := make([]string, 0, len(mods))
-		for m := range mods {
-			modNames = append(modNames, m)
+		switch {
+		case len(hm) > 0 && len(nm) == 0:
+			// Hardware already points to hm; hm provides the logical node.
+			c.g.AddEdge("mod:"+hm[len(hm)-1], e.To, "provides", model.ClassData, "module-provides")
+		case len(hm) == 0 && len(nm) > 0:
+			// No hardware driver module: attach hardware to the logical
+			// node's provider module (which already points at the node).
+			c.g.AddEdge(e.From, "mod:"+nm[0], "driver", model.ClassData, "module-provides")
 		}
-		sort.Strings(modNames)
-		for _, m := range modNames {
-			c.addModuleEdge(m, n.ID, mods[m])
-		}
+		c.g.RemoveEdge(e.From, e.To, e.Kind)
+	}
+	if c.opts.FlipModuleChain {
+		c.g.ReverseEdges("module-provides")
 	}
 }

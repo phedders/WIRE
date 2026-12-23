@@ -1,0 +1,17 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: WIRE
+Upstream-Contact: WIRE contributors
+Source: https://github.com/phedders/WIRE
+
+Files: *
+Copyright: WIRE contributors
+License: as-is
+ WIRE source and binaries are provided as-is for use on your systems.
+ There is no warranty; use at your own risk.
+
+Files: internal/gui/assets/fonts/*
+Copyright: DejaVu Fonts
+License: DejaVu
+ The embedded DejaVu Sans fonts are distributed under the DejaVu Fonts
+ license. See internal/gui/assets/fonts/DEJAVU-LICENSE.txt in the source
+ distribution for the full license text.

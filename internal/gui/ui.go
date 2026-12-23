@@ -27,7 +27,23 @@ const (
 	spacingMax     = 2.50
 	spacingDefault = 1.60
 	spacingStep    = 0.05
+
+	searchDropMaxRows = 8
 )
+
+// Isolation slider stops, from least to most isolated. The levels are
+// deliberately ordered: Related is the full closure, Direct its immediate
+// neighbourhood, Dependencies the backing data-only support chain, and Only
+// the selected object by itself.
+const (
+	isolationOff = iota
+	isolationRelated
+	isolationDirect
+	isolationDeps
+	isolationOnly
+)
+
+const isolationDefault = isolationDirect
 
 // EventType enumerates input events delivered by a display backend.
 type EventType int
@@ -50,6 +66,7 @@ type Event struct {
 	X, Y    float64
 	Delta   float64 // wheel steps (+ = up / zoom in)
 	Shift   bool
+	Right   bool // right mouse button (EvDown)
 	Key     string
 	Runes   string
 	Width   int
@@ -66,7 +83,14 @@ const (
 	actJump
 	actUp
 	actDown
-	actIsolate
+	actIsolation
+	actIsolationPill
+	actModulePriority
+	actSysOpen
+	actSysClose
+	actSysToggle
+	actSysZoom
+	actSubsystemPill
 	actLinked
 	actSpacing
 	actChoose
@@ -79,9 +103,13 @@ const (
 	actFit
 	actSearchFocus
 	actSearchClear
+	actSearchResult
 	actBack
 	actReload
 	actExport
+	actExportView
+	actContextClose
+	actContextAction
 	actHelp
 	actHelpClose
 	actClose
@@ -106,11 +134,17 @@ func (r rect) intersect(o rect) (rect, bool) {
 	return rect{x0, y0, x1 - x0, y1 - y0}, true
 }
 
+type tooltip struct {
+	title string
+	body  string
+}
+
 type hitRegion struct {
 	r      rect
 	action action
 	arg    string
 	idx    int
+	tip    tooltip
 }
 
 type viewState struct {
@@ -133,20 +167,32 @@ type UI struct {
 	width, height int // logical window size
 	scale         int // device pixel ratio (1 or 2)
 
-	groups  map[string]bool
-	flow    string
-	isolate bool
-	linked  bool
-	spacing float64
+	groups        map[string]bool
+	flow          string
+	isolation     int  // isolationOff .. isolationOnly
+	isolationLast int  // last non-off stop, restored by the i key
+	flipModules   bool // driver priority: logical -> module -> hardware when true
+	linked        bool
+	spacing       float64
 
-	selected string
-	hovered  string
-	hoverKey string
+	subsystem   string          // active subsystem zoom ID ("" = none)
+	sysMenuOpen bool            // subsystem tree selector overlay open
+	sysCursor   string          // tree node under the selector cursor
+	sysExpanded map[string]bool // expanded tree nodes
+	sysOffset   int             // top visible row in the selector
 
-	search        string
-	searchFocused bool
-	searchMatches []*model.Node
-	searchIdx     int
+	selected    string
+	noSelection bool // user explicitly deselected; keep selection empty across relayouts
+	hovered     string
+	hoverKey    string
+
+	search           string
+	searchFocused    bool
+	searchMatches    []*model.Node
+	searchSel        int  // highlighted/selected match index in the search dropdown
+	searchDropOffset int  // first visible dropdown row
+	searchBox        rect // search field rectangle from the last toolbar render
+	searchDropRect   rect // dropdown card rectangle from the last render
 
 	history []string
 
@@ -162,27 +208,36 @@ type UI struct {
 	inspTop    float64
 	inspHeight float64
 
-	chooser  *chooserState
-	helpOpen bool
-	closed   bool
+	chooser     *chooserState
+	contextNode string
+	contextX    float64
+	contextY    float64
+	contextBox  rect
+	helpOpen    bool
+	closed      bool
 
-	dragging       bool
-	dragStartX     float64
-	dragStartY     float64
-	dragTX         float64
-	dragTY         float64
-	mouseDown      bool
-	draggingSlider bool
-	lastMouseX     float64
-	lastMouseY     float64
+	dragging          bool
+	dragStartX        float64
+	dragStartY        float64
+	dragTX            float64
+	dragTY            float64
+	mouseDown         bool
+	draggingSlider    bool
+	draggingIsolation bool
+	isolationRect     rect
+	lastMouseX        float64
+	lastMouseY        float64
 
-	status      string
-	lastRefresh time.Duration
-	fonts       *typefaces
-	snapshot    bool
-	debug       bool
-	trail       []*model.Node
-	trailRects  []struct {
+	status       string
+	lastRefresh  time.Duration
+	fonts        *typefaces
+	snapshot     bool
+	debug        bool
+	saveSettings bool
+	settingsPath string
+	trail        []*model.Node
+	edgeCache    *edgeCache
+	trailRects   []struct {
 		r  rect
 		id string
 	}
@@ -202,12 +257,31 @@ func NewUI(g *model.Graph, opts Options) (*UI, error) {
 	}
 	u := &UI{
 		g: g, opts: opts, width: opts.Width, height: opts.Height, scale: 1,
-		flow: model.FlowAll, spacing: spacingDefault, fonts: f, snapshot: opts.SnapshotPath != "",
+		flow: model.FlowAll, isolationLast: isolationDefault, flipModules: opts.FlipModuleChain,
+		spacing: spacingDefault, fonts: f, snapshot: opts.SnapshotPath != "",
+		saveSettings: opts.saveSettings && opts.SnapshotPath == "", settingsPath: opts.settingsPath,
 		groups: map[string]bool{
-			model.GroupHardware: true, model.GroupStorage: true, model.GroupNetwork: true,
+			model.GroupHardware: true, model.GroupBoot: true, model.GroupStorage: true, model.GroupNetwork: true,
 			model.GroupTTY: true, model.GroupFilesystem: true, model.GroupAudio: true,
-			model.GroupModules: false, model.GroupNaming: false,
+			model.GroupModules: false, model.GroupServices: false, model.GroupNaming: false,
 		},
+	}
+	// Persistent preferences supplied by run() (or tests) override defaults.
+	if len(opts.InitialGroups) > 0 {
+		for _, grp := range model.GroupOrder {
+			if v, ok := opts.InitialGroups[grp]; ok {
+				u.groups[grp] = v
+			}
+		}
+	}
+	if opts.InitialFlow != "" {
+		switch opts.InitialFlow {
+		case model.FlowAll, model.FlowData, model.FlowInfo:
+			u.flow = opts.InitialFlow
+		}
+	}
+	if opts.InitialSpacing > 0 {
+		u.spacing = clampSpacing(opts.InitialSpacing)
 	}
 	if opts.InitialNoAliases {
 		u.groups[model.GroupNaming] = false
@@ -281,6 +355,15 @@ func NewUI(g *model.Graph, opts Options) (*UI, error) {
 			u.status = fmt.Sprintf("Showing %s — upstream is where it comes from, downstream is what it feeds.", n.Label)
 		}
 	}
+	if opts.ResetSettings {
+		u.status = "Preferences reset to defaults."
+	} else if opts.restoredSettings {
+		if u.status == "" {
+			u.status = "Preferences restored."
+		} else {
+			u.status += " Preferences restored."
+		}
+	}
 	return u, nil
 }
 
@@ -300,6 +383,8 @@ func (u *UI) applyGroupSpec(spec string) {
 		switch part {
 		case "hw", "hardware":
 			u.groups[model.GroupHardware] = true
+		case "boot", "bios", "firmware", "boot-bios":
+			u.groups[model.GroupBoot] = true
 		case "storage":
 			u.groups[model.GroupStorage] = true
 		case "net", "network":
@@ -310,6 +395,8 @@ func (u *UI) applyGroupSpec(spec string) {
 			u.groups[model.GroupFilesystem] = true
 		case "audio":
 			u.groups[model.GroupAudio] = true
+		case "services", "svc", "units", "systemd":
+			u.groups[model.GroupServices] = true
 		case "modules", "mods":
 			u.groups[model.GroupModules] = true
 		case "aliases", "alias", "naming":
@@ -318,8 +405,14 @@ func (u *UI) applyGroupSpec(spec string) {
 	}
 }
 
-// Close asks the backend event loop to exit.
-func (u *UI) Close() { u.closed = true }
+// Close asks the backend event loop to exit and persists GUI preferences.
+func (u *UI) Close() {
+	if u.closed {
+		return
+	}
+	u.closed = true
+	u.persistSettings()
+}
 
 // Closed reports whether the UI requested exit.
 func (u *UI) Closed() bool { return u.closed }
@@ -405,74 +498,80 @@ func (u *UI) groupKey() string {
 	return strings.Join(keys, ",")
 }
 
-// isolateSet returns the nodes that should remain visible in isolate mode:
-// the selected object plus every object directly linked to it by an edge in
-// the active flow lens. It returns nil when isolation is off.
-func (u *UI) isolateSet() map[string]bool {
-	if !u.isolate || u.selected == "" || u.g == nil {
-		return nil
+// isolationLevelName returns the full display name of an isolation stop.
+func isolationLevelName(level int) string {
+	switch level {
+	case isolationRelated:
+		return "Related"
+	case isolationDirect:
+		return "Direct"
+	case isolationDeps:
+		return "Dependencies"
+	case isolationOnly:
+		return "Only selected"
 	}
-	set := map[string]bool{u.selected: true}
-	for _, nb := range u.g.Upstream(u.selected, u.flow) {
-		set[nb.Node.ID] = true
-	}
-	for _, nb := range u.g.Downstream(u.selected, u.flow) {
-		set[nb.Node.ID] = true
-	}
-	return set
+	return "Off"
 }
 
-// isolateLinkedCount returns the number of objects that would be shown next
-// to the selected object in isolate mode: every unique direct neighbour in the
-// active flow lens. Group chips are suspended in isolate mode, so links to
-// aliases, modules or devices in otherwise hidden groups are still included.
-// It is valid both before and while isolation is active, so the button can
-// preview the count.
-func (u *UI) isolateLinkedCount() int {
+// isolationLevelShort returns the compact label used on the slider ticks and
+// in the isolated-view pill.
+func isolationLevelShort(level int) string {
+	switch level {
+	case isolationRelated:
+		return "Related"
+	case isolationDirect:
+		return "Direct"
+	case isolationDeps:
+		return "Deps"
+	case isolationOnly:
+		return "Only"
+	}
+	return "Off"
+}
+
+// parseIsolationSpec reads snapshot isolation values: stop names or the
+// numeric stops 0..4.
+func parseIsolationSpec(v string) (int, bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "0", "off", "none":
+		return isolationOff, true
+	case "1", "related", "closure", "all":
+		return isolationRelated, true
+	case "2", "direct", "links":
+		return isolationDirect, true
+	case "3", "deps", "dependencies", "dependency", "upstream":
+		return isolationDeps, true
+	case "4", "only", "selected", "only-selected", "self":
+		return isolationOnly, true
+	}
+	return isolationOff, false
+}
+
+// containmentEdge reports whether an upstream edge only expresses placement
+// in a containing hierarchy (parent mount -> submount, network namespace ->
+// interface) rather than a dependency of the selected object. Dependency
+// isolation traverses through start nodes without dragging in the whole
+// parent filesystem or namespace.
+func containmentEdge(e *model.Edge) bool {
+	return e.Kind == "mount-parent" || e.Kind == "netns"
+}
+
+// edgeMatches reports whether an edge should be drawn in the current view.
+// Normally the active flow lens decides; at the Dependencies isolation stop
+// the backing data chain is always shown (even when the Info lens is active)
+// so the dependency graph stays connected.
+func (u *UI) edgeMatches(e *model.Edge) bool {
+	if model.FlowMatch(e, u.flow) {
+		return true
+	}
+	return u.isolation == isolationDeps && e.Class == model.ClassData && !containmentEdge(e)
+}
+
+// closureSet returns the selected object plus every object reachable by
+// following outgoing edges downstream and incoming edges upstream in the
+// active flow lens. It always computes the closure, regardless of Linked.
+func (u *UI) closureSet() map[string]bool {
 	if u.selected == "" || u.g == nil {
-		return 0
-	}
-	seen := map[string]bool{u.selected: true}
-	count := 0
-	add := func(nb model.Neighbor) {
-		if nb.Node == nil || seen[nb.Node.ID] {
-			return
-		}
-		seen[nb.Node.ID] = true
-		count++
-	}
-	for _, nb := range u.g.Upstream(u.selected, u.flow) {
-		add(nb)
-	}
-	for _, nb := range u.g.Downstream(u.selected, u.flow) {
-		add(nb)
-	}
-	return count
-}
-
-// isolatedScopeCount returns the number of objects shown next to the selected
-// one while Isolate is active. With Linked also enabled the isolated scope is
-// the full relevant closure; otherwise it is direct links only.
-func (u *UI) isolatedScopeCount() int {
-	if u.linked {
-		return u.relevantCount()
-	}
-	return u.isolateLinkedCount()
-}
-
-func (u *UI) isolatedScopeLabel() string {
-	if u.linked {
-		return "relevant"
-	}
-	return "linked"
-}
-
-// relevantSet returns every object relevant to the selected object under the
-// active flow lens: the selected object plus all objects reachable by following
-// upstream and downstream edges recursively. It returns nil when the Linked
-// selector is off or nothing is selected.
-func (u *UI) relevantSet() map[string]bool {
-	if !u.linked || u.selected == "" || u.g == nil {
 		return nil
 	}
 	set := map[string]bool{u.selected: true}
@@ -505,6 +604,173 @@ func (u *UI) relevantSet() map[string]bool {
 	return set
 }
 
+// relevantSet returns every object relevant to the selected object under the
+// active flow lens when the Linked selector is on. It returns nil otherwise.
+func (u *UI) relevantSet() map[string]bool {
+	if !u.linked {
+		return nil
+	}
+	return u.closureSet()
+}
+
+// directSet returns the selected object plus every direct upstream and
+// downstream neighbour in the active flow lens.
+func (u *UI) directSet() map[string]bool {
+	if u.selected == "" || u.g == nil {
+		return nil
+	}
+	set := map[string]bool{u.selected: true}
+	for _, nb := range u.g.Upstream(u.selected, u.flow) {
+		if nb.Node != nil {
+			set[nb.Node.ID] = true
+		}
+	}
+	for _, nb := range u.g.Downstream(u.selected, u.flow) {
+		if nb.Node != nil {
+			set[nb.Node.ID] = true
+		}
+	}
+	return set
+}
+
+// dependencyNeighbors returns the backing objects that directly feed id in the
+// Dependencies view. Normal data edges are followed upstream (incoming). The
+// module-provides chain is special: its physical backing order is always
+// logical -> driver module -> hardware, regardless of the display priority.
+// In default HW→MOD mode that chain points upstream, so incoming edges work; in
+// flipped MOD→HW mode those edges point downstream, so they are followed via
+// OutEdges instead and incoming module-provides edges (from logical clients)
+// are skipped.
+func (u *UI) dependencyNeighbors(id string) []string {
+	var out []string
+	for _, e := range u.g.InEdges(id) {
+		if e.Class != model.ClassData || containmentEdge(e) {
+			continue
+		}
+		if u.flipModules && e.Kind == "module-provides" {
+			continue
+		}
+		out = append(out, e.From)
+	}
+	if u.flipModules {
+		for _, e := range u.g.OutEdges(id) {
+			if e.Class != model.ClassData || containmentEdge(e) || e.Kind != "module-provides" {
+				continue
+			}
+			out = append(out, e.To)
+		}
+	}
+	return out
+}
+
+// dependencySet returns the selected object plus its backing data-only
+// dependency chain. Info/alias edges are ignored, downstream consumers are
+// excluded, and containment edges (parent mounts and network namespaces) are
+// not followed so a mount does not drag in the filesystem it is mounted under.
+// The traversal passes through filesystem nodes so their backing devices,
+// buses and driver modules are reached. Module edges follow the physical
+// logical -> module -> hardware dependency order in both priority modes, so
+// flipping MOD→HW never hides the driver modules or hardware.
+func (u *UI) dependencySet() map[string]bool {
+	if u.selected == "" || u.g == nil {
+		return nil
+	}
+	set := map[string]bool{u.selected: true}
+	stack := []string{u.selected}
+	for len(stack) > 0 {
+		id := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		for _, next := range u.dependencyNeighbors(id) {
+			if set[next] || u.g.Node(next) == nil {
+				continue
+			}
+			set[next] = true
+			stack = append(stack, next)
+		}
+	}
+	return set
+}
+
+func unionSets(a, b map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(a)+len(b))
+	for id := range a {
+		out[id] = true
+	}
+	for id := range b {
+		out[id] = true
+	}
+	return out
+}
+
+// isolationBaseSet is the scope of an isolation stop before Linked is added.
+func (u *UI) isolationBaseSet(level int) map[string]bool {
+	if level <= isolationOff || u.selected == "" || u.g == nil {
+		return nil
+	}
+	switch level {
+	case isolationRelated:
+		return u.closureSet()
+	case isolationDirect:
+		return u.directSet()
+	case isolationDeps:
+		return u.dependencySet()
+	case isolationOnly:
+		return map[string]bool{u.selected: true}
+	}
+	return nil
+}
+
+// effectiveIsolationSet is the actual visible set for an isolation stop. The
+// Linked selector is additive: when it is on, the full relevant closure is
+// unioned into the isolation scope (so Direct + Linked is the closure, as
+// before the slider existed).
+func (u *UI) effectiveIsolationSet(level int) map[string]bool {
+	set := u.isolationBaseSet(level)
+	if set == nil {
+		return nil
+	}
+	if u.linked {
+		set = unionSets(set, u.closureSet())
+	}
+	return set
+}
+
+// isolationCountFor returns the number of non-selected objects at a stop.
+func (u *UI) isolationCountFor(level int) int {
+	set := u.effectiveIsolationSet(level)
+	if len(set) == 0 {
+		return 0
+	}
+	return len(set) - 1
+}
+
+// isolationScopeCount returns the number of objects shown alongside the
+// selected object at the current slider stop.
+func (u *UI) isolationScopeCount() int {
+	return u.isolationCountFor(u.isolation)
+}
+
+// directNeighbourCount returns the number of unique direct neighbours of the
+// selected object in the active flow lens.
+func (u *UI) directNeighbourCount() int {
+	if u.selected == "" || u.g == nil {
+		return 0
+	}
+	seen := map[string]bool{u.selected: true}
+	add := func(nb model.Neighbor) {
+		if nb.Node != nil {
+			seen[nb.Node.ID] = true
+		}
+	}
+	for _, nb := range u.g.Upstream(u.selected, u.flow) {
+		add(nb)
+	}
+	for _, nb := range u.g.Downstream(u.selected, u.flow) {
+		add(nb)
+	}
+	return len(seen) - 1
+}
+
 // relevantCount is the number of objects relevant to the selection, excluding
 // the selected object itself.
 func (u *UI) relevantCount() int {
@@ -516,11 +782,11 @@ func (u *UI) relevantCount() int {
 }
 
 func (u *UI) layoutKey() string {
-	key := fmt.Sprintf("%s|spacing:%.3f", u.groupKey(), u.spacing)
-	if u.isolate {
-		// The isolated scope depends on the selected object, on whether Linked
-		// expands it to the full relevant closure, and on the active flow lens.
-		key += "|isolate:" + u.selected
+	key := fmt.Sprintf("%s|spacing:%.3f|flip:%v|sub:%s", u.groupKey(), u.spacing, u.flipModules, u.subsystem)
+	if u.isolation > isolationOff {
+		// The isolated scope depends on the slider stop, the selected object,
+		// whether Linked adds the closure, and the active flow lens.
+		key += fmt.Sprintf("|isolate:%d:%s", u.isolation, u.selected)
 		if u.linked {
 			key += ":linked"
 		}
@@ -543,51 +809,72 @@ func (u *UI) rebuildLayout(resetView bool) {
 			groups[g] = on
 		}
 		includeAliases := u.groups[model.GroupNaming]
-		if u.isolate {
-			// Isolate shows only the selected object and its linked objects in
-			// the active flow lens, regardless of which group chips are on.
-			// With Linked also enabled the scope expands from direct links to
-			// the full relevant closure (and selectors stay suspended).
+		subAllow := u.subsystemSet()
+		if u.isolation > isolationOff {
+			// Isolation shows only the scope selected by the slider, with
+			// group chips suspended. The Linked selector is additive and unions
+			// in the full relevant closure. A subsystem zoom intersects the scope.
 			groups = nil
 			includeAliases = true
-			allow := u.isolateSet()
-			if u.linked {
-				allow = u.relevantSet()
+			allow := u.effectiveIsolationSet(u.isolation)
+			if subAllow != nil {
+				allow = intersectSets(allow, subAllow)
 			}
 			u.lay = layout.ComputeFilteredSpacing(u.g, groups, includeAliases, allow, u.spacing)
 		} else if u.linked {
 			// Linked selector: keep everything allowed by the group chips and
 			// add the selected object's full relevant closure, even when those
-			// objects belong to groups whose chips are currently off.
+			// objects belong to groups whose chips are currently off. With a
+			// subsystem zoom active, group chips are suspended and the closure
+			// is intersected with the subsystem.
 			allow := map[string]bool{}
-			for _, n := range u.g.Nodes {
-				if n.Group == model.GroupNaming {
-					if includeAliases {
+			if subAllow != nil {
+				if cs := u.closureSet(); len(cs) > 0 {
+					allow = intersectSets(cs, subAllow)
+				} else {
+					// No selected object for a closure: show the subsystem
+					// branch itself rather than an empty map.
+					allow = subAllow
+				}
+			} else {
+				for _, n := range u.g.Nodes {
+					if n.Group == model.GroupNaming {
+						if includeAliases {
+							allow[n.ID] = true
+						}
+					} else if groups[n.Group] {
 						allow[n.ID] = true
 					}
-				} else if groups[n.Group] {
-					allow[n.ID] = true
+				}
+				for id := range u.relevantSet() {
+					allow[id] = true
 				}
 			}
-			for id := range u.relevantSet() {
-				allow[id] = true
-			}
 			u.lay = layout.ComputeFilteredSpacing(u.g, nil, true, allow, u.spacing)
+		} else if subAllow != nil {
+			// Subsystem zoom: only objects in the selected /sys-modeled
+			// subsystem; group chips are suspended.
+			u.lay = layout.ComputeFilteredSpacing(u.g, nil, true, subAllow, u.spacing)
 		} else {
 			u.lay = layout.ComputeFilteredSpacing(u.g, groups, includeAliases, nil, u.spacing)
 		}
 		u.layKey = key
 	}
 	if u.selected != "" {
-		if n := u.g.Node(u.selected); n == nil || (!u.isolate && !u.linked && !u.groups[n.Group]) {
+		// The layout position is authoritative in every mode (group chips,
+		// Linked, isolation and subsystem zoom): if the selected object is not
+		// in the computed scope, pick the first visible object instead.
+		if u.g.Node(u.selected) == nil {
+			u.selected = ""
+		} else if _, ok := u.lay.Pos[u.selected]; !ok {
 			u.selected = ""
 		}
 	}
-	if u.selected == "" {
+	if u.selected == "" && !u.noSelection {
 		u.selectFirstVisibleNoRender()
-		if u.linked && !u.isolate && u.selected != "" && u.layKey != u.layoutKey() {
-			// The first selected object brings its relevant closure into the
-			// Linked layout (and changes the layout key).
+		if (u.linked || u.subsystem != "") && u.isolation == isolationOff && u.selected != "" && u.layKey != u.layoutKey() {
+			// The first selected object brings its closure/subsystem scope into
+			// the layout (and changes the layout key).
 			u.rebuildLayout(false)
 		}
 		if resetView && u.selected != "" {
@@ -607,22 +894,38 @@ func (u *UI) rebuildLayout(resetView bool) {
 }
 
 func (u *UI) selectFirstVisibleNoRender() {
-	order := []string{model.GroupStorage, model.GroupFilesystem, model.GroupNetwork, model.GroupTTY, model.GroupAudio, model.GroupHardware, model.GroupModules, model.GroupNaming}
+	if u.lay == nil {
+		return
+	}
+	order := []string{model.GroupStorage, model.GroupFilesystem, model.GroupNetwork, model.GroupTTY, model.GroupAudio, model.GroupHardware, model.GroupBoot, model.GroupModules, model.GroupNaming}
+	focused := u.isolation > isolationOff || u.linked || u.subsystem != ""
 	for _, grp := range order {
-		if !u.groups[grp] {
+		if !focused && !u.groups[grp] {
 			continue
 		}
 		for _, n := range u.g.Nodes {
-			if n.Group == grp && u.isVisible(n) {
+			if n.Group != grp {
+				continue
+			}
+			if _, ok := u.lay.Pos[n.ID]; ok {
 				u.selected = n.ID
 				return
 			}
+		}
+	}
+	for _, n := range u.g.Nodes {
+		if _, ok := u.lay.Pos[n.ID]; ok {
+			u.selected = n.ID
+			return
 		}
 	}
 }
 
 func (u *UI) selectFirstVisible() {
 	u.selectFirstVisibleNoRender()
+	if u.selected != "" {
+		u.noSelection = false
+	}
 }
 
 func (u *UI) isVisible(n *model.Node) bool {
@@ -633,9 +936,9 @@ func (u *UI) isVisible(n *model.Node) bool {
 	if !ok {
 		return false
 	}
-	if u.isolate || u.linked {
-		// In isolate and linked modes the layout position is authoritative:
-		// objects may be visible despite their group selector being off.
+	if u.isolation > isolationOff || u.linked || u.subsystem != "" {
+		// In isolation, linked and subsystem-zoom modes the layout position is
+		// authoritative: objects may be visible despite their group chip being off.
 		return true
 	}
 	return u.groups[n.Group]
@@ -656,15 +959,15 @@ func (u *UI) fitView() {
 	u.viewReady = true
 }
 
-// focusSelection frames the selected object: in isolate mode the whole linked
-// star is fitted so no linked object is clipped; otherwise the view centres on
-// the selection at no less than minScale.
+// focusSelection frames the selected object: while isolated the whole scoped
+// set is fitted so no object is clipped; otherwise the view centres on the
+// selection at no less than minScale.
 func (u *UI) focusSelection(minScale float64) {
 	if u.selected == "" {
 		u.fitView()
 		return
 	}
-	if u.isolate {
+	if u.isolation > isolationOff {
 		u.fitView()
 		return
 	}
@@ -742,15 +1045,20 @@ func (u *UI) HandleEvent(ev Event) {
 	case EvResize:
 		u.Resize(ev.Width, ev.Height, ev.Scale)
 	case EvClose:
-		u.closed = true
+		u.Close()
 	case EvKey:
 		u.handleKey(ev)
 	case EvDown:
-		u.handleDown(ev.X, ev.Y)
+		if ev.Right {
+			u.handleRightClick(ev.X, ev.Y)
+		} else {
+			u.handleDown(ev.X, ev.Y)
+		}
 	case EvUp:
 		u.mouseDown = false
 		u.dragging = false
 		u.draggingSlider = false
+		u.draggingIsolation = false
 		u.updateHover(ev.X, ev.Y)
 	case EvMotion:
 		u.handleMotion(ev.X, ev.Y)
@@ -766,10 +1074,21 @@ func (u *UI) HandleEvent(ev Event) {
 
 func (u *UI) handleKey(ev Event) {
 	key := ev.Key
+	if u.contextNode != "" {
+		if key == "escape" {
+			u.closeContextMenu()
+			return
+		}
+		u.closeContextMenu()
+	}
 	if u.helpOpen {
 		if key == "escape" || key == "return" || key == "?" || key == "q" {
 			u.helpOpen = false
 		}
+		return
+	}
+	if u.sysMenuOpen {
+		u.handleSysMenuKey(key)
 		return
 	}
 	if u.chooser != nil {
@@ -796,16 +1115,32 @@ func (u *UI) handleKey(ev Event) {
 	if u.searchFocused {
 		switch key {
 		case "escape":
-			u.searchFocused = false
-			if u.search != "" {
-				u.search = ""
-				u.searchMatches = nil
-				u.searchIdx = 0
-				u.status = "Search cleared."
-			}
+			u.clearSearch()
 		case "return":
-			u.searchFocused = false
-			u.searchNext()
+			if len(u.searchMatches) == 0 && strings.TrimSpace(u.search) != "" {
+				u.updateSearchMatches()
+			}
+			if len(u.searchMatches) > 0 {
+				u.chooseSearchMatch(u.searchSel)
+			}
+		case "up":
+			u.moveSearchSel(-1)
+		case "down":
+			u.moveSearchSel(1)
+		case "pageup", "pgup", "prior":
+			u.moveSearchSel(-5)
+		case "pagedown", "pgdown", "next":
+			u.moveSearchSel(5)
+		case "home":
+			if len(u.searchMatches) > 1 {
+				u.setSearchSel(0)
+				u.status = u.searchDropdownStatus()
+			}
+		case "end":
+			if len(u.searchMatches) > 1 {
+				u.setSearchSel(len(u.searchMatches) - 1)
+				u.status = u.searchDropdownStatus()
+			}
 		case "backspace":
 			r := []rune(u.search)
 			if len(r) > 0 {
@@ -825,19 +1160,18 @@ func (u *UI) handleKey(ev Event) {
 	}
 	switch key {
 	case "q", "ctrl+q", "ctrl+c":
-		u.closed = true
+		u.Close()
 	case "?":
 		u.helpOpen = true
 	case "/":
-		u.searchFocused = true
+		u.focusSearch()
 	case "escape":
 		if u.search != "" {
-			u.search = ""
-			u.searchMatches = nil
-			u.searchIdx = 0
-			u.status = "Search cleared."
-		} else if u.isolate {
-			u.toggleIsolate()
+			u.clearSearch()
+		} else if u.isolation > isolationOff {
+			u.setIsolation(isolationOff)
+		} else if u.subsystem != "" {
+			u.zoomToSubsystem("all")
 		} else if u.linked {
 			u.toggleLinked()
 		}
@@ -856,9 +1190,8 @@ func (u *UI) handleKey(ev Event) {
 			next = model.FlowInfo
 		}
 		u.setFlow(next)
-		if u.isolate {
-			cnt := u.isolatedScopeCount()
-			u.status = fmt.Sprintf("Flow lens: %s — isolated view now shows %d %s object%s%s.", flowTitle(u.flow), cnt, u.isolatedScopeLabel(), plural(cnt), map[bool]string{true: " (Linked scope: full closure).", false: "."}[u.linked])
+		if u.isolation > isolationOff {
+			u.status = fmt.Sprintf("Flow lens: %s — %s.", flowTitle(u.flow), u.isolationStatus())
 		} else if u.linked {
 			cnt := u.relevantCount()
 			u.status = fmt.Sprintf("Flow lens: %s — linked selector now keeps %d relevant object%s visible.", flowTitle(u.flow), cnt, plural(cnt))
@@ -869,6 +1202,10 @@ func (u *UI) handleKey(ev Event) {
 		u.toggleIsolate()
 	case "l":
 		u.toggleLinked()
+	case "m":
+		u.toggleModulePriority()
+	case "s":
+		u.openSysMenu()
 	case "a":
 		u.toggleGroup(model.GroupNaming)
 	case "[":
@@ -888,9 +1225,19 @@ func (u *UI) handleKey(ev Event) {
 		u.reload()
 	case "e":
 		u.exportFiles()
+	case "E", "shift+e":
+		u.exportVisibleFiles()
 	case "return":
 		if u.search != "" {
-			u.searchNext()
+			if len(u.searchMatches) == 0 && strings.TrimSpace(u.search) != "" {
+				u.updateSearchMatches()
+			}
+			if len(u.searchMatches) == 1 {
+				u.chooseSearchMatch(0)
+			} else if len(u.searchMatches) > 1 {
+				// Reopen the results dropdown with the previous selection.
+				u.focusSearch()
+			}
 		}
 	case "up":
 		u.pan(0, 64)
@@ -915,6 +1262,293 @@ func flowTitle(f string) string {
 	return "All flows"
 }
 
+// nodeTooltip builds the hover summary for a graph object.
+func (u *UI) nodeTooltip(n *model.Node) tooltip {
+	if n == nil {
+		return tooltip{}
+	}
+	body := make([]string, 0, 5)
+	if n.Title != "" && n.Title != n.Label {
+		body = append(body, n.Title)
+	}
+	if n.Subtitle != "" {
+		body = append(body, n.Subtitle)
+	}
+	meta := n.Kind + " · " + model.GroupTitles[n.Group] + " · id " + n.ID
+	if n.Status != "" {
+		meta += " · " + n.Status
+	}
+	if n.Kind == "alias" {
+		desc := n.Attrs["target"]
+		if t := u.g.Node(desc); t != nil {
+			desc = t.Label + " (" + kindTitle(t.Kind) + ")"
+		} else if d := n.Attrs["detail"]; d != "" {
+			desc = d
+		}
+		if desc != "" {
+			body = append(body, "Alias of "+desc)
+		}
+	}
+	body = append(body, meta)
+	if n.Status == "limited" && n.Attrs["access"] != "" {
+		body = append(body, "Limited: "+n.Attrs["access"])
+	}
+	return tooltip{title: n.Label, body: strings.Join(body, "\n")}
+}
+
+// defaultTooltip derives a tooltip for a hit region from its action and the
+// current UI state. Custom tips set at addHit time take precedence.
+func (u *UI) defaultTooltip(h hitRegion) tooltip {
+	if h.tip.title != "" || h.tip.body != "" {
+		return h.tip
+	}
+	switch h.action {
+	case actNone:
+		return tooltip{}
+	case actSelect:
+		n := u.g.Node(h.arg)
+		if n == nil {
+			return tooltip{}
+		}
+		tip := u.nodeTooltip(n)
+		if tip.body != "" {
+			tip.body += "\n"
+		}
+		if h.arg == u.selected {
+			tip.body += "Click again to deselect."
+		} else {
+			tip.body += "Click to select."
+		}
+		return tip
+	case actJump:
+		n := u.g.Node(h.arg)
+		if n == nil {
+			return tooltip{}
+		}
+		tip := u.nodeTooltip(n)
+		if tip.body != "" {
+			tip.body += "\n"
+		}
+		if h.arg == u.selected {
+			tip.body += "Click again to deselect."
+		} else {
+			tip.body += "Click to jump to this object."
+		}
+		return tip
+	case actChoose:
+		if u.chooser == nil || h.idx < 0 || h.idx >= len(u.chooser.items) {
+			return tooltip{}
+		}
+		it := u.chooser.items[h.idx]
+		if it.Node == nil {
+			return tooltip{}
+		}
+		tip := u.nodeTooltip(it.Node)
+		if it.Edge != nil {
+			via := it.Edge.Label
+			if via == "" {
+				via = it.Edge.Kind
+			}
+			if tip.body != "" {
+				tip.body += "\n"
+			}
+			tip.body += fmt.Sprintf("Reached via %s [%s] · click to jump.", via, it.Edge.Class)
+		}
+		return tip
+	case actUp, actDown:
+		label := u.selected
+		if n := u.g.Node(u.selected); n != nil {
+			label = n.Label
+		}
+		if h.action == actUp {
+			return tooltip{
+				title: "Walk upstream",
+				body:  fmt.Sprintf("Follow incoming edges from %s in %s flow. One neighbour jumps directly; several open a chooser. Shortcut: u.", label, u.flow),
+			}
+		}
+		return tooltip{
+			title: "Walk downstream",
+			body:  fmt.Sprintf("Follow outgoing edges from %s in %s flow. One neighbour jumps directly; several open a chooser. Shortcut: d.", label, u.flow),
+		}
+	case actIsolation:
+		title := "Isolation: " + isolationLevelName(u.isolation)
+		if u.isolation > isolationOff {
+			title += fmt.Sprintf(" · %d object%s", u.isolationScopeCount(), plural(u.isolationScopeCount()))
+		}
+		return tooltip{
+			title: title,
+			body: "Drag or click to scale focus: Off → Related (full closure) → Direct (direct links) → Dependencies (backing data chain: devices, buses, modules; module links stay logical → driver → hardware even in MOD→HW; no parent mounts or aliases) → Only selected.\n" +
+				"Group chips are paused while isolated. Shortcut: i toggles Off ↔ last stop; Esc exits.",
+		}
+	case actIsolationPill:
+		label := u.selected
+		if n := u.g.Node(u.selected); n != nil {
+			label = n.Label
+		}
+		mode := "Isolated (" + isolationLevelShort(u.isolation) + ")"
+		if u.linked {
+			mode += " + Linked"
+		}
+		return tooltip{
+			title: mode + " · " + label,
+			body:  fmt.Sprintf("%d object%s in scope. Click the pill to exit isolation (same as i or Esc).", u.isolationScopeCount(), plural(u.isolationScopeCount())),
+		}
+	case actModulePriority:
+		if u.flipModules {
+			return tooltip{
+				title: "Driver priority: logical → module → hardware",
+				body:  "Module links are flipped: logical device nodes sit upstream of their driver modules, which sit upstream of physical hardware (e.g. ALSA → snd_hda_intel → PCI). Click or press m to restore hardware → module → logical. Same as --flip-module-chain; preserved on Reload.",
+			}
+		}
+		return tooltip{
+			title: "Driver priority: hardware → module → logical",
+			body:  "Physical hardware sits upstream of its driver modules, which provide logical device nodes (e.g. PCI → snd_hda_intel → ALSA). Click or press m to flip to logical → module → hardware. Same as --flip-module-chain; preserved on Reload.",
+		}
+	case actSysOpen:
+		path := "none"
+		if p := u.subsystemPath(); p != "" {
+			path = p
+		}
+		return tooltip{
+			title: "Subsystem zoom",
+			body:  "Open the /sys-modeled subsystem tree (bus, class, block, fs, firmware, module, dev) to zoom the canvas into a subsystem. Current zoom: " + path + ". Shortcut: s.",
+		}
+	case actSysToggle:
+		if n := findSubsystem(buildSubsystemTree(u.g), h.arg); n != nil {
+			action := "Expand"
+			if u.sysExpanded[n.ID] {
+				action = "Collapse"
+			}
+			return tooltip{title: action + " " + n.Path, body: fmt.Sprintf("%d object%s under this branch.", n.Count, plural(n.Count))}
+		}
+		return tooltip{}
+	case actSysZoom:
+		if n := findSubsystem(buildSubsystemTree(u.g), h.arg); n != nil {
+			if n.ID == "all" {
+				return tooltip{title: "All systems", body: fmt.Sprintf("Clear the subsystem zoom and show the whole map (%d objects).", n.Count)}
+			}
+			return tooltip{title: n.Path, body: fmt.Sprintf("%d object%s — click or press Enter to zoom into this subsystem. Group chips are suspended while zoomed; isolation/Linked intersect with it.", n.Count, plural(n.Count))}
+		}
+		return tooltip{}
+	case actSubsystemPill:
+		if n := u.subsystemNode(); n != nil {
+			return tooltip{title: "Subsystem zoom: " + n.Path, body: fmt.Sprintf("%d object%s in scope. Click the pill, press Esc or choose All systems in the s menu to exit.", u.subsystemObjectCount(), plural(u.subsystemObjectCount()))}
+		}
+		return tooltip{}
+	case actSysClose:
+		return tooltip{}
+	case actLinked:
+		title := "Linked selector: off"
+		body := "Keep the selected object and its full relevant closure visible even when group chips are off. Additive to the isolation slider. Shortcut: l."
+		if u.linked {
+			title = "Linked selector: on"
+			body = "The selected object and full relevant closure stay visible regardless of group chips. While isolated, Linked adds the full closure to the selected stop. Click or press l to turn off."
+		}
+		return tooltip{title: title, body: body}
+	case actGroup:
+		title := "Toggle " + model.GroupTitles[h.arg] + " group"
+		body := "Currently off — click to show these objects."
+		if u.groups[h.arg] {
+			body = "Currently on — click to hide these objects."
+		}
+		if u.isolation > isolationOff {
+			body += " Group chips are paused while isolation is active."
+		}
+		if u.subsystem != "" {
+			body += " Group chips are paused while subsystem zoom is active."
+		}
+		return tooltip{title: title, body: body}
+	case actAllGroups:
+		all := true
+		for _, grp := range model.GroupOrder {
+			if !u.groups[grp] {
+				all = false
+				break
+			}
+		}
+		if all {
+			return tooltip{title: "All groups", body: "Every group is on. Click to restore the default set (Services, Modules and Aliases hidden)."}
+		}
+		return tooltip{title: "All groups", body: "Click to enable every group, including Services, Modules and Aliases."}
+	case actFlow:
+		switch h.arg {
+		case model.FlowData:
+			return tooltip{title: "Flow lens: Data", body: "Follow data/logical edges only (hardware, storage, network, audio, modules); alias/info edges are hidden. Shortcut: f cycles All → Data → Info."}
+		case model.FlowInfo:
+			return tooltip{title: "Flow lens: Info", body: "Follow informational alias/reference edges only (alias → target). Shortcut: f cycles All → Data → Info."}
+		}
+		return tooltip{title: "Flow lens: All", body: "Follow both data/logical and informational alias edges. Shortcut: f cycles All → Data → Info."}
+	case actSearchFocus:
+		return tooltip{title: "Search", body: "Click or press /, then type to match ids, labels, titles, kinds, attributes, UUIDs, IPs, mountpoints and more. When several objects match, a dropdown appears: use ↑↓/PgUp/PgDn and Enter, or click a row to select one. With one match, Enter selects it. Esc clears. Tooltips are hidden while the search box is focused."}
+	case actSearchClear:
+		return tooltip{title: "Clear search", body: "Clear the current search query. Shortcut: Esc."}
+	case actSearchResult:
+		if h.idx >= 0 && h.idx < len(u.searchMatches) {
+			tip := u.nodeTooltip(u.searchMatches[h.idx])
+			if tip.body != "" {
+				tip.body += "\n"
+			}
+			tip.body += fmt.Sprintf("Match %d/%d — click to select this object.", h.idx+1, len(u.searchMatches))
+			return tip
+		}
+		return tooltip{title: "Search result", body: "Click to select this search match."}
+	case actZoomIn:
+		return tooltip{title: "Zoom in", body: "Zoom in around the canvas centre. Shortcut: + or =. Wheel up over the canvas zooms at the pointer."}
+	case actZoomOut:
+		return tooltip{title: "Zoom out", body: "Zoom out around the canvas centre. Shortcut: −. Wheel down over the canvas zooms at the pointer."}
+	case actFit:
+		return tooltip{title: "Fit map", body: "Fit the whole visible map (or isolated scope) into the canvas. Shortcuts: 0 or Home."}
+	case actBack:
+		return tooltip{title: "Back", body: "Return to the previous selection (up to 30 steps of history). Shortcut: Backspace."}
+	case actReload:
+		return tooltip{title: "Reload", body: "Rescan the live system and rebuild the map, keeping selection, lens, selectors and spacing where possible. Shortcut: r."}
+	case actExport:
+		return tooltip{title: "Export", body: "Write the full graph as wire.txt, wire.json, wire.dot and wire.mmd to ./wire-export/. Shortcut: e."}
+	case actExportView:
+		return tooltip{title: "Export visible view", body: "Write only the objects and edges currently visible on the canvas (respecting groups, flow lens, Linked, isolation, subsystem zoom and search scope) as wire-view.txt, wire-view.json, wire-view.dot and wire-view.mmd to ./wire-export/. Shortcut: Shift+E."}
+	case actContextClose:
+		return tooltip{title: "Close menu", body: "Click outside the context menu or press Esc to close it."}
+	case actContextAction:
+		return tooltip{title: "Menu action", body: "Click to run this action."}
+	case actHelp:
+		return tooltip{title: "Help & flow model", body: "Open the key reference and flow-model overlay. Shortcut: ?."}
+	case actHelpClose:
+		return tooltip{title: "Close help", body: "Close the help overlay. Shortcut: Esc, Enter or ?."}
+	case actClose:
+		return tooltip{title: "Quit WIRE", body: "Close the application. Shortcuts: q, Ctrl+Q or Ctrl+C."}
+	case actSpacing:
+		body := "Drag or click the track to tighten or spread the layout (0.40×–2.50× base, default 1.60×; 0.05× snap). Node cards keep their size. Tiers (columns) with many objects expand their own spacing automatically so cluttered lines stay readable.\nShortcuts: [ / ] step 0.10×; \\ resets to 1.60×."
+		if u.lay != nil && u.lay.AdaptiveScale > 1.0001 {
+			body += fmt.Sprintf("\nDense tiers: %d auto-expanded, up to %.2f× the base gap.", u.lay.AdaptiveTiers, u.lay.AdaptiveScale)
+		}
+		return tooltip{
+			title: fmt.Sprintf("Spacing: %.2f×", u.spacing),
+			body:  body,
+		}
+	case actChooserClose:
+		return tooltip{}
+	}
+	return tooltip{}
+}
+
+// activeTooltip returns the tooltip for the element under the pointer, or an
+// empty tooltip while dragging, in a modal overlay, or outside any hit region.
+func (u *UI) activeTooltip() tooltip {
+	// While the search box is focused (typing or browsing matches), suppress
+	// all tooltips so they cannot cover the query or results dropdown.
+	if u.searchFocused {
+		return tooltip{}
+	}
+	if u.hoverKey == "" || u.mouseDown || u.dragging || u.draggingSlider || u.draggingIsolation || u.helpOpen {
+		return tooltip{}
+	}
+	h, ok := u.hitAt(u.lastMouseX, u.lastMouseY)
+	if !ok {
+		return tooltip{}
+	}
+	return u.defaultTooltip(h)
+}
+
 func (u *UI) pan(dx, dy float64) {
 	u.view.tx += dx
 	u.view.ty += dy
@@ -933,6 +1567,10 @@ func (u *UI) handleMotion(x, y float64) {
 	u.lastMouseX, u.lastMouseY = x, y
 	if u.draggingSlider && u.mouseDown {
 		u.setSpacingFromX(x)
+		return
+	}
+	if u.draggingIsolation && u.mouseDown {
+		u.setIsolationFromX(x)
 		return
 	}
 	if u.dragging && u.mouseDown {
@@ -959,6 +1597,11 @@ func (u *UI) handleDown(x, y float64) {
 	u.mouseDown = true
 	u.lastMouseX, u.lastMouseY = x, y
 	if h, ok := u.hitAt(x, y); ok {
+		// Clicking any control outside the search field/clear button/results
+		// menu leaves search focus (and closes the results dropdown).
+		if h.action != actSearchFocus && h.action != actSearchClear && h.action != actSearchResult && h.action != actNone {
+			u.searchFocused = false
+		}
 		u.runAction(h)
 		return
 	}
@@ -982,6 +1625,36 @@ func (u *UI) handleWheel(x, y, delta float64, shift bool) {
 		return
 	}
 	if u.helpOpen {
+		return
+	}
+	if u.searchDropdownVisible() && u.searchDropRect.contains(x, y) {
+		if delta > 0 {
+			u.moveSearchSel(-3)
+		} else {
+			u.moveSearchSel(3)
+		}
+		return
+	}
+	if u.sysMenuOpen {
+		rows := u.sysRows()
+		if len(rows) > 0 {
+			idx := u.sysRowIndex(rows, u.sysCursor)
+			if idx < 0 {
+				idx = 0
+			}
+			if delta > 0 {
+				idx -= 3
+			} else {
+				idx += 3
+			}
+			if idx < 0 {
+				idx = 0
+			}
+			if idx >= len(rows) {
+				idx = len(rows) - 1
+			}
+			u.sysCursor = rows[idx].Node.ID
+		}
 		return
 	}
 	if u.chooser != nil {
@@ -1026,9 +1699,17 @@ func (u *UI) runAction(h hitRegion) {
 	u.status = ""
 	switch h.action {
 	case actSelect:
-		u.selectNode(h.arg, true, false)
+		if h.arg == u.selected {
+			u.deselectNode()
+		} else {
+			u.selectNode(h.arg, true, false)
+		}
 	case actJump:
-		u.selectNode(h.arg, true, true)
+		if h.arg == u.selected {
+			u.deselectNode()
+		} else {
+			u.selectNode(h.arg, true, true)
+		}
 	case actChoose:
 		if u.chooser != nil && h.idx >= 0 && h.idx < len(u.chooser.items) {
 			it := u.chooser.items[h.idx]
@@ -1040,8 +1721,26 @@ func (u *UI) runAction(h hitRegion) {
 		u.openChooser("up")
 	case actDown:
 		u.openChooser("down")
-	case actIsolate:
-		u.toggleIsolate()
+	case actIsolation:
+		u.isolationRect = h.r
+		u.draggingIsolation = true
+		u.draggingSlider = false
+		u.dragging = false
+		u.setIsolationFromX(u.lastMouseX)
+	case actIsolationPill:
+		u.setIsolation(isolationOff)
+	case actModulePriority:
+		u.toggleModulePriority()
+	case actSysOpen:
+		u.openSysMenu()
+	case actSysClose:
+		u.sysMenuOpen = false
+	case actSysToggle:
+		u.toggleSysExpanded(h.arg)
+	case actSysZoom:
+		u.zoomToSubsystem(h.arg)
+	case actSubsystemPill:
+		u.zoomToSubsystem("all")
 	case actLinked:
 		u.toggleLinked()
 	case actSpacing:
@@ -1059,9 +1758,8 @@ func (u *UI) runAction(h hitRegion) {
 		case model.FlowAll, model.FlowData, model.FlowInfo:
 			u.setFlow(h.arg)
 			u.status = "Flow lens: " + flowTitle(u.flow) + "."
-			if u.isolate {
-				cnt := u.isolatedScopeCount()
-				u.status += fmt.Sprintf(" Isolated to %d %s object%s%s.", cnt, u.isolatedScopeLabel(), plural(cnt), map[bool]string{true: " (Linked scope: full closure).", false: "."}[u.linked])
+			if u.isolation > isolationOff {
+				u.status += " " + u.isolationStatus()
 			} else if u.linked {
 				cnt := u.relevantCount()
 				u.status += fmt.Sprintf(" Linked selector: %d relevant object%s.", cnt, plural(cnt))
@@ -1075,27 +1773,186 @@ func (u *UI) runAction(h hitRegion) {
 		u.fitView()
 		u.status = "Fit: whole visible map."
 	case actSearchFocus:
-		u.searchFocused = true
-		u.chooser = nil
-		u.helpOpen = false
+		u.focusSearch()
 	case actSearchClear:
-		u.search = ""
-		u.searchMatches = nil
-		u.searchIdx = 0
+		u.clearSearch()
 		u.searchFocused = true
+	case actSearchResult:
+		u.chooseSearchMatch(h.idx)
 	case actBack:
 		u.goBack()
 	case actReload:
 		u.reload()
 	case actExport:
 		u.exportFiles()
+	case actExportView:
+		u.exportVisibleFiles()
+	case actContextClose:
+		u.closeContextMenu()
+	case actContextAction:
+		u.runContextAction(h.arg)
 	case actHelp:
 		u.helpOpen = true
 	case actHelpClose:
 		u.helpOpen = false
 	case actClose:
-		u.closed = true
+		u.Close()
 	}
+}
+
+type contextItem struct {
+	label string
+	arg   string
+	tip   tooltip
+}
+
+func (u *UI) contextItems() []contextItem {
+	n := u.g.Node(u.contextNode)
+	if n == nil {
+		return nil
+	}
+	items := []contextItem{
+		{label: "Select", arg: "select", tip: tooltip{title: "Select object", body: "Select this object, or deselect it if it is already selected."}},
+		{label: "Center on canvas", arg: "center", tip: tooltip{title: "Center on canvas", body: "Select this object and centre the canvas view on it."}},
+		{label: "Walk upstream", arg: "up", tip: tooltip{title: "Walk upstream", body: "Open the upstream chooser (or jump if there is one neighbour) from this object. Shortcut: u."}},
+		{label: "Walk downstream", arg: "down", tip: tooltip{title: "Walk downstream", body: "Open the downstream chooser (or jump if there is one neighbour) from this object. Shortcut: d."}},
+	}
+	if u.selected == u.contextNode {
+		items[0].label = "Deselect"
+	}
+	items = append(items,
+		contextItem{label: "Isolate: Direct", arg: "iso:direct", tip: tooltip{title: "Isolate Direct", body: "Show this object and its direct upstream/downstream neighbours in the active flow lens."}},
+		contextItem{label: "Isolate: Related", arg: "iso:related", tip: tooltip{title: "Isolate Related", body: "Show this object and its full relevant closure in the active flow lens."}},
+		contextItem{label: "Isolate: Dependencies", arg: "iso:deps", tip: tooltip{title: "Isolate Dependencies", body: "Show this object and its backing data-only dependency chain (devices, buses, modules; containment and aliases excluded)."}},
+	)
+	if u.isolation > isolationOff {
+		items = append(items, contextItem{label: "Stop isolation", arg: "iso:off", tip: tooltip{title: "Stop isolation", body: "Turn isolation off and show the normal group-filtered view again."}})
+	}
+	linkedLabel := "Turn Linked on"
+	if u.linked {
+		linkedLabel = "Turn Linked off"
+	}
+	items = append(items,
+		contextItem{label: linkedLabel, arg: "linked", tip: tooltip{title: "Linked selector", body: "Toggle the Linked selector (keeps this object and every relevant object visible). Shortcut: l."}},
+		contextItem{label: "Export visible view", arg: "export-view", tip: tooltip{title: "Export visible view", body: "Write the currently visible objects and edges as wire-view.* files to ./wire-export/. Shortcut: Shift+E."}},
+	)
+	return items
+}
+
+func (u *UI) closeContextMenu() {
+	u.contextNode = ""
+	u.contextBox = rect{}
+}
+
+func (u *UI) openContextMenu(id string, x, y float64) {
+	if u.g.Node(id) == nil {
+		return
+	}
+	u.contextNode = id
+	u.contextX, u.contextY = x, y
+	u.searchFocused = false
+	u.chooser = nil
+	u.helpOpen = false
+	u.sysMenuOpen = false
+	u.status = "Menu for " + u.g.Node(id).Label + " — choose an action (Esc closes)."
+}
+
+func (u *UI) handleRightClick(x, y float64) {
+	if u.contextNode != "" {
+		u.closeContextMenu()
+		return
+	}
+	if u.helpOpen || u.sysMenuOpen || u.chooser != nil {
+		return
+	}
+	if h, ok := u.hitAt(x, y); ok && (h.action == actSelect || h.action == actJump) {
+		if u.g.Node(h.arg) != nil {
+			u.openContextMenu(h.arg, x, y)
+		}
+	}
+}
+
+func (u *UI) runContextAction(arg string) {
+	id := u.contextNode
+	u.closeContextMenu()
+	n := u.g.Node(id)
+	if n == nil {
+		return
+	}
+	selectIfNeeded := func() {
+		if u.selected != id {
+			u.selectNode(id, true, false)
+		}
+	}
+	switch arg {
+	case "select":
+		if u.selected == id {
+			u.deselectNode()
+		} else {
+			u.selectNode(id, true, false)
+		}
+	case "center":
+		u.selectNode(id, true, false)
+		u.centerOnNode(id, 0.86)
+		u.status = "Centered on " + n.Label + "."
+	case "up":
+		selectIfNeeded()
+		u.openChooser("up")
+	case "down":
+		selectIfNeeded()
+		u.openChooser("down")
+	case "iso:direct":
+		selectIfNeeded()
+		u.setIsolation(isolationDirect)
+	case "iso:related":
+		selectIfNeeded()
+		u.setIsolation(isolationRelated)
+	case "iso:deps":
+		selectIfNeeded()
+		u.setIsolation(isolationDeps)
+	case "iso:off":
+		u.setIsolation(isolationOff)
+	case "linked":
+		selectIfNeeded()
+		u.toggleLinked()
+	case "export-view":
+		u.exportVisibleFiles()
+	}
+}
+
+// deselectNode clears the current selection (clicking the selected object
+// again). Linked closure/subsystem zoom stay active; isolation is turned off
+// because it needs a selected centre. The empty selection is preserved across
+// subsequent relayouts until the user selects an object again.
+func (u *UI) deselectNode() {
+	if u.selected == "" {
+		return
+	}
+	label := u.selected
+	if n := u.g.Node(u.selected); n != nil {
+		label = n.Label
+	}
+	wasIsolated := u.isolation > isolationOff
+	u.noSelection = true
+	u.selected = ""
+	if wasIsolated {
+		u.isolation = isolationOff
+	}
+	u.chooser = nil
+	u.helpOpen = false
+	u.searchFocused = false
+	u.inspScroll = 0
+	u.trail = nil
+	u.lay = nil
+	u.layKey = ""
+	u.rebuildLayout(false)
+	if wasIsolated {
+		u.fitView()
+		u.status = fmt.Sprintf("Deselected %s — isolation turned off.", label)
+	} else {
+		u.status = fmt.Sprintf("Deselected %s. Click an object to select it again.", label)
+	}
+	u.updateHover(u.lastMouseX, u.lastMouseY)
 }
 
 func (u *UI) selectNode(id string, pushHistory, center bool) bool {
@@ -1110,21 +1967,31 @@ func (u *UI) selectNode(id string, pushHistory, center bool) bool {
 		}
 	}
 	needLayout := false
-	if !u.isolate && !u.linked && !u.groups[n.Group] {
+	clearedSub := false
+	if u.subsystem != "" {
+		if node := u.subsystemNode(); node == nil || node.Match == nil || !node.Match(n) {
+			u.subsystem = ""
+			clearedSub = true
+		}
+	}
+	if u.isolation == isolationOff && !u.linked && u.subsystem == "" && !u.groups[n.Group] {
 		u.groups[n.Group] = true
 		needLayout = true
 	}
 	u.selected = id
+	u.noSelection = false
 	u.chooser = nil
 	u.helpOpen = false
 	u.inspScroll = 0
 	u.searchFocused = false
-	if needLayout || u.isolate || u.linked {
+	if needLayout || clearedSub || u.isolation > isolationOff || u.linked || u.subsystem != "" {
+		u.lay = nil
+		u.layKey = ""
 		u.rebuildLayout(false)
 	}
-	if u.isolate {
-		// Clicking a neighbour re-centres the isolated star around it; always
-		// frame the whole new neighbourhood.
+	if u.isolation > isolationOff {
+		// Clicking a neighbour re-centres the isolation scope around it; always
+		// frame the whole new scoped set.
 		u.fitView()
 	} else if u.linked {
 		// The relevant closure changed around the new selection. Keep the
@@ -1153,22 +2020,31 @@ func (u *UI) goBack() {
 	if n == nil {
 		return
 	}
+	clearedSub := false
+	if u.subsystem != "" {
+		if sn := u.subsystemNode(); sn == nil || sn.Match == nil || !sn.Match(n) {
+			u.subsystem = ""
+			clearedSub = true
+		}
+	}
 	needLayout := false
-	if !u.isolate && !u.linked && !u.groups[n.Group] {
+	if u.isolation == isolationOff && !u.linked && u.subsystem == "" && !u.groups[n.Group] {
 		u.groups[n.Group] = true
 		needLayout = true
 	}
 	u.selected = id
+	u.noSelection = false
 	u.chooser = nil
 	u.inspScroll = 0
-	if needLayout || u.isolate || u.linked {
+	if needLayout || clearedSub || u.isolation > isolationOff || u.linked || u.subsystem != "" {
+		u.lay = nil
+		u.layKey = ""
 		u.rebuildLayout(false)
 	}
 	u.focusSelection(0.86)
 	u.status = "Back to " + n.Label + "."
-	if u.isolate {
-		cnt := u.isolatedScopeCount()
-		u.status += fmt.Sprintf(" Isolated to %d %s object%s.", cnt, u.isolatedScopeLabel(), plural(cnt))
+	if u.isolation > isolationOff {
+		u.status += " " + u.isolationStatus()
 	} else if u.linked {
 		u.status += fmt.Sprintf(" Linked selector: %d relevant object%s shown.", u.relevantCount(), plural(u.relevantCount()))
 	}
@@ -1220,13 +2096,13 @@ func (u *UI) chooseCurrent() {
 }
 
 // setFlow changes the active flow lens and refreshes an isolated layout when
-// the set of linked objects changes with the lens.
+// the set of visible objects changes with the lens.
 func (u *UI) setFlow(flow string) {
 	if u.flow == flow {
 		return
 	}
 	u.flow = flow
-	if u.isolate {
+	if u.isolation > isolationOff {
 		u.rebuildLayout(false)
 		u.fitView()
 	} else if u.linked && u.selected != "" {
@@ -1237,54 +2113,172 @@ func (u *UI) setFlow(flow string) {
 	}
 }
 
-// toggleIsolate turns isolation on or off. While on, the canvas shows only the
-// selected object and its linked objects in the active flow lens. Isolate
-// combines with the Linked selector: with Linked off the scope is direct links
-// only; with Linked on the scope expands to the full relevant closure.
-func (u *UI) toggleIsolate() {
-	if u.selected == "" {
-		u.status = "Select an object first, then turn on Isolate."
-		return
-	}
+// isolationStatus describes the current isolation scope for the status bar.
+func (u *UI) isolationStatus() string {
 	n := u.g.Node(u.selected)
 	label := u.selected
 	if n != nil {
 		label = n.Label
 	}
-	u.isolate = !u.isolate
+	cnt := u.isolationScopeCount()
+	name := isolationLevelName(u.isolation)
+	var detail string
+	switch u.isolation {
+	case isolationRelated:
+		detail = fmt.Sprintf("full relevant closure in %s flow", u.flow)
+	case isolationDirect:
+		if u.linked {
+			detail = "direct links plus the full relevant closure"
+		} else {
+			detail = fmt.Sprintf("direct links in %s flow", u.flow)
+		}
+	case isolationDeps:
+		if u.linked {
+			detail = "backing data dependencies plus the full relevant closure"
+		} else {
+			detail = "backing data dependency chain (module links follow logical→driver→hardware; parent-mount links and aliases omitted)"
+		}
+	case isolationOnly:
+		if u.linked {
+			detail = "the selected object plus the full relevant closure"
+		} else {
+			return fmt.Sprintf("Isolated (Only selected): showing only %s (group chips paused). Press i or Esc to show all.", label)
+		}
+	}
+	prefix := "Isolated (" + name + ")"
+	if u.linked {
+		prefix += " + Linked"
+	}
+	return fmt.Sprintf("%s: showing only %s and %d object%s (%s; group chips paused). Press i or Esc to show all.", prefix, label, cnt, plural(cnt), detail)
+}
+
+// setIsolation moves the isolation slider to a stop. 0 turns isolation off;
+// 1..4 select Related, Direct, Dependencies and Only selected.
+func (u *UI) setIsolation(level int) {
+	if level < isolationOff {
+		level = isolationOff
+	}
+	if level > isolationOnly {
+		level = isolationOnly
+	}
+	if level > isolationOff {
+		u.isolationLast = level
+	}
+	if level == u.isolation {
+		return
+	}
+	u.isolation = level
+	u.chooser = nil
 	u.rebuildLayout(false)
-	if u.isolate {
+	if u.isolation > isolationOff {
 		u.fitView()
-	} else if u.selected != "" {
+	} else if u.g.Node(u.selected) != nil {
 		u.centerOnNode(u.selected, 0.86)
 	} else {
 		u.fitView()
 	}
-	if u.isolate {
-		cnt := u.isolatedScopeCount()
+	if u.isolation > isolationOff {
+		u.status = u.isolationStatus()
+		return
+	}
+	if n := u.g.Node(u.selected); n != nil {
 		if u.linked {
-			u.status = fmt.Sprintf("Isolated + Linked: showing only %s and %d relevant object%s (%s flow; group chips paused). Press i or Esc to show all.", label, cnt, plural(cnt), u.flow)
+			cnt := u.relevantCount()
+			u.status = fmt.Sprintf("Isolation off — Linked selector keeps %s and %d relevant object%s visible (%s flow); group chips filter the rest.", n.Label, cnt, plural(cnt), u.flow)
 		} else {
-			u.status = fmt.Sprintf("Isolated %s: showing only %d linked object%s (%s flow). Press i or Esc to show all.", label, cnt, plural(cnt), u.flow)
+			u.status = fmt.Sprintf("Isolation off — showing the full map around %s.", n.Label)
 		}
-	} else if u.linked {
-		cnt := u.relevantCount()
-		u.status = fmt.Sprintf("Isolation off — Linked selector keeps %s and %d relevant object%s visible (%s flow); group chips filter the rest.", label, cnt, plural(cnt), u.flow)
 	} else {
-		u.status = fmt.Sprintf("Isolation off — showing the full map around %s.", label)
+		u.status = "Isolation off — showing the full map."
+	}
+}
+
+// setIsolationFromX maps a pointer position on the inspector slider track to
+// the nearest isolation stop.
+func (u *UI) setIsolationFromX(x float64) {
+	r := u.isolationRect
+	if r.W <= 0 {
+		return
+	}
+	const pad = 10.0
+	x0, x1 := r.X+pad, r.X+r.W-pad
+	if x1 <= x0 {
+		return
+	}
+	t := (x - x0) / (x1 - x0)
+	if t < 0 {
+		t = 0
+	}
+	if t > 1 {
+		t = 1
+	}
+	level := int(math.Round(t * float64(isolationOnly)))
+	u.setIsolation(level)
+}
+
+// toggleIsolate turns isolation off, or restores the last non-off slider stop
+// (Direct by default). The i key uses this; dragging the slider selects stops
+// directly.
+func (u *UI) toggleIsolate() {
+	if u.selected == "" {
+		u.status = "Select an object first, then choose an isolation level."
+		return
+	}
+	if u.isolation > isolationOff {
+		u.setIsolation(isolationOff)
+		return
+	}
+	level := u.isolationLast
+	if level <= isolationOff {
+		level = isolationDefault
+	}
+	u.setIsolation(level)
+}
+
+// toggleModulePriority flips every module-provides edge in place. Default
+// priority places physical hardware upstream of its driver modules
+// (PCI -> snd_hda_intel -> ALSA); flipped priority reverses that chain
+// (ALSA -> snd_hda_intel -> PCI). The graph is re-ranked and the layout rebuilt
+// without re-collecting, and the current state is preserved on Reload.
+func (u *UI) toggleModulePriority() {
+	if u.g == nil {
+		return
+	}
+	flipped := u.g.ReverseEdges("module-provides")
+	u.flipModules = !u.flipModules
+	u.opts.FlipModuleChain = u.flipModules
+	if flipped > 0 {
+		u.g.Finalize()
+		layout.AssignRanks(u.g)
+	}
+	u.lay = nil
+	u.layKey = ""
+	u.rebuildLayout(false)
+	if u.selected != "" {
+		if u.isolation > isolationOff {
+			u.fitView()
+		} else {
+			u.centerOnNode(u.selected, 0.86)
+		}
+	} else {
+		u.fitView()
+	}
+	if u.flipModules {
+		u.status = fmt.Sprintf("Driver priority: logical → module → hardware (flipped %d module links; e.g. ALSA → driver → PCI). Click HW→MOD or press m to flip back.", flipped)
+	} else {
+		u.status = fmt.Sprintf("Driver priority: hardware → module → logical (%d module links; e.g. PCI → driver → ALSA). Click HW→MOD or press m to flip.", flipped)
 	}
 }
 
 // toggleLinked switches the Linked selector. When on, the selected object and
-// every object relevant to it (all upstream and downstream reachable objects in
-// the active flow lens) stay visible even when their group selector is off;
-// unrelated objects in disabled groups are still hidden. It combines with
-// Isolate: Linked + Isolate expands the isolated scope from direct links to the
-// full relevant closure.
+// every object relevant to it (its full relevant closure in the active flow
+// lens) stay visible even when their group selector is off; unrelated objects
+// in disabled groups are still hidden. Linked is additive to the isolation
+// slider: while isolated it unions the full closure into the selected stop.
 func (u *UI) toggleLinked() {
 	if u.linked {
 		u.linked = false
-		if !u.isolate {
+		if u.isolation == isolationOff && u.subsystem == "" {
 			// Preserve the selection when returning to plain group filtering.
 			if n := u.g.Node(u.selected); n != nil && !u.groups[n.Group] {
 				u.groups[n.Group] = true
@@ -1294,10 +2288,9 @@ func (u *UI) toggleLinked() {
 		u.inspScroll = 0
 		u.rebuildLayout(false)
 		if n := u.g.Node(u.selected); n != nil {
-			if u.isolate {
+			if u.isolation > isolationOff {
 				u.fitView()
-				cnt := u.isolateLinkedCount()
-				u.status = fmt.Sprintf("Linked selector off — Isolate still shows only %s and %d direct link%s (%s flow; group chips paused).", n.Label, cnt, plural(cnt), u.flow)
+				u.status = "Linked selector off — " + u.isolationStatus()
 			} else {
 				u.centerOnNode(u.selected, 0.86)
 				u.status = fmt.Sprintf("Linked selector off — group chips filter the map again; kept %s visible.", n.Label)
@@ -1324,9 +2317,9 @@ func (u *UI) toggleLinked() {
 		label = n.Label
 	}
 	cnt := u.relevantCount()
-	if u.isolate {
+	if u.isolation > isolationOff {
 		u.fitView()
-		u.status = fmt.Sprintf("Linked selector on + Isolate: showing only %s and %d relevant object%s (%s flow; group chips paused). Press l again to return to direct links.", label, cnt, plural(cnt), u.flow)
+		u.status = "Linked selector on — " + u.isolationStatus()
 		return
 	}
 	u.centerOnNode(u.selected, 0.86)
@@ -1366,7 +2359,7 @@ func (u *UI) setSpacing(v float64) {
 	}
 	u.spacing = v
 	u.rebuildLayout(false)
-	if u.isolate {
+	if u.isolation > isolationOff {
 		u.fitView()
 	} else if haveAnchor {
 		if r, ok := u.nodeRect(u.g.Node(u.selected)); ok {
@@ -1377,6 +2370,9 @@ func (u *UI) setSpacing(v float64) {
 		u.fitView()
 	}
 	u.status = fmt.Sprintf("Spacing %.2f× — drag the footer slider or use [ and ] (backslash resets to %.2f×).", v, spacingDefault)
+	if u.lay != nil && u.lay.AdaptiveScale > 1.0001 {
+		u.status += fmt.Sprintf(" Dense tiers auto-expanded by up to %.2f×.", u.lay.AdaptiveScale)
+	}
 }
 
 // adjustSpacing changes spacing by delta for keyboard shortcuts.
@@ -1421,10 +2417,10 @@ func (u *UI) toggleAllGroups() {
 		for _, grp := range model.GroupOrder {
 			u.groups[grp] = false
 		}
-		for _, grp := range []string{model.GroupHardware, model.GroupStorage, model.GroupNetwork, model.GroupTTY, model.GroupFilesystem, model.GroupAudio} {
+		for _, grp := range []string{model.GroupHardware, model.GroupBoot, model.GroupStorage, model.GroupNetwork, model.GroupTTY, model.GroupFilesystem, model.GroupAudio} {
 			u.groups[grp] = true
 		}
-		u.afterGroupsChanged("Default groups restored (modules and aliases hidden).")
+		u.afterGroupsChanged("Default groups restored (services, modules and aliases hidden).")
 		return
 	}
 	for _, grp := range model.GroupOrder {
@@ -1435,9 +2431,9 @@ func (u *UI) toggleAllGroups() {
 
 func (u *UI) afterGroupsChanged(msg string) {
 	u.rebuildLayout(false)
-	if u.selected == "" && len(u.lay.Pos) > 0 {
+	if u.selected == "" && !u.noSelection && len(u.lay.Pos) > 0 {
 		u.selectFirstVisible()
-		if u.isolate {
+		if u.isolation > isolationOff {
 			u.rebuildLayout(false)
 		}
 	}
@@ -1445,8 +2441,10 @@ func (u *UI) afterGroupsChanged(msg string) {
 	u.searchFocused = false
 	u.inspScroll = 0
 	u.focusSelection(0.80)
-	if u.isolate {
-		u.status = msg + " Group filters are suspended while Isolate is on."
+	if u.subsystem != "" {
+		u.status = msg + " Group filters are suspended while subsystem zoom is active."
+	} else if u.isolation > isolationOff {
+		u.status = msg + " Group filters are suspended while isolation is on."
 	} else if u.linked {
 		u.status = msg + fmt.Sprintf(" Linked selector keeps %d relevant object%s visible regardless of chips.", u.relevantCount(), plural(u.relevantCount()))
 	} else {
@@ -1455,20 +2453,137 @@ func (u *UI) afterGroupsChanged(msg string) {
 }
 
 func (u *UI) updateSearchMatches() {
-	u.searchIdx = 0
+	u.searchSel = 0
+	u.searchDropOffset = 0
 	if strings.TrimSpace(u.search) == "" {
 		u.searchMatches = nil
 		return
 	}
 	u.searchMatches = u.g.Search(u.search)
-	if len(u.searchMatches) == 0 {
+	switch len(u.searchMatches) {
+	case 0:
 		u.status = fmt.Sprintf("No objects match %q.", u.search)
-	} else {
-		u.status = fmt.Sprintf("%d match(es) — Enter to jump to next.", len(u.searchMatches))
+	case 1:
+		u.status = "1 match — press Enter to select it (Esc clears)."
+	default:
+		u.status = fmt.Sprintf("%d matches — use ↑↓/PgUp/PgDn and Enter, or click a row; Esc clears.", len(u.searchMatches))
 	}
 }
 
-func (u *UI) searchNext() {
+// searchDropdownVisible reports whether the search results menu should be
+// drawn. It appears while the search field is focused and more than one object
+// matches the query.
+func (u *UI) searchDropdownVisible() bool {
+	return u.searchFocused && strings.TrimSpace(u.search) != "" && len(u.searchMatches) > 1 &&
+		!u.helpOpen && !u.sysMenuOpen && u.chooser == nil
+}
+
+func (u *UI) searchDropdownStatus() string {
+	if len(u.searchMatches) <= 1 {
+		return "1 match — press Enter to select it (Esc clears)."
+	}
+	return fmt.Sprintf("%d matches — match %d highlighted: ↑↓/PgUp/PgDn move, Enter or click selects, Esc clears.",
+		len(u.searchMatches), u.searchSel+1)
+}
+
+// ensureSearchSelVisible clamps the highlighted match and scrolls the dropdown
+// window so that it remains visible.
+func (u *UI) ensureSearchSelVisible() {
+	n := len(u.searchMatches)
+	if n == 0 {
+		u.searchSel, u.searchDropOffset = 0, 0
+		return
+	}
+	if u.searchSel < 0 {
+		u.searchSel = 0
+	}
+	if u.searchSel >= n {
+		u.searchSel = n - 1
+	}
+	if u.searchSel < u.searchDropOffset {
+		u.searchDropOffset = u.searchSel
+	}
+	if u.searchSel >= u.searchDropOffset+searchDropMaxRows {
+		u.searchDropOffset = u.searchSel - searchDropMaxRows + 1
+	}
+	maxOff := n - searchDropMaxRows
+	if maxOff < 0 {
+		maxOff = 0
+	}
+	if u.searchDropOffset > maxOff {
+		u.searchDropOffset = maxOff
+	}
+	if u.searchDropOffset < 0 {
+		u.searchDropOffset = 0
+	}
+}
+
+func (u *UI) setSearchSel(idx int) {
+	if len(u.searchMatches) == 0 {
+		u.searchSel, u.searchDropOffset = 0, 0
+		return
+	}
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(u.searchMatches) {
+		idx = len(u.searchMatches) - 1
+	}
+	u.searchSel = idx
+	u.ensureSearchSelVisible()
+}
+
+func (u *UI) moveSearchSel(delta int) {
+	if len(u.searchMatches) <= 1 {
+		return
+	}
+	u.setSearchSel(u.searchSel + delta)
+	u.status = u.searchDropdownStatus()
+}
+
+// focusSearch focuses the search field and, when several objects match, opens
+// the results dropdown with the previous match highlighted.
+func (u *UI) focusSearch() {
+	u.searchFocused = true
+	u.chooser = nil
+	u.helpOpen = false
+	u.sysMenuOpen = false
+	if strings.TrimSpace(u.search) == "" {
+		return
+	}
+	if len(u.searchMatches) == 0 && strings.TrimSpace(u.search) != "" {
+		u.updateSearchMatches()
+	}
+	switch len(u.searchMatches) {
+	case 0:
+		u.status = fmt.Sprintf("No objects match %q.", u.search)
+	case 1:
+		u.searchSel = 0
+		u.status = "1 match — press Enter to select it (Esc clears)."
+	default:
+		u.setSearchSel(u.searchSel)
+		u.status = u.searchDropdownStatus()
+	}
+}
+
+// clearSearch clears the query, matches and dropdown cursor. The caller sets
+// searchFocused as appropriate.
+func (u *UI) clearSearch() {
+	u.searchFocused = false
+	if u.search == "" {
+		return
+	}
+	u.search = ""
+	u.searchMatches = nil
+	u.searchSel = 0
+	u.searchDropOffset = 0
+	u.status = "Search cleared."
+}
+
+// chooseSearchMatch selects one match from the results dropdown (or the single
+// match when Enter is pressed). The query stays active so the chosen object
+// remains highlighted on the canvas; focus leaves the search field.
+func (u *UI) chooseSearchMatch(idx int) {
 	if strings.TrimSpace(u.search) == "" {
 		return
 	}
@@ -1478,24 +2593,38 @@ func (u *UI) searchNext() {
 	if len(u.searchMatches) == 0 {
 		return
 	}
-	if u.searchIdx >= len(u.searchMatches) {
-		u.searchIdx = 0
+	if idx < 0 {
+		idx = 0
 	}
-	n := u.searchMatches[u.searchIdx]
-	u.searchIdx = (u.searchIdx + 1) % len(u.searchMatches)
+	if idx >= len(u.searchMatches) {
+		idx = len(u.searchMatches) - 1
+	}
+	u.setSearchSel(idx)
+	n := u.searchMatches[idx]
+	u.searchFocused = false
 	needLayout := false
-	if !u.isolate && !u.linked && !u.groups[n.Group] {
+	clearedSub := false
+	if u.subsystem != "" {
+		if node := u.subsystemNode(); node == nil || node.Match == nil || !node.Match(n) {
+			u.subsystem = ""
+			clearedSub = true
+		}
+	}
+	if u.isolation == isolationOff && !u.linked && u.subsystem == "" && !u.groups[n.Group] {
 		u.groups[n.Group] = true
 		needLayout = true
 	}
 	u.pushHistorySelected(n.ID)
 	u.selected = n.ID
+	u.noSelection = false
 	u.inspScroll = 0
-	if needLayout || u.isolate || u.linked {
+	if needLayout || clearedSub || u.isolation > isolationOff || u.linked || u.subsystem != "" {
+		u.lay = nil
+		u.layKey = ""
 		u.rebuildLayout(false)
 	}
 	u.focusSelection(0.88)
-	u.status = fmt.Sprintf("Match %d/%d: %s (%s). Enter for next.", (u.searchIdx+len(u.searchMatches)-1)%len(u.searchMatches)+1, len(u.searchMatches), n.Label, n.Title)
+	u.status = fmt.Sprintf("Selected match %d/%d: %s (%s).", idx+1, len(u.searchMatches), n.Label, n.Title)
 }
 
 func (u *UI) pushHistorySelected(newID string) {
@@ -1509,7 +2638,7 @@ func (u *UI) pushHistorySelected(newID string) {
 
 func (u *UI) reload() {
 	start := time.Now()
-	opts := collect.Options{Root: u.opts.Root, DisableCommands: u.opts.NoCommands}
+	opts := collect.Options{Root: u.opts.Root, DisableCommands: u.opts.NoCommands, FlipModuleChain: u.flipModules}
 	if u.opts.TimeoutSeconds > 0 {
 		opts.CommandTimeout = time.Duration(u.opts.TimeoutSeconds) * time.Second
 	}
@@ -1524,9 +2653,9 @@ func (u *UI) reload() {
 	u.lay = nil
 	u.layKey = ""
 	u.rebuildLayout(false)
-	if u.selected == "" {
+	if u.selected == "" && !u.noSelection {
 		u.selectFirstVisible()
-		if u.isolate {
+		if u.isolation > isolationOff {
 			u.rebuildLayout(false)
 		}
 	}
@@ -1536,22 +2665,49 @@ func (u *UI) reload() {
 }
 
 func (u *UI) exportFiles() {
-	dir := "wire-export"
+	u.exportFilesMode("wire-export", false)
+}
+
+func (u *UI) exportVisibleFiles() {
+	u.exportFilesMode("wire-export", true)
+}
+
+// exportFilesMode writes text/JSON/DOT/Mermaid files for either the full
+// in-memory graph (prefix wire) or the currently visible view (prefix
+// wire-view). The visible view includes exactly the objects laid out on the
+// canvas and edges whose endpoints are both visible.
+func (u *UI) exportFilesMode(dir string, visible bool) {
+	prefix := "wire"
+	g := u.g
+	label := "full graph"
+	if visible {
+		if u.lay == nil || len(u.lay.Pos) == 0 {
+			u.status = "Export view: no visible objects to export."
+			return
+		}
+		allow := make(map[string]bool, len(u.lay.Pos))
+		for id := range u.lay.Pos {
+			allow[id] = true
+		}
+		g = u.g.Subgraph(allow)
+		prefix = "wire-view"
+		label = "visible view"
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		u.status = "Export failed: " + err.Error()
 		return
 	}
-	text := render.Text(u.g, render.TextOptions{Color: false, Width: 110, ShowAliases: true})
-	js, err := render.JSON(u.g)
+	text := render.Text(g, render.TextOptions{Color: false, Width: 110, ShowAliases: true})
+	js, err := render.JSON(g)
 	if err != nil {
 		u.status = "Export failed: " + err.Error()
 		return
 	}
 	files := map[string][]byte{
-		"wire.txt":  []byte(text),
-		"wire.json": js,
-		"wire.dot":  []byte(render.DOT(u.g)),
-		"wire.mmd":  []byte(render.Mermaid(u.g)),
+		prefix + ".txt":  []byte(text),
+		prefix + ".json": js,
+		prefix + ".dot":  []byte(render.DOT(g)),
+		prefix + ".mmd":  []byte(render.Mermaid(g)),
 	}
 	for name, data := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
@@ -1560,5 +2716,5 @@ func (u *UI) exportFiles() {
 		}
 	}
 	abs, _ := filepath.Abs(dir)
-	u.status = "Exported text, JSON, DOT and Mermaid to " + abs
+	u.status = fmt.Sprintf("Exported %s (%d objects, %d flows) as %s.* to %s", label, len(g.Nodes), len(g.Edges), prefix, abs)
 }

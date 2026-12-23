@@ -24,7 +24,9 @@ func guiDebug(format string, args ...any) {
 
 func run(opts Options) error {
 	start := time.Now()
-	copts := collect.Options{Root: opts.Root, DisableCommands: opts.NoCommands}
+	// Restore GUI preferences for interactive windows (never for snapshots).
+	opts = applyGUISettings(opts)
+	copts := collect.Options{Root: opts.Root, DisableCommands: opts.NoCommands, FlipModuleChain: opts.FlipModuleChain}
 	if opts.TimeoutSeconds > 0 {
 		copts.CommandTimeout = time.Duration(opts.TimeoutSeconds) * time.Second
 	}
@@ -82,11 +84,18 @@ func runSnapshot(g *model.Graph, opts Options) error {
 		u.selectNode(sel, false, true)
 		img = u.Render()
 	}
-	// Isolate and Linked are independent selectors and can be combined: both
-	// on isolates the full relevant closure.
+	// Isolation slider / legacy Isolate toggle. WIRE_SNAPSHOT_ISOLATE=1 keeps
+	// its old meaning (Direct links); WIRE_SNAPSHOT_ISOLATION selects any stop
+	// by name or number (off, related, direct, deps, only).
 	if os.Getenv("WIRE_SNAPSHOT_ISOLATE") == "1" {
-		u.toggleIsolate()
+		u.setIsolation(isolationDirect)
 		img = u.Render()
+	}
+	if v := os.Getenv("WIRE_SNAPSHOT_ISOLATION"); v != "" {
+		if level, ok := parseIsolationSpec(v); ok {
+			u.setIsolation(level)
+			img = u.Render()
+		}
 	}
 	if os.Getenv("WIRE_SNAPSHOT_LINKED") == "1" {
 		u.toggleLinked()
@@ -100,8 +109,51 @@ func runSnapshot(g *model.Graph, opts Options) error {
 			u.openChooser("up")
 		case "downstream":
 			u.openChooser("down")
+		case "systems", "sys", "subsystems":
+			u.openSysMenu()
 		}
 		img = u.Render()
+	}
+	// Optional subsystem zoom for documentation/tests: a /sys-style path or
+	// subsystem ID (e.g. "/sys/class/sound").
+	if sub := os.Getenv("WIRE_SNAPSHOT_SUBSYSTEM"); sub != "" {
+		if u.zoomToSubsystemPath(sub) {
+			img = u.Render()
+		}
+	}
+	// Optional search query for screenshots/docs: focuses the search field and
+	// opens the multi-match dropdown when more than one object matches.
+	if q := os.Getenv("WIRE_SNAPSHOT_SEARCH"); q != "" {
+		u.search = q
+		u.updateSearchMatches()
+		u.searchFocused = true
+		if v := os.Getenv("WIRE_SNAPSHOT_SEARCH_INDEX"); v != "" {
+			var idx int
+			if _, err := fmt.Sscanf(v, "%d", &idx); err == nil {
+				u.setSearchSel(idx)
+			}
+		}
+		if u.searchDropdownVisible() {
+			u.status = u.searchDropdownStatus()
+		}
+		img = u.Render()
+	}
+	// Optional right-click context menu screenshot for a node ID.
+	if id := os.Getenv("WIRE_SNAPSHOT_CONTEXT"); id != "" {
+		if n := g.Node(id); n != nil {
+			if r, ok := u.nodeRect(n); ok {
+				u.openContextMenu(id, r.X+r.W-6, r.Y+r.H/2)
+				img = u.Render()
+			}
+		}
+	}
+	// Optional pointer hover for tooltip screenshots: "x,y" in logical pixels.
+	if hv := os.Getenv("WIRE_SNAPSHOT_HOVER"); hv != "" {
+		var x, y float64
+		if _, err := fmt.Sscanf(hv, "%f,%f", &x, &y); err == nil {
+			u.HandleEvent(Event{Type: EvMotion, X: x, Y: y})
+			img = u.Render()
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(opts.SnapshotPath), 0o755); err != nil {
 		return err

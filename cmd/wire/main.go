@@ -42,11 +42,13 @@ COMMON FLAGS
   --output, -o FILE       write output to FILE instead of stdout
   --color MODE            auto | always | never             (default auto)
   --no-aliases            hide alias index and alias lines in text reports
-  --sections LIST         comma-separated text sections: storage,network,tty,
-                          audio,filesystems,dm,modules,aliases
+  --sections LIST         comma-separated text sections: boot,storage,network,
+                          tty,audio,filesystems,dm,modules,services,aliases
   --width N               wrap width for text reports (default 110)
   --root DIR              inspect an alternate filesystem root (testing)
   --no-commands           do not run optional helpers (pw-dump, pactl, ip, ...)
+  --flip-module-chain     reverse module links (default physical hardware -> driver
+                          module -> logical node; flipped: logical -> driver -> hardware)
   --timeout SECONDS       timeout for optional helper commands (default 4)
 
 EXPORT FLAGS
@@ -57,14 +59,39 @@ EXPORT FLAGS
 TUI / GUI
   See 'wire tui --help' and 'wire gui --help'.
   GUI: click any object; Upstream/Downstream (u/d) walk the graph; 'f' switches
-  All/Data/Info. The 'Linked' selector (l) keeps the selected object and every
-  object relevant to it (full upstream + downstream closure) visible even when
-  their group chips are off; the 'Isolate' toolbar chip / inspector button (i)
-  shows ONLY the selected object and its direct links. Linked and Isolate
-  combine: with both on, Isolate shows only the full relevant closure. Drag the
-  footer Spacing slider (or use [ / ]; \ resets) to tighten or spread the
-  layout from 0.40x to 2.50x.
-  TUI: the same flow walk with u/d/f, l linked selector, i isolate, / search.
+  All/Data/Info. The inspector ISOLATION slider scales focus: Related (full
+  relevant closure), Direct (direct links), Dependencies (upstream data
+  dependency chain: backing devices, buses and modules; parent-mount links and
+  aliases omitted), Only selected. 'i' toggles isolation Off <-> last stop.
+  The 'Linked' selector (l) keeps the selected object and every object relevant
+  to it visible even when group chips are off; while isolated it adds the full
+  closure to the selected stop. Drag the footer Spacing slider (or use [ / ];
+  \ resets) to tighten or spread the layout from 0.40x to 2.50x.
+  Boot & BIOS: the Boot toolbar chip / TUI view (0) shows BIOS/System/Baseboard/
+  Chassis, UEFI/Legacy boot mode, EFI boot entries, GRUB/systemd-boot entries
+  and kernels. dmidecode is used for full SMBIOS details when available; run
+  with sudo/root for serials, UUIDs and full BIOS tables (a notice is shown
+  when access is limited).
+  Driver priority: the toolbar HW->MOD / MOD->HW button (m, or the startup
+  flag --flip-module-chain) flips module chains between hardware -> driver ->
+  logical and logical -> driver -> hardware.
+  Subsystem zoom: SYS button or 's' opens the /sys-modeled tree (/sys/bus,
+  /sys/class, /sys/block, /sys/fs, /sys/firmware, /sys/module, /dev); arrow
+  keys move/expand, Enter zooms the canvas into a branch, Esc or the pill exits.
+  Services: the Svc chip / TUI Services tab (Tab) shows systemd units with
+  dependencies and mount-unit links (off by default; --sections services in
+  text reports).
+  Search: multiple GUI matches open a results dropdown (arrows/wheel/Enter or
+  click); TUI arrows move through filtered results. Right-click an object card
+  for Select/Center/Walk/Isolate/Linked/Export view. GUI/TUI Export view (Shift+E
+  or TUI E) writes wire-view.* for the visible scope.
+  Preferences: GUI group chips, flow lens, base spacing, driver priority and
+  window size plus TUI tab, alias visibility, flow lens and driver priority are
+  saved on exit and restored next launch (--no-settings disables,
+  --reset-settings starts fresh; snapshots skip).
+  TUI: the same flow walk with u/d/f, l linked selector, i isolation toggle,
+  I isolation stops (Related/Direct/Deps/Only), / search, m live driver
+  priority, s subsystem zoom tree, mouse clicks/wheel and scrollable help.
 
 FLOW DIRECTION
   upstream   ← where an object comes from: hardware, backing devices, lower
@@ -101,8 +128,8 @@ func run(args []string) int {
 	return cmdReport(args)
 }
 
-func collectGraph(root string, noCommands bool, timeoutSec int) *model.Graph {
-	opts := collect.Options{Root: root, DisableCommands: noCommands}
+func collectGraph(root string, noCommands, flipModuleChain bool, timeoutSec int) *model.Graph {
+	opts := collect.Options{Root: root, DisableCommands: noCommands, FlipModuleChain: flipModuleChain}
 	if timeoutSec > 0 {
 		opts.CommandTimeout = time.Duration(timeoutSec) * time.Second
 	}
@@ -180,6 +207,7 @@ func cmdReport(args []string) int {
 	width := fs.Int("width", 110, "wrap width for text output")
 	root := fs.String("root", "", "alternate filesystem root")
 	noCommands := fs.Bool("no-commands", false, "do not run optional helper commands")
+	flipModuleChain := fs.Bool("flip-module-chain", false, "reverse module links (default hardware -> driver -> logical; flipped logical -> driver -> hardware)")
 	timeout := fs.Int("timeout", 4, "timeout in seconds for helper commands")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -196,7 +224,7 @@ func cmdReport(args []string) int {
 		fmt.Fprintf(os.Stderr, "wire: unknown format %q (want text, json, dot or mermaid)\n", *format)
 		return 2
 	}
-	g := collectGraph(*root, *noCommands, *timeout)
+	g := collectGraph(*root, *noCommands, *flipModuleChain, *timeout)
 	textOpt := render.TextOptions{
 		Color:       autoColor(*colorMode) && f == "text",
 		Width:       *width,
@@ -236,6 +264,7 @@ func cmdExport(args []string) int {
 	width := fs.Int("width", 110, "wrap width for text export")
 	root := fs.String("root", "", "alternate filesystem root")
 	noCommands := fs.Bool("no-commands", false, "do not run optional helper commands")
+	flipModuleChain := fs.Bool("flip-module-chain", false, "reverse module links (default hardware -> driver -> logical; flipped logical -> driver -> hardware)")
 	timeout := fs.Int("timeout", 4, "timeout in seconds for helper commands")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -260,7 +289,7 @@ func cmdExport(args []string) int {
 		}
 		want[f] = true
 	}
-	g := collectGraph(*root, *noCommands, *timeout)
+	g := collectGraph(*root, *noCommands, *flipModuleChain, *timeout)
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		fmt.Fprintln(os.Stderr, "wire export:", err)
 		return 1
@@ -312,6 +341,7 @@ func cmdInfo(args []string) int {
 	colorMode := fs.String("color", "auto", "colorize text output: auto, always, never")
 	root := fs.String("root", "", "alternate filesystem root")
 	noCommands := fs.Bool("no-commands", false, "do not run optional helper commands")
+	flipModuleChain := fs.Bool("flip-module-chain", false, "reverse module links (default hardware -> driver -> logical; flipped logical -> driver -> hardware)")
 	timeout := fs.Int("timeout", 4, "timeout in seconds for helper commands")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -324,7 +354,7 @@ func cmdInfo(args []string) int {
 		return 2
 	}
 	q := strings.Join(fs.Args(), " ")
-	g := collectGraph(*root, *noCommands, *timeout)
+	g := collectGraph(*root, *noCommands, *flipModuleChain, *timeout)
 	matches := matchNodes(g, q)
 	if len(matches) == 0 {
 		fmt.Fprintf(os.Stderr, "wire info: no object matches %q\n", q)

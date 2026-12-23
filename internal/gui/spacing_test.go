@@ -1,10 +1,13 @@
 package gui
 
 import (
+	"fmt"
 	"math"
+	"strings"
 	"testing"
 
 	"wire/internal/layout"
+	"wire/internal/model"
 )
 
 func TestSpacingChangesLayoutAndKeepsSelectionAnchored(t *testing.T) {
@@ -81,12 +84,45 @@ func TestSpacingChangesLayoutAndKeepsSelectionAnchored(t *testing.T) {
 	u.setSpacing(1.0)
 	u.toggleIsolate()
 	u.setSpacing(1.4)
-	if math.Abs(u.spacing-1.4) > 1e-9 || !u.isolate {
-		t.Errorf("isolate spacing change failed: spacing=%v isolate=%v", u.spacing, u.isolate)
+	if math.Abs(u.spacing-1.4) > 1e-9 || u.isolation == isolationOff {
+		t.Errorf("isolate spacing change failed: spacing=%v isolation=%q", u.spacing, isolationLevelName(u.isolation))
 	}
 	u.toggleLinked()
 	u.setSpacing(0.7)
 	if !u.linked || math.Abs(u.spacing-0.7) > 1e-9 {
 		t.Errorf("linked spacing change failed: spacing=%v linked=%v", u.spacing, u.linked)
+	}
+}
+
+func TestSpacingTooltipAndStatusReportAdaptiveDensity(t *testing.T) {
+	g := model.New()
+	g.AddNode(&model.Node{ID: "src", Kind: "disk", Group: model.GroupStorage, Label: "src"})
+	for i := 0; i < 20; i++ {
+		id := fmt.Sprintf("leaf%02d", i)
+		g.AddNode(&model.Node{ID: id, Kind: "disk", Group: model.GroupStorage, Label: id})
+		g.AddEdge("src", id, "link", model.ClassData, "")
+	}
+	g.AddNode(&model.Node{ID: "dst", Kind: "disk", Group: model.GroupStorage, Label: "dst"})
+	for i := 0; i < 20; i++ {
+		g.AddEdge(fmt.Sprintf("leaf%02d", i), "dst", "link", model.ClassData, "")
+	}
+	layout.AssignRanks(g)
+	u, err := NewUI(g, Options{Width: 1440, Height: 900})
+	if err != nil {
+		t.Fatalf("NewUI: %v", err)
+	}
+	if u.lay == nil || u.lay.AdaptiveScale <= 1.001 || u.lay.AdaptiveTiers != 1 {
+		t.Fatalf("dense tier should trigger adaptive layout: %+v", u.lay)
+	}
+	tip := u.defaultTooltip(hitRegion{action: actSpacing})
+	if !strings.Contains(tip.title, "Spacing:") || !strings.Contains(tip.body, "automatically") {
+		t.Errorf("spacing tooltip should explain adaptive spacing: %+v", tip)
+	}
+	if !strings.Contains(tip.body, "Dense tiers") || !strings.Contains(tip.body, "auto-expanded") {
+		t.Errorf("spacing tooltip should report current adaptive state: %+v", tip)
+	}
+	u.setSpacing(1.8)
+	if !strings.Contains(u.status, "Dense tiers auto-expanded") {
+		t.Errorf("spacing status should mention adaptive expansion: %q", u.status)
 	}
 }

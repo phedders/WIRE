@@ -744,7 +744,7 @@ func (c *collector) charNodeForPath(path, rel string, maj, min int, dev string, 
 		id += ":" + strconv.Itoa(min)
 	}
 	title := "character device " + path
-	subtitle := joinNonEmpty(" · ", cls, driver, path)
+	subtitle := joinNonEmpty(" · ", "character device", cls, driver, path)
 	attrs := map[string]string{
 		"dev": path, "major": strconv.Itoa(maj), "minor": strconv.Itoa(min),
 		"major_minor": dev, "subsystem": cls, "driver": driver, "module": mod,

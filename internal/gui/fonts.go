@@ -293,25 +293,30 @@ func (c *canvas) blend(x, y int, col color.NRGBA, alpha float64) {
 	if alpha <= 0 {
 		return
 	}
-	b := c.img.Bounds()
-	if x < b.Min.X || y < b.Min.Y || x >= b.Max.X || y >= b.Max.Y {
+	a := alpha * float64(col.A) / 255.0
+	c.blendAlpha(x, y, col, a)
+}
+
+// blendAlpha blends col using an already-normalised alpha (coverage ×
+// alpha × col.A/255). Bounds are checked against the image rectangle directly
+// to keep anti-aliased line fills cheap.
+func (c *canvas) blendAlpha(x, y int, col color.NRGBA, a float64) {
+	if a <= 0 {
 		return
 	}
-	a := alpha * float64(col.A) / 255.0
-	if a <= 0 {
+	b := c.img.Rect
+	if x < b.Min.X || y < b.Min.Y || x >= b.Max.X || y >= b.Max.Y {
 		return
 	}
 	if a > 1 {
 		a = 1
 	}
-	i := c.img.PixOffset(x, y)
+	i := (y-b.Min.Y)*c.img.Stride + (x-b.Min.X)*4
 	p := c.img.Pix
-	r := float64(col.R) * a
-	g := float64(col.G) * a
-	bl := float64(col.B) * a
-	p[i+0] = uint8(r + float64(p[i+0])*(1-a) + 0.5)
-	p[i+1] = uint8(g + float64(p[i+1])*(1-a) + 0.5)
-	p[i+2] = uint8(bl + float64(p[i+2])*(1-a) + 0.5)
+	inv := 1 - a
+	p[i+0] = uint8(float64(col.R)*a + float64(p[i+0])*inv + 0.5)
+	p[i+1] = uint8(float64(col.G)*a + float64(p[i+1])*inv + 0.5)
+	p[i+2] = uint8(float64(col.B)*a + float64(p[i+2])*inv + 0.5)
 	p[i+3] = 255
 }
 
@@ -438,7 +443,8 @@ func distSeg(px, py, ax, ay, bx, by float64) float64 {
 	return math.Hypot(px-(ax+t*dx), py-(ay+t*dy))
 }
 
-// line draws an anti-aliased thick line by subdividing it into short pieces.
+// line draws an anti-aliased thick line. lineSeg walks only the narrow band
+// around the segment, so no fixed-length subdivision is needed.
 func (c *canvas) line(x0, y0, x1, y1, width float64, col color.NRGBA, alpha float64) {
 	// Logical -> device.
 	x0 *= c.scale
@@ -446,34 +452,152 @@ func (c *canvas) line(x0, y0, x1, y1, width float64, col color.NRGBA, alpha floa
 	x1 *= c.scale
 	y1 *= c.scale
 	w := width * c.scale
-	length := math.Hypot(x1-x0, y1-y0)
-	n := int(math.Ceil(length / 24))
-	if n < 1 {
-		n = 1
-	}
-	for i := 0; i < n; i++ {
-		t0 := float64(i) / float64(n)
-		t1 := float64(i+1) / float64(n)
-		ax, ay := x0+(x1-x0)*t0, y0+(y1-y0)*t0
-		bx, by := x0+(x1-x0)*t1, y0+(y1-y0)*t1
-		c.lineSeg(ax, ay, bx, by, w, col, alpha)
-	}
+	c.lineSeg(x0, y0, x1, y1, w, col, alpha)
 }
 
+// lineSeg rasterises a short anti-aliased thick segment. It walks only the
+// thin band around the segment (rather than the full bounding rectangle) and
+// uses the perpendicular-distance formula along the major axis, avoiding a
+// sqrt/projection per pixel. This is the hottest path when drawing hundreds of
+// graph edges and makes interaction substantially more responsive.
 func (c *canvas) lineSeg(ax, ay, bx, by, w float64, col color.NRGBA, alpha float64) {
-	pad := w/2 + 1.2
-	x0 := int(math.Floor(math.Min(ax, bx) - pad))
-	x1 := int(math.Ceil(math.Max(ax, bx) + pad))
-	y0 := int(math.Floor(math.Min(ay, by) - pad))
-	y1 := int(math.Ceil(math.Max(ay, by) + pad))
-	for yy := y0; yy <= y1; yy++ {
-		for xx := x0; xx <= x1; xx++ {
-			d := distSeg(float64(xx)+0.5, float64(yy)+0.5, ax, ay, bx, by)
-			if d < w/2+1 {
-				cov := clamp01(w/2 + 0.5 - d)
-				if cov > 0 {
-					c.blend(xx, yy, col, alpha*cov)
+	coverR := w/2 + 0.5
+	if coverR <= 0 || alpha <= 0 {
+		return
+	}
+	baseA := alpha * float64(col.A) / 255.0
+	if baseA <= 0 {
+		return
+	}
+	dx, dy := bx-ax, by-ay
+	absDX, absDY := math.Abs(dx), math.Abs(dy)
+	length := math.Hypot(dx, dy)
+
+	// Point/very short segment: square cap around (ax, ay).
+	if length < 1e-9 {
+		x0 := int(math.Floor(ax - coverR))
+		x1 := int(math.Ceil(ax + coverR))
+		y0 := int(math.Floor(ay - coverR))
+		y1 := int(math.Ceil(ay + coverR))
+		for yy := y0; yy <= y1; yy++ {
+			py := float64(yy) + 0.5 - ay
+			for xx := x0; xx <= x1; xx++ {
+				px := float64(xx) + 0.5 - ax
+				d := math.Sqrt(px*px + py*py)
+				if d < coverR {
+					c.blendAlpha(xx, yy, col, baseA*(coverR-d))
 				}
+			}
+		}
+		return
+	}
+
+	if absDX >= absDY {
+		// X-major: for each pixel column, y is within coverR*len/|dx| of
+		// the segment's line (exact perpendicular distance * |dx|/len).
+		scaleY := absDX / length // d = |py-yc| * scaleY
+		lim := coverR / scaleY
+		minX, maxX := ax, bx
+		if minX > maxX {
+			minX, maxX = maxX, minX
+		}
+		leftX, leftY, rightX, rightY := ax, ay, bx, by
+		if ax > bx {
+			leftX, leftY, rightX, rightY = bx, by, ax, ay
+		}
+		x0 := int(math.Floor(minX - coverR))
+		x1 := int(math.Ceil(maxX + coverR))
+		for xx := x0; xx <= x1; xx++ {
+			px := float64(xx) + 0.5
+			if px < minX {
+				// Left endpoint cap.
+				ey0 := int(math.Floor(leftY - coverR))
+				ey1 := int(math.Ceil(leftY + coverR))
+				ox := px - leftX
+				for yy := ey0; yy <= ey1; yy++ {
+					oy := float64(yy) + 0.5 - leftY
+					d := math.Sqrt(ox*ox + oy*oy)
+					if d < coverR {
+						c.blendAlpha(xx, yy, col, baseA*(coverR-d))
+					}
+				}
+				continue
+			}
+			if px > maxX {
+				// Right endpoint cap.
+				ey0 := int(math.Floor(rightY - coverR))
+				ey1 := int(math.Ceil(rightY + coverR))
+				ox := px - rightX
+				for yy := ey0; yy <= ey1; yy++ {
+					oy := float64(yy) + 0.5 - rightY
+					d := math.Sqrt(ox*ox + oy*oy)
+					if d < coverR {
+						c.blendAlpha(xx, yy, col, baseA*(coverR-d))
+					}
+				}
+				continue
+			}
+			yc := ay + (px-ax)*dy/dx
+			y0 := int(math.Floor(yc - lim))
+			y1 := int(math.Ceil(yc + lim))
+			for yy := y0; yy <= y1; yy++ {
+				d := math.Abs(float64(yy)+0.5-yc) * scaleY
+				if d < coverR {
+					c.blendAlpha(xx, yy, col, baseA*(coverR-d))
+				}
+			}
+		}
+		return
+	}
+
+	// Y-major: symmetric walk over pixel rows.
+	scaleX := absDY / length
+	lim := coverR / scaleX
+	minY, maxY := ay, by
+	if minY > maxY {
+		minY, maxY = maxY, minY
+	}
+	topX, topY, botX, botY := ax, ay, bx, by
+	if ay > by {
+		topX, topY, botX, botY = bx, by, ax, ay
+	}
+	y0 := int(math.Floor(minY - coverR))
+	y1 := int(math.Ceil(maxY + coverR))
+	for yy := y0; yy <= y1; yy++ {
+		py := float64(yy) + 0.5
+		if py < minY {
+			ex0 := int(math.Floor(topX - coverR))
+			ex1 := int(math.Ceil(topX + coverR))
+			oy := py - topY
+			for xx := ex0; xx <= ex1; xx++ {
+				ox := float64(xx) + 0.5 - topX
+				d := math.Sqrt(ox*ox + oy*oy)
+				if d < coverR {
+					c.blendAlpha(xx, yy, col, baseA*(coverR-d))
+				}
+			}
+			continue
+		}
+		if py > maxY {
+			ex0 := int(math.Floor(botX - coverR))
+			ex1 := int(math.Ceil(botX + coverR))
+			oy := py - botY
+			for xx := ex0; xx <= ex1; xx++ {
+				ox := float64(xx) + 0.5 - botX
+				d := math.Sqrt(ox*ox + oy*oy)
+				if d < coverR {
+					c.blendAlpha(xx, yy, col, baseA*(coverR-d))
+				}
+			}
+			continue
+		}
+		xc := ax + (py-ay)*dx/dy
+		x0 := int(math.Floor(xc - lim))
+		x1 := int(math.Ceil(xc + lim))
+		for xx := x0; xx <= x1; xx++ {
+			d := math.Abs(float64(xx)+0.5-xc) * scaleX
+			if d < coverR {
+				c.blendAlpha(xx, yy, col, baseA*(coverR-d))
 			}
 		}
 	}

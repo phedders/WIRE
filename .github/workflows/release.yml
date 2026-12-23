@@ -1,0 +1,126 @@
+name: Release packages
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (for example v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test and vet
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Format check
+        run: |
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt needed:" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
+      - name: Test
+        run: go test -count=1 ./...
+      - name: Vet
+        run: go vet ./...
+
+  build:
+    name: Build ${{ matrix.goarch }} release assets
+    needs: test
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goarch: amd64
+            runner: ubuntu-latest
+          - goarch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm squashfs-tools desktop-file-utils zsync
+      - name: Resolve release tag and version
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
+        run: |
+          tag="${RELEASE_TAG:-${GITHUB_REF_NAME}}"
+          if [ -z "$tag" ]; then
+            echo "cannot determine release tag" >&2
+            exit 1
+          fi
+          case "$tag" in
+            v*) version="${tag#v}" ;;
+            *)  version="$tag" ;;
+          esac
+          if [ -z "$version" ]; then
+            echo "empty version from tag '$tag'" >&2
+            exit 1
+          fi
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "Building WIRE $version (${{ matrix.goarch }})"
+      - name: Build static binary, deb, rpm and AppImage
+        run: make packages GOARCH="${{ matrix.goarch }}" VERSION="$VERSION"
+      - name: Verify static binary and packages
+        run: |
+          file bin/wire
+          ldd bin/wire || true
+          ./bin/wire version
+          ls -lh dist
+          (cd dist && sha256sum -c checksums.txt)
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wire-release-${{ matrix.goarch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download package artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: wire-release-*
+          merge-multiple: true
+      - name: Publish assets to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
+        run: |
+          ls -lh dist
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/* \
+              --title "WIRE ${RELEASE_TAG#v}" \
+              --generate-notes \
+              --target "$GITHUB_SHA"
+          fi

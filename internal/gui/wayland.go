@@ -626,6 +626,10 @@ func (w *wlConn) handlePointer(opcode uint32, a *wlArgs) error {
 					w.ui.HandleEvent(Event{Type: EvUp, X: w.ptrX, Y: w.ptrY})
 				}
 			}
+		} else if btn == 0x111 && state == 1 { // BTN_RIGHT
+			if w.ui != nil {
+				w.ui.HandleEvent(Event{Type: EvDown, X: w.ptrX, Y: w.ptrY, Right: true, Shift: w.shiftDown})
+			}
 		}
 	case 4: // axis(time, axis, value)
 		a.u32()

@@ -9,13 +9,19 @@ import (
 )
 
 const (
-	Version       = "1.0.0"
 	FormatVersion = 1
 )
+
+// Version is the binary/report generator version. It defaults to the current
+// release version and can be overridden at build time with
+// -ldflags "-X wire/internal/model.Version=<version>".
+var Version = "1.0.0"
 
 // Node groups. A group is the primary visual/filter category of a node.
 const (
 	GroupHardware   = "hardware"
+	GroupBoot       = "boot"
+	GroupServices   = "services"
 	GroupStorage    = "storage"
 	GroupNetwork    = "network"
 	GroupTTY        = "tty"
@@ -40,13 +46,15 @@ const (
 
 // GroupOrder is the canonical order of groups in reports and toolbars.
 var GroupOrder = []string{
-	GroupHardware, GroupStorage, GroupNetwork, GroupTTY,
+	GroupHardware, GroupBoot, GroupServices, GroupStorage, GroupNetwork, GroupTTY,
 	GroupFilesystem, GroupAudio, GroupModules, GroupNaming,
 }
 
 // GroupTitles maps group ids to human readable titles.
 var GroupTitles = map[string]string{
 	GroupHardware:   "Hardware",
+	GroupBoot:       "Boot & BIOS",
+	GroupServices:   "Services",
 	GroupStorage:    "Storage",
 	GroupNetwork:    "Network",
 	GroupTTY:        "TTY & Serial",
@@ -61,6 +69,10 @@ func GroupForKind(kind string) string {
 	switch kind {
 	case "pci", "usb", "platform", "chardev", "drm", "input", "hidraw", "video4linux", "i2c", "gpio", "leds", "hwmon", "power", "bluetooth", "rfkill", "watchdog", "rtc", "tpm", "accel", "mei", "bsg", "scsi-generic", "dma-heap", "ptp", "pps", "netdev-subsys":
 		return GroupHardware
+	case "bios", "system", "baseboard", "chassis", "boot", "kernel", "efi-entry", "bootloader", "boot-entry":
+		return GroupBoot
+	case "service", "socket", "timer", "mount-unit", "automount", "swap-unit", "target", "path-unit", "slice", "scope", "device-unit", "unit":
+		return GroupServices
 	case "disk", "part", "dm", "lv", "lvm-pv", "lvm-vg", "md", "loop", "zram", "bcache":
 		return GroupStorage
 	case "netdev", "address", "route", "veth-peer", "netns":
@@ -268,6 +280,47 @@ func (g *Graph) AddEdge(from, to, label, class, kind string) bool {
 
 // Alias adds an informational alias node pointing at target.
 // category is a short alias family such as "by-id", "by-path", "altname".
+// ReverseEdges flips the direction of every edge of the given kind and
+// rebuilds the adjacency indexes. It returns the number of reversed edges.
+func (g *Graph) ReverseEdges(kind string) int {
+	if kind == "" {
+		return 0
+	}
+	n := 0
+	for _, e := range g.Edges {
+		if e.Kind == kind {
+			e.From, e.To = e.To, e.From
+			n++
+		}
+	}
+	if n > 0 {
+		g.reindex()
+	}
+	return n
+}
+
+// RemoveEdge removes matching edges (from -> to, optionally limited by kind)
+// and rebuilds the adjacency indexes. It returns the number of removed edges.
+func (g *Graph) RemoveEdge(from, to, kind string) int {
+	if from == "" || to == "" {
+		return 0
+	}
+	kept := make([]*Edge, 0, len(g.Edges))
+	removed := 0
+	for _, e := range g.Edges {
+		if e.From == from && e.To == to && (kind == "" || e.Kind == kind) {
+			removed++
+			continue
+		}
+		kept = append(kept, e)
+	}
+	if removed > 0 {
+		g.Edges = kept
+		g.reindex()
+	}
+	return removed
+}
+
 func (g *Graph) Alias(id, label, title, category, target, detail string) *Node {
 	n := g.AddNode(&Node{
 		ID:       id,
@@ -301,6 +354,48 @@ func (g *Graph) reindex() {
 		g.inEdges[e.To] = append(g.inEdges[e.To], e)
 		g.edgeSeen[e.From+"\x00"+e.To+"\x00"+e.Class+"\x00"+e.Label] = true
 	}
+}
+
+// Subgraph returns a new finalized graph containing only the allowed nodes
+// and the edges whose endpoints are both allowed. It is used by export-visible
+// view actions; node/edge records are copied so sorting the subset never
+// mutates the live graph.
+func (g *Graph) Subgraph(allow map[string]bool) *Graph {
+	out := &Graph{
+		FormatVersion: g.FormatVersion,
+		Generator:     g.Generator,
+		GeneratedAt:   g.GeneratedAt,
+		Hostname:      g.Hostname,
+		Kernel:        g.Kernel,
+		OS:            g.OS,
+		UID:           g.UID,
+		IsRoot:        g.IsRoot,
+		Summary:       g.Summary,
+	}
+	out.Warnings = append([]string(nil), g.Warnings...)
+	out.Sources = append([]string(nil), g.Sources...)
+	for _, n := range g.Nodes {
+		if allow != nil && !allow[n.ID] {
+			continue
+		}
+		cp := *n
+		if n.Attrs != nil {
+			cp.Attrs = make(map[string]string, len(n.Attrs))
+			for k, v := range n.Attrs {
+				cp.Attrs[k] = v
+			}
+		}
+		out.Nodes = append(out.Nodes, &cp)
+	}
+	for _, e := range g.Edges {
+		if allow != nil && (!allow[e.From] || !allow[e.To]) {
+			continue
+		}
+		cp := *e
+		out.Edges = append(out.Edges, &cp)
+	}
+	out.Finalize()
+	return out
 }
 
 // Finalize sorts the graph, rebuilds indexes and computes the summary.
@@ -580,6 +675,20 @@ func AttrDisplayName(k string) string {
 		"major": "Major", "minor": "Minor", "class": "Class", "subsystem": "Subsystem",
 		"mount_id": "Mount ID", "parent_id": "Parent mount ID", "root": "Root",
 		"options": "Options", "source": "Source", "propagation": "Propagation",
+		"bios_vendor": "BIOS vendor", "bios_version": "BIOS version", "bios_date": "BIOS date",
+		"board_vendor": "Board vendor", "board_name": "Board name", "product_name": "Product name",
+		"sys_vendor": "System vendor", "chassis_type": "Chassis type", "release_date": "Release date",
+		"bios_revision": "BIOS revision", "firmware_revision": "Firmware revision", "rom_size": "ROM size",
+		"smbios_version": "SMBIOS version", "access": "Access", "dmi_source": "DMI source",
+		"provider": "Provider", "boot_mode": "Boot mode", "secure_boot": "Secure Boot", "setup_mode": "Setup mode",
+		"platform_size": "Firmware bitness", "fw_vendor": "Firmware vendor", "boot_order": "Boot order",
+		"boot_current": "Current boot entry", "boot_timeout": "Boot timeout", "boot_number": "Boot number",
+		"current": "Current", "device_path": "Device path", "partition_uuid": "Partition UUID",
+		"loader": "Loader", "default": "Default", "recovery": "Recovery", "entry_index": "Entry index",
+		"config": "Config", "entries": "Entries", "cmdline": "Kernel command line", "initrd": "Initrd",
+		"boot_image": "Boot image", "kernel_image": "Kernel image", "root_spec": "Root specification",
+		"rootfstype": "Root filesystem type", "parameters": "Parameters", "firmware": "Firmware",
+		"bootloader": "Bootloader", "runtime_size": "Runtime size", "address_range": "Address",
 		"shared": "Shared", "fs_id": "Filesystem ID", "swap_type": "Swap type",
 		"used": "Used", "priority": "Priority", "fstab": "fstab", "fstab_options": "fstab options",
 	}

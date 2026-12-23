@@ -352,6 +352,9 @@ foundVisual:
 			case 1:
 				ui.HandleEvent(Event{Type: EvDown, X: x, Y: y, Shift: e.State&xproto.ModMaskShift != 0})
 				dirty = true
+			case 3:
+				ui.HandleEvent(Event{Type: EvDown, X: x, Y: y, Right: true, Shift: e.State&xproto.ModMaskShift != 0})
+				dirty = true
 			case 4:
 				ui.HandleEvent(Event{Type: EvWheel, X: x, Y: y, Delta: 1, Shift: e.State&xproto.ModMaskShift != 0})
 				dirty = true

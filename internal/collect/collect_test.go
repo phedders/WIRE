@@ -12,10 +12,10 @@ func TestCollectLive(t *testing.T) {
 	g := Collect(Options{})
 	layout.AssignRanks(g)
 	t.Logf("collected in %s: %d nodes, %d edges (%d data, %d info), %d warnings", time.Since(start), len(g.Nodes), len(g.Edges), g.Summary.DataEdges, g.Summary.InfoEdges, len(g.Warnings))
-	for _, grp := range []string{"hardware", "storage", "network", "tty", "filesystem", "audio", "modules", "naming"} {
+	for _, grp := range []string{"hardware", "boot", "storage", "network", "tty", "filesystem", "audio", "modules", "naming"} {
 		t.Logf("  %-11s %d", grp, g.Summary.ByGroup[grp])
 	}
-	for _, k := range []string{"pci", "usb", "disk", "part", "lv", "lvm-vg", "fs", "mount", "swap", "netdev", "address", "route", "tty", "alsa", "alsa-pcm", "pw-device", "pw-node", "jack-port", "pulse-node", "module", "alias", "chardev", "drm", "input", "hidraw", "bluetooth"} {
+	for _, k := range []string{"pci", "usb", "disk", "part", "lv", "lvm-vg", "fs", "mount", "swap", "netdev", "address", "route", "tty", "alsa", "alsa-pcm", "pw-device", "pw-node", "jack-port", "pulse-node", "module", "alias", "chardev", "drm", "input", "hidraw", "bluetooth", "bios", "boot", "kernel", "bootloader", "boot-entry"} {
 		t.Logf("  kind %-10s %d", k, g.Summary.ByKind[k])
 	}
 	for _, w := range g.Warnings {

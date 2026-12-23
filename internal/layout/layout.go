@@ -3,6 +3,7 @@
 package layout
 
 import (
+	"math"
 	"sort"
 
 	"wire/internal/model"
@@ -14,6 +15,14 @@ const (
 	GapX   = 78.0
 	GapY   = 16.0
 	Margin = 40.0
+
+	// Adaptive (intelligent) tier spacing. A column with more than
+	// densityThreshold objects fans out many lines, so both its vertical row
+	// gap and the horizontal gaps on either side of it grow smoothly with the
+	// object count. Sparse tiers keep the base spacing.
+	densityThreshold = 8.0
+	densityGain      = 0.18
+	densityCap       = 2.30
 )
 
 // Point is a logical canvas coordinate.
@@ -29,6 +38,11 @@ type Result struct {
 	Columns int
 	MaxRank int
 	Visible int
+	// AdaptiveScale is the largest automatic density multiplier applied to a
+	// tier (1 means every tier used the base spacing). AdaptiveTiers counts
+	// the columns whose spacing was expanded.
+	AdaptiveScale float64
+	AdaptiveTiers int
 }
 
 // AssignRanks computes a longest-path rank for every node of the full graph.
@@ -194,17 +208,36 @@ func ComputeFiltered(g *model.Graph, groups map[string]bool, includeAliases bool
 	return ComputeFilteredSpacing(g, groups, includeAliases, allow, 1.0)
 }
 
+// adaptiveTierScale returns the automatic spacing multiplier for a tier with
+// the given object count. Up to densityThreshold objects are left at 1.0;
+// denser tiers scale logarithmically (capped at densityCap) so their fan-out
+// lines get more room without letting huge tiers explode the canvas.
+func adaptiveTierScale(count int) float64 {
+	n := float64(count)
+	if n <= densityThreshold {
+		return 1.0
+	}
+	scale := 1.0 + densityGain*math.Log2(n/densityThreshold)
+	if scale > densityCap {
+		scale = densityCap
+	}
+	return scale
+}
+
 // ComputeFilteredSpacing is ComputeFiltered with an adjustable spacing factor.
-// spacing multiplies the horizontal and vertical gaps between nodes; 1.0 is the
-// default layout, values below 1 tighten the map and values above 1 spread it
-// out. Node sizes are unchanged. Non-positive values fall back to 1.0.
+// spacing is the base multiplier for horizontal and vertical gaps between
+// nodes; 1.0 is the default layout, values below 1 tighten the map and values
+// above 1 spread it out. On top of the base, tiers (columns) with many objects
+// automatically receive extra vertical row spacing and extra horizontal room
+// on the gaps adjacent to them, so cluttered fan-out lines stay readable.
+// Node sizes are unchanged. Non-positive values fall back to 1.0.
 func ComputeFilteredSpacing(g *model.Graph, groups map[string]bool, includeAliases bool, allow map[string]bool, spacing float64) *Result {
 	if spacing <= 0 {
 		spacing = 1.0
 	}
 	gapX := GapX * spacing
 	gapY := GapY * spacing
-	res := &Result{Pos: map[string]Point{}}
+	res := &Result{Pos: map[string]Point{}, AdaptiveScale: 1}
 	// 1. Visible nodes.
 	vis := map[string]*model.Node{}
 	for _, n := range g.Nodes {
@@ -219,6 +252,67 @@ func ComputeFilteredSpacing(g *model.Graph, groups map[string]bool, includeAlias
 			continue
 		}
 		vis[n.ID] = n
+	}
+	// Alias nodes decorate their targets. In group-filtered views (normal GUI
+	// chips / TUI tabs), hide aliases whose target is not visible so hidden
+	// hardware aliases (for example /dev/char/* of a hidden controller) do not
+	// appear in the same column as a visible disk's aliases. Keep:
+	//   - an alias-only view (only the naming group enabled), where aliases are
+	//     browsed as a naming index without their target groups;
+	//   - allow-map views (isolation, Linked, subsystem zoom), where the allow
+	//     scope explicitly decides membership (e.g. /dev/aliases).
+	if includeAliases && allow == nil && len(groups) > 0 {
+		hasNonAliasGroup := false
+		for grp, on := range groups {
+			if on && grp != model.GroupNaming {
+				hasNonAliasGroup = true
+				break
+			}
+		}
+		if hasNonAliasGroup {
+			aliasTargets := map[string][]string{}
+			for _, e := range g.Edges {
+				if e.Class == model.ClassInfo && vis[e.From] != nil && vis[e.From].Kind == "alias" {
+					aliasTargets[e.From] = append(aliasTargets[e.From], e.To)
+				}
+			}
+			for id, n := range vis {
+				if n.Kind != "alias" {
+					continue
+				}
+				if t := n.Attrs["target"]; t != "" {
+					aliasTargets[id] = append(aliasTargets[id], t)
+				}
+			}
+			// Start with visible non-alias nodes and iteratively accept aliases
+			// whose (possibly alias-chained) target is accepted.
+			accepted := map[string]bool{}
+			for id, n := range vis {
+				if n.Kind != "alias" {
+					accepted[id] = true
+				}
+			}
+			for changed := true; changed; {
+				changed = false
+				for id, n := range vis {
+					if n.Kind != "alias" || accepted[id] {
+						continue
+					}
+					for _, t := range aliasTargets[id] {
+						if accepted[t] {
+							accepted[id] = true
+							changed = true
+							break
+						}
+					}
+				}
+			}
+			for id, n := range vis {
+				if n.Kind == "alias" && !accepted[id] {
+					delete(vis, id)
+				}
+			}
+		}
 	}
 	res.Visible = len(vis)
 	if len(vis) == 0 {
@@ -342,28 +436,55 @@ func ComputeFilteredSpacing(g *model.Graph, groups map[string]bool, includeAlias
 			}
 		}
 	}
-	// 6. Coordinates.
-	maxCount := 0
-	for _, c := range cols {
-		if len(c) > maxCount {
-			maxCount = len(c)
+	// 6. Coordinates with intelligent per-tier spacing. A crowded tier gets a
+	// larger vertical row gap, and the horizontal gap on each side of it grows
+	// by the larger of the two adjacent tier scales. Sparse tiers stay compact.
+	tierScale := make([]float64, len(cols))
+	tierGapY := make([]float64, len(cols))
+	for c, nodes := range cols {
+		scale := adaptiveTierScale(len(nodes))
+		tierScale[c] = scale
+		tierGapY[c] = gapY * scale
+		if scale > res.AdaptiveScale {
+			res.AdaptiveScale = scale
+		}
+		if scale > 1.0001 {
+			res.AdaptiveTiers++
 		}
 	}
-	colH := func(n int) float64 {
+	colH := func(c int) float64 {
+		n := len(cols[c])
 		if n == 0 {
 			return 0
 		}
-		return float64(n)*NodeH + float64(n-1)*gapY
+		return float64(n)*NodeH + float64(n-1)*tierGapY[c]
 	}
-	maxH := colH(maxCount)
-	for c, nodes := range cols {
-		offset := (maxH - colH(len(nodes))) / 2
-		x := Margin + float64(c)*(NodeW+gapX)
-		for i, n := range nodes {
-			res.Pos[n.ID] = Point{X: x, Y: Margin + offset + float64(i)*(NodeH+gapY)}
+	maxH := 0.0
+	for c := range cols {
+		if h := colH(c); h > maxH {
+			maxH = h
 		}
 	}
-	res.W = 2*Margin + float64(len(cols))*NodeW + float64(len(cols)-1)*gapX
+	colX := make([]float64, len(cols))
+	if len(cols) > 0 {
+		colX[0] = Margin
+	}
+	for c := 1; c < len(cols); c++ {
+		scale := math.Max(tierScale[c-1], tierScale[c])
+		colX[c] = colX[c-1] + NodeW + gapX*scale
+	}
+	for c, nodes := range cols {
+		offset := (maxH - colH(c)) / 2
+		x := colX[c]
+		for i, n := range nodes {
+			res.Pos[n.ID] = Point{X: x, Y: Margin + offset + float64(i)*(NodeH+tierGapY[c])}
+		}
+	}
+	if len(cols) > 0 {
+		res.W = colX[len(cols)-1] + NodeW + Margin
+	} else {
+		res.W = 2 * Margin
+	}
 	res.H = 2*Margin + maxH
 	if len(ranks) > 0 {
 		res.MaxRank = ranks[len(ranks)-1]

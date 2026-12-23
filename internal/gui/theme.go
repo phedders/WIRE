@@ -111,8 +111,12 @@ func statusColor(status string) color.NRGBA {
 		return pal.Success
 	case "down", "inactive", "unbound", "error":
 		return pal.Danger
-	case "degraded", "unknown", "suspended":
+	case "degraded", "unknown", "suspended", "limited":
 		return pal.Warning
+	case "current", "default":
+		return pal.Success
+	case "available":
+		return pal.TextMuted
 	}
 	return pal.TextDim
 }
@@ -120,6 +124,24 @@ func statusColor(status string) color.NRGBA {
 // kindCode returns a compact 1–3 character code shown in a node's icon tile.
 func kindCode(kind string) string {
 	switch kind {
+	case "bios":
+		return "BIOS"
+	case "system":
+		return "SYS"
+	case "baseboard":
+		return "BRD"
+	case "chassis":
+		return "CHS"
+	case "boot":
+		return "BOOT"
+	case "kernel":
+		return "KRN"
+	case "efi-entry":
+		return "EFI"
+	case "bootloader":
+		return "LDR"
+	case "boot-entry":
+		return "ENT"
 	case "pci":
 		return "PCI"
 	case "usb":
@@ -174,10 +196,34 @@ func kindCode(kind string) string {
 		return "BT"
 	case "module":
 		return "MOD"
+	case "service":
+		return "SVC"
+	case "socket":
+		return "SOCK"
+	case "timer":
+		return "TMR"
+	case "target":
+		return "TGT"
+	case "mount-unit":
+		return "MNT"
+	case "automount":
+		return "AUTO"
+	case "swap-unit":
+		return "SWP"
+	case "path-unit":
+		return "PATH"
+	case "slice":
+		return "SLICE"
+	case "scope":
+		return "SCOPE"
+	case "device-unit":
+		return "DEVU"
+	case "unit":
+		return "UNIT"
 	case "alias":
 		return "ID"
 	case "chardev":
-		return "DEV"
+		return "CHR"
 	case "drm":
 		return "DRM"
 	case "input":
@@ -192,6 +238,24 @@ func kindCode(kind string) string {
 
 func kindTitle(kind string) string {
 	switch kind {
+	case "bios":
+		return "BIOS / firmware"
+	case "system":
+		return "system"
+	case "baseboard":
+		return "baseboard"
+	case "chassis":
+		return "chassis"
+	case "boot":
+		return "boot mode"
+	case "kernel":
+		return "kernel"
+	case "efi-entry":
+		return "UEFI boot entry"
+	case "bootloader":
+		return "bootloader"
+	case "boot-entry":
+		return "boot menu entry"
 	case "pci":
 		return "PCI device"
 	case "usb":
@@ -250,6 +314,30 @@ func kindTitle(kind string) string {
 		return "Bluetooth device"
 	case "module":
 		return "kernel module"
+	case "service":
+		return "systemd service"
+	case "socket":
+		return "systemd socket"
+	case "timer":
+		return "systemd timer"
+	case "target":
+		return "systemd target"
+	case "mount-unit":
+		return "systemd mount unit"
+	case "automount":
+		return "systemd automount"
+	case "swap-unit":
+		return "systemd swap unit"
+	case "path-unit":
+		return "systemd path unit"
+	case "slice":
+		return "systemd slice"
+	case "scope":
+		return "systemd scope"
+	case "device-unit":
+		return "systemd device unit"
+	case "unit":
+		return "systemd unit"
 	case "alias":
 		return "alias / name"
 	case "chardev":

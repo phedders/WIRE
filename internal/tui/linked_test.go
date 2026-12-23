@@ -99,7 +99,7 @@ func TestTUICombinedLinkedAndIsolate(t *testing.T) {
 
 	m := &tuiModel{g: g, flow: model.FlowAll, selected: "lv", tabIndex: 1, showAliases: false}
 	m.linked = true
-	m.isolate = true
+	m.isolation = tuiIsoDirect
 	m.rebuildList()
 	if len(m.visible) != 6 { // full closure, unrelated storage x excluded by Isolate
 		t.Fatalf("Isolate+Linked list has %d objects, want 6: %v", len(m.visible), visibleIDs(m))
@@ -116,8 +116,8 @@ func TestTUICombinedLinkedAndIsolate(t *testing.T) {
 	// Turning Linked off keeps Isolate active and narrows the list to direct
 	// links in the current view (mnt is transitive and disappears).
 	m.toggleLinked()
-	if m.linked || !m.isolate {
-		t.Fatalf("toggleLinked off should keep isolate on (linked=%v isolate=%v)", m.linked, m.isolate)
+	if m.linked || !m.isolated() {
+		t.Fatalf("toggleLinked off should keep isolate on (linked=%v isolation=%q)", m.linked, tuiIsoName(m.isolation))
 	}
 	if len(m.visible) != 5 {
 		t.Fatalf("Isolate-only list has %d objects, want 5: %v", len(m.visible), visibleIDs(m))
@@ -130,8 +130,8 @@ func TestTUICombinedLinkedAndIsolate(t *testing.T) {
 
 	// Turning Linked back on while Isolate is on expands back to the closure.
 	m.toggleLinked()
-	if !m.linked || !m.isolate {
-		t.Fatalf("toggleLinked on should keep isolate on (linked=%v isolate=%v)", m.linked, m.isolate)
+	if !m.linked || !m.isolated() {
+		t.Fatalf("toggleLinked on should keep isolate on (linked=%v isolation=%q)", m.linked, tuiIsoName(m.isolation))
 	}
 	if len(m.visible) != 6 {
 		t.Errorf("Isolate+Linked list after Linked on has %d objects, want 6: %v", len(m.visible), visibleIDs(m))
@@ -139,8 +139,8 @@ func TestTUICombinedLinkedAndIsolate(t *testing.T) {
 
 	// Turning Isolate off keeps Linked on (focused closure list without x).
 	m.toggleIsolate()
-	if m.isolate || !m.linked {
-		t.Fatalf("toggleIsolate off should keep linked on (linked=%v isolate=%v)", m.linked, m.isolate)
+	if m.isolated() || !m.linked {
+		t.Fatalf("toggleIsolate off should keep linked on (linked=%v isolation=%q)", m.linked, tuiIsoName(m.isolation))
 	}
 	if len(m.visible) != 6 {
 		t.Errorf("Linked-only list has %d objects, want 6: %v", len(m.visible), visibleIDs(m))

@@ -23,7 +23,7 @@ use WIRE see the [User guide](user-guide.md).
 - [Debugging](#debugging)
 - [Documentation screenshots](#documentation-screenshots)
 - [Dependencies and licenses](#dependencies-and-licenses)
-- [Release process](#release-process)
+- [Packaging and releases](#packaging-and-releases)
 
 ## Toolchain and prerequisites
 
@@ -46,6 +46,8 @@ Optional tools for docs and manual verification:
 - ImageMagick (`import`, `convert`), `xdotool`, a nested compositor such as
   Weston, or Xvfb/Xorg — interactive GUI backend checks;
 - `graphviz` (`dot`) and a Mermaid renderer — validate exported graphs;
+- `dmidecode`, `efibootmgr` (often need root) — full BIOS/SMBIOS and EFI boot
+  entry data for manual boot checks;
 - `pw-dump`, `pactl`, `ip`, `ovs-vsctl` — populate optional subsystems on the
   development host.
 
@@ -58,7 +60,7 @@ cmd/wire/                 CLI entry point and subcommands
   cmd_tui.go              `wire tui` flags -> internal/tui
 
 internal/model/           graph model shared by every front-end
-  model.go                Node/Edge/Graph, indexing, search, flow helpers, groups
+  model.go                Node/Edge/Graph, indexing, search, flow helpers, groups, Subgraph
 
 internal/collect/         system discovery (one collector per subsystem)
   util.go                 Options, collector struct, run order, fs/command helpers
@@ -66,14 +68,21 @@ internal/collect/         system discovery (one collector per subsystem)
   hardware.go             PCI bridges/functions, USB hub chains, platform devices
   block.go                /sys/class/block, udev properties, LVM PV/VG/LV, DM, MD
   filesystems.go          superblocks, bcachefs/btrfs, LUKS, mounts, swaps, fstab
+  boot.go                 DMI/BIOS (dmidecode + sysfs), UEFI/EFI entries, GRUB/systemd-boot, kernels
   network.go              rtnetlink + ip fallback + sysfs, addresses, routes, veth, OVS
   tty.go                  serial/virtual consoles, PTYs, users, UART metadata
   audio.go                ALSA, PipeWire, PulseAudio/PipeWire-Pulse, JACK, Bluetooth
+  systemd.go              unit files + systemctl state, dependencies, mount links
   devscan.go              extra /sys/class/* entries, DRM/input/handlers, /dev walk
+  nvme.go                 NVMe controller → namespace disk/generic sysfs links
   ovs.go                  optional `ovs-vsctl show` parsing
+  boot_test.go            DMI/EFI/GRUB parsing and root-fallback boot collector tests
   *_test.go               collection tests
 
 internal/layout/layout.go rank assignment and layered filtered layout
+
+internal/subsystem/       shared /sys-modeled subsystem tree for GUI + TUI
+  subsystem.go            tree predicates/paths/counts, lookup, rows, ExpandAll, SetFor, FirstMatching
 
 internal/render/          output formats
   text.go                 UTF-8 report and single-object detail
@@ -83,14 +92,21 @@ internal/render/          output formats
   render_test.go          renderer tests
 
 internal/tui/             Bubble Tea terminal UI
-  model.go                model, update, view, list/search/chooser/focus modes
+  model.go                model, update, view, list/search/chooser/sys/focus modes, priority flip
+  mouse.go                mouse geometry, tab/list/chooser/sys clicks, wheel scrolling
+  settings.go             persistent TUI preferences (tab/aliases/flow/priority)
   tui.go                  public Run(opts) wrapper
   linked_test.go          Linked/Isolate/list tests
+  help_scroll_test.go     help scrolling and search arrow navigation tests
+  isolation_test.go       all isolation stops, Linked additive, Esc order, flow lens, flipped deps
+  subsystem_test.go       live driver-priority toggle, subsystem tree/zoom/alias/intersection tests
 
 internal/gui/             native desktop UI
   gui.go                  public Options / Run
   backend.go              collection + backend selection + snapshot runner
   ui.go                   UI state, events, selectors, spacing, search, actions
+  settings.go             persistent GUI preferences (groups/flow/spacing/priority/window size/reset)
+  subsystem.go            GUI wrappers + subsystem zoom filter/state/menu overlay (shared tree in internal/subsystem)
   render.go               frame composition: canvas, toolbar, inspector, footer, help
   theme.go                palette, group colours, kind codes/titles
   fonts.go                embedded DejaVu loading, measuring/wrapping, software canvas
@@ -99,6 +115,19 @@ internal/gui/             native desktop UI
   xkb.go                  XKB keymap text parser for Wayland layouts
   assets/fonts/           DejaVu TTFs + DEJAVU-LICENSE.txt
   *_test.go               isolate/linked, spacing and wheel tests
+
+packaging/                Linux packaging metadata and build scripts
+  linux/wire.desktop      desktop entry (Exec=wire gui)
+  linux/copyright         Debian copyright file
+  icons/wire.png|svg      application icon
+  rpm/wire.spec           RPM spec (version/release/build arch passed via rpmbuild --define)
+  build-deb.sh            .deb builder (dpkg-deb, root-owned staging)
+  build-rpm.sh            .rpm builder (rpmbuild)
+  build-appimage.sh       AppImage builder (AppDir + appimagetool auto-download)
+
+.github/workflows/        GitHub Actions pipelines
+  ci.yml                  test, vet, static build and CI package artifacts (amd64 + arm64)
+  release.yml             tag/manual release build matrix + GitHub Releases publish
 
 docs/                     user, GUI, TUI, development and internals docs
   screenshots/            generated documentation images
@@ -132,7 +161,7 @@ make build
 Run only a package or test while iterating:
 
 ```sh
-go test ./internal/gui -run 'TestLinked|TestIsolate' -v
+go test ./internal/gui -run 'TestLinked|TestIsolation' -v
 go test ./internal/tui -run TestTUICombinedLinkedAndIsolate -v
 go test ./internal/layout -count=1
 ```
@@ -183,12 +212,36 @@ What is covered:
 | Package / file | Focus |
 |---|---|
 | `internal/collect/collect_test.go`, `extra_test.go` | Graph construction, node/edge invariants, bcachefs/btrfs/LVM/mounts, module links, deterministic ordering, warnings, helper-disabled collection |
-| `internal/layout/layout_test.go` | Rank assignment (cycles, aliases), filtered layout, spacing gap changes, empty graph |
+| `internal/collect/boot_test.go` | dmidecode output parsing, chassis type names, `efibootmgr -v` parsing, GRUB menu parsing, kernel release extraction, root/sudo-limited Boot collector fallback with an alternate root |
+| `internal/collect/modules_test.go` | Default physical hardware → driver module → logical node chain (PCI → mod → ALSA, USB → usb_storage → sd_mod → disk), `--flip-module-chain` reversed chain, `ReverseEdges` and `RemoveEdge` index rebuilds |
+| `internal/collect/extra_test.go` (NVMe/dev aliases) | NVMe controller → namespace disk/generic sysfs symlink resolution, edge kind/labels and controller attrs; `/dev/char`/`block` index alias categories |
+| `internal/collect/systemd_test.go` | Unit-file parsing, dependency edges (Requires/Wants/BindsTo/WantedBy/wants dirs), mount-unit links, status/attrs and systemctl/parser helpers |
+| `internal/model/subgraph_test.go` | Subgraph copies visible nodes/attrs/edges, nil allow copies all, original graph untouched |
+| `internal/layout/layout_test.go` | Rank assignment (cycles, aliases), filtered layout, alias target-visibility pruning (storage+aliases vs aliases-only vs allow-map), spacing gap changes, adaptive per-tier spacing (crowded tiers expand, sparse tiers stay compact, cap/monotonicity, base multiplier), empty graph |
+| `internal/subsystem/subsystem_test.go` | Shared `/sys` tree counts, ID/path/parent lookup, ExpandAll/VisibleRows collapse, SetFor and FirstMatching |
 | `internal/render/render_test.go` | Text/JSON/DOT/Mermaid output, escaping, aliases, empty/edge cases |
-| `internal/gui/isolate_test.go` | Isolate direct scope, Linked additive closure, combined Isolate+Linked, toggling in every order, flow-lens recomputation, anchor counts/labels |
-| `internal/gui/spacing_test.go` | Default `1.60×`, range clamp, snapping, selected-node anchoring, slider hit mapping |
+| `internal/gui/isolate_test.go` | Isolation slider stops (Related/Direct/Dependencies/Only), mount-dependency example (no parent mount/submount/alias), Linked additive closure, slider hit/drag and pill exit, flow-lens recomputation |
+| `internal/gui/alias_test.go` | Alias target-visibility pruning with Hardware off/on and clicking visible char/block aliases selects the correct alias |
+| `internal/gui/spacing_test.go` | Default `1.60×`, range clamp, snapping, selected-node anchoring, slider hit mapping, adaptive dense-tier tooltip/status reporting |
 | `internal/gui/wheel_test.go` | Wayland vertical/horizontal wheel normalisation; pane scroll, zoom, chooser highlight directions |
-| `internal/tui/linked_test.go` | TUI Linked focused list, Isolate direct list, combined precedence, independent toggle behaviour, selectors restored |
+| `internal/gui/tooltip_test.go` | Every hit region exposes a tooltip, node/control tooltip content, slider-drag/help-overlay suppression, mouse-leave hiding |
+| `internal/gui/deselect_test.go` | Clicking the selected card/breadcrumb again deselects it, reselect/select-other, deselection with Isolation (turns off), Linked/subsystem zoom retained |
+| `internal/gui/search_test.go` | Search results dropdown: multi-match rows/tooltips, keyboard ↑↓/Home/End/PgUp/PgDn/Enter, click selection, single/no-match/no-dropdown, reopen with Enter, wheel scrolling and Esc clear |
+| `internal/gui/settings_test.go` | Settings path under XDG_CONFIG_HOME, missing/malformed ignore, sanitisation, initial group/flow/spacing/priority/window-size application and CLI size overrides, save on Close round-trip, snapshot/no-save and `--reset-settings` behavior |
+| `internal/gui/context_test.go` | Right-click menu open/close, backdrop/Esc, all menu actions (select/deselect, isolate stop, center), tooltips on backdrop/card/rows |
+| `internal/gui/export_test.go` | Export visible view writes `wire-view.*` subset JSON/text/DOT/Mermaid; full export still `wire.*` full graph |
+| `internal/gui/render_cache_test.go` | Edge cache reused across hover/selection and invalidated by pan/layout change |
+| `internal/gui/module_priority_test.go` | Toolbar module priority button and `m` key flip module edges live, restore them, tooltips and `Options.FlipModuleChain` initialization; Dependencies isolation keeps modules/hardware in both priority modes (live flip and startup flag) |
+| `internal/gui/subsystem_test.go` | `/sys`-modeled tree counts/coverage, subsystem filter and isolation intersection, pill exit, SYS button, tree expand/collapse/cursor and Enter/Esc navigation |
+| `internal/tui/linked_test.go` | TUI Linked focused list, Direct isolate list, combined precedence, independent toggle behaviour, selectors restored |
+| `internal/tui/isolation_test.go` | TUI Related/Direct/Dependencies/Only stops, `i` toggle + `I` cycle, Linked additive closure, flow-lens behaviour, last-stop restore, Esc order, subsystem intersection, flattened dependencies in flipped mode |
+| `internal/tui/alias_test.go` | TUI alias visibility per tab (Storage/HW/All/Aliases), hidden-target pruning and standalone Aliases index |
+| `internal/tui/subsystem_test.go` | TUI `m` live driver-priority flip/restore/chip, `s` subsystem tree navigation, zoom filtering/alias suspension, Linked intersection, Esc clear order and view restoration |
+| `internal/tui/mouse_test.go` | TUI mouse geometry: tab clicks (and guards), list row click/wheel selection, detail wheel, chooser click/wheel, subsystem tree zoom/twisty/wheel, help click close |
+| `internal/tui/settings_test.go` | TUI settings path/load/sanitise, `applyTUISettings`, `--no-settings`/`--reset-settings`, model preference application, persist round-trip, invalid tab/flow ignored |
+| `internal/tui/export_test.go` | TUI visible-view export writes `wire-view.*` subset with no leaked edges; full export uses `wire.*` |
+| `internal/tui/help_scroll_test.go` | Help scrolling/range footer/close and search arrow/Enter/Pg navigation through filtered results |
+| `internal/tui/services_tab_test.go` | Services tab digit mapping (0 stays Boot), Tab cycling, Services list filter and tab-bar click geometry |
 
 When fixing a bug, add a focused regression test next to the affected package.
 For GUI behaviour, prefer driving `UI` through `NewUI`/`HandleEvent`/state
@@ -222,6 +275,16 @@ helpers rather than needing a compositor. For snapshot visual checks, use the
 - **Edge classes:** use `model.ClassData` for physical/logical/capability flow
   and `model.ClassInfo` for naming/alias/reference flow. The flow lenses depend
   on this split.
+- **Module direction:** by default driver modules sit **between** physical
+  hardware and logical device nodes: `hardware → module → logical node` (e.g.
+  PCI → `snd_hda_intel` → ALSA, USB → `usb_storage` → `sd_mod` → disk).
+  Physical bus nodes (`pci`, `usb`, `platform`) point at driver modules;
+  modules point at logical nodes/filesystems. `linkModules` rewires direct
+  `hardware` / `usb-controller` edges through the module chain and removes the
+  shortcut. `Options.FlipModuleChain` (`--flip-module-chain`, wired through
+  CLI/GUI/TUI options) reverses all `module-provides` edges with
+  `Graph.ReverseEdges("module-provides")` so the chain is logical → driver →
+  hardware. Test both directions when changing module linking.
 - **Front-end state:** keep mode combinations independent (see Linked/Isolate);
   update README, GUI/TUI guides, help overlays and snapshot handling together
   whenever behaviour changes.
@@ -270,8 +333,8 @@ Add a new subsystem by following these steps:
    `Attrs`.
 6. **Attach to existing infrastructure where possible:**
    - `c.attachHardware(nodeID, deviceRel, label)` for a sysfs device symlink;
-   - `c.driverFromPath`, `c.moduleForDriver`, `c.addModuleEdge` for driver
-     modules;
+   - `c.driverFromPath`, `c.moduleForDriver` and the `nodeModules`/`linkModules`
+     rules for driver modules (hardware → module → logical node);
    - `c.addAliasNode` / `c.addDevAlias` for naming info nodes;
    - `c.addNetAddressesAndAliases`, `c.linkBluetoothAudioDevice`, etc. for
      subsystem-specific enrichment.
@@ -358,20 +421,24 @@ Key concepts before changing UI behaviour:
   layout coordinates to screen coordinates (`toScreen`, `nodeRect`). Rendering
   uses `canvas.scale` for HiDPI; snapshot `WIRE_SNAPSHOT_SCALE=2` sets scale 2.
 - **Layout invalidation:** `u.layoutKey()` determines when the layout must be
-  recomputed. It includes enabled groups, spacing, and — when Isolate/Linked is
-  active — selection, Linked state and flow lens. Update the key whenever a new
-  input changes the visible set or spacing, or the canvas will display a stale
-  layout.
+  recomputed. It includes enabled groups, spacing, and — when isolation or
+  Linked is active — the isolation stop, selection, Linked state and flow lens.
+  Update the key whenever a new input changes the visible set or spacing, or
+  the canvas will display a stale layout.
 - **Layout branches** in `rebuildLayout`:
   - normal: enabled non-alias groups + `includeAliases`;
-  - Isolate: `groups=nil`, `includeAliases=true`, `allow=isolateSet()` or
-    `relevantSet()` when Linked is also on;
+  - isolation (`u.isolation > isolationOff`): `groups=nil`,
+    `includeAliases=true`, `allow=effectiveIsolationSet(u.isolation)`; the
+    base set comes from `isolationBaseSet` (closure / direct / dependency /
+    only) and Linked unions in the closure;
   - Linked only: allow enabled-group nodes (plus aliases if the chip is on)
     **union** `relevantSet()`.
 - **Hit regions:** every frame rebuilt via `Render()` calls `addHit` in paint
   order; `hitAt` walks them in reverse (topmost wins). Actions are dispatched in
   `runAction`. If you add a control, register a hit region during rendering and
-  handle its action.
+  handle its action. `addHit` optionally takes a `tooltip` (custom text wins);
+  otherwise `defaultTooltip` derives one from the action/state, so every hit
+  region has a tooltip. See `internal/gui/tooltip_test.go`.
 - **Events:** both backends deliver `Event` values (`EvMotion`, `EvDown`,
   `EvUp`, `EvWheel`, `EvKey`, `EvResize`, `EvClose`, `EvEnter`, `EvLeave`) to
   `HandleEvent`. Wheel `Delta` is positive for wheel-up / away from the user;
@@ -381,18 +448,57 @@ Key concepts before changing UI behaviour:
   `down`, `left`, `right`, `home`, `end`, `backspace`, `ctrl+c`, `ctrl+q`,
   `ctrl+u`, `shift+tab`, `?`, `/`, printable runes in `Runes`). If adding a
   shortcut, handle it in `handleKey` and update help overlay + docs.
-- **Selectors:** Linked and Isolate are independent. `toggleIsolate` and
-  `toggleLinked` must not clear each other. When adding tests, cover all four
-  combinations, flow-lens recomputation, and turning either off while the other
-  stays on. See `internal/gui/isolate_test.go`.
+- **Selectors:** Linked and the Isolation slider are independent.
+  `u.isolation` holds the stop (`isolationOff`..`isolationOnly`), while
+  `u.isolationLast` remembers the last non-Off stop for the `i` key. Linked is
+  additive to every stop. `isolationBaseSet` / `effectiveIsolationSet` /
+  `isolationCountFor` centralise scope logic; `dependencySet` walks upstream
+  data edges and skips `mount-parent`/`netns` containment. The inspector slider
+  is drawn by `isolationSlider` and uses `actIsolation` (drag/click) plus
+  `actIsolationPill` on the canvas pill. When adding tests, cover all stops,
+  Linked union, flow-lens behaviour, and slider hit/drag. See
+  `internal/gui/isolate_test.go`.
+- **Selection:** `selectNode` sets `noSelection=false`; clicking an already
+  selected card/breadcrumb calls `deselectNode`, which sets `noSelection=true`,
+  clears `selected`, turns isolation off if needed, rebuilds without
+  auto-selecting and updates the hover/tooltip. `rebuildLayout` only auto-selects
+  the first visible node when `!noSelection`; `selectNode`, search jumps,
+  history and explicit `selectFirstVisible` clear the flag. Tooltips switch the
+  click hint on selected nodes/breadcrumbs to "Click again to deselect."
+- **Driver priority:** `u.flipModules` mirrors `Options.FlipModuleChain`.
+  `toggleModulePriority` (toolbar `HW→MOD` chip / `m`) calls
+  `u.g.ReverseEdges("module-provides")`, `u.g.Finalize()` and
+  `layout.AssignRanks(u.g)`, updates `u.opts.FlipModuleChain`, clears `lay` and
+  rebuilds. Reload uses `u.flipModules`; exports reflect the live graph. The
+  chip label/tooltip switches between `HW→MOD` and `MOD→HW`. TUI `m` performs
+  the same graph reversal/rank update in `tuiModel.toggleModulePriority` and
+  `refresh` uses `m.flipModules`.
+- **Subsystem zoom:** `internal/subsystem` builds the shared `/sys`-modeled
+  tree of `Node` predicates (root → `/sys`/`/dev` → bus/class/block/fs/
+  firmware/module/char/aliases); GUI `subsystem.go` wraps it and keeps the
+  menu/overlay/filter state. TUI `s` renders the same rows in the right pane
+  (`mode == "sys"`) and applies `m.subsystemID` as an intersect filter in
+  `rebuildList`. `u.subsystem` holds the active ID;
+  `subsystemSet()` is intersected in `rebuildLayout` (isolation/Linked) or used
+  directly as the allow-set (normal mode, chips suspended). `sysMenuOpen` /
+  `sysCursor` / `sysExpanded` / `sysOffset` drive the `drawSysMenu` overlay and
+  `handleSysMenuKey`; `actSysOpen/Toggle/Zoom/Close/SubsystemPill` wire the SYS
+  button, tree rows/twisties and canvas pill. `zoomToSubsystem` selects a
+  first matching node before rebuilding when needed. `WIRE_SNAPSHOT_SUBSYSTEM`
+  and `WIRE_SNAPSHOT_OVERLAY=systems` drive snapshot docs/tests.
 - **Spacing:** constants in `ui.go` (`spacingMin=0.40`, `spacingMax=2.50`,
   `spacingDefault=1.60`, `spacingStep=0.05`). `setSpacing` anchors the selected
-  node's screen position (or fits the isolated star) and calls
-  `rebuildLayout`. The footer geometry is in `footerLayout`.
+  node's screen position (or fits the isolated scope) and calls
+  `rebuildLayout`. The footer geometry is in `footerLayout`. The slider value
+  is the base multiplier; `internal/layout` adapts it per tier automatically
+  (`densityThreshold=8`, `densityGain=0.18`, `densityCap=2.30`). The resulting
+  `Result.AdaptiveScale` / `Result.AdaptiveTiers` are reported by the spacing
+  tooltip and by `setSpacing`'s status message.
 - **Snapshot mode:** `runSnapshot` in `backend.go` collects, builds `NewUI`,
-  applies snapshot env vars in order (groups/flow/spacing, select, isolate,
-  linked, overlay) and writes PNG. Keep it in sync with new snapshot
-  overrides.
+  applies snapshot env vars in order (groups/flow/spacing, select, legacy
+  `WIRE_SNAPSHOT_ISOLATE` → Direct, `WIRE_SNAPSHOT_ISOLATION` stop, Linked,
+  overlay incl. `systems`, `WIRE_SNAPSHOT_SUBSYSTEM`, hover) and writes PNG.
+  Keep it in sync with new snapshot overrides.
 - **Backends:** `run` in `backend.go` tries Wayland when `WAYLAND_DISPLAY` or
   `WAYLAND_SOCKET` is set, then falls back to X11 if `DISPLAY` is set. Both
   backends call `ui.Resize`, `ui.RebuildForBackend`, `ui.Render`, and deliver
@@ -401,8 +507,8 @@ Key concepts before changing UI behaviour:
 Testing GUI changes:
 
 - State/logic: add tests in `internal/gui` using `NewUI` with synthetic graphs
-  and call `HandleEvent`, `toggle*`, `setSpacing`, etc. See `isolate_test.go`,
-  `spacing_test.go`, `wheel_test.go`.
+  and call `HandleEvent`, `setIsolation`, `toggle*`, `setSpacing`, etc. See
+  `isolate_test.go`, `spacing_test.go`, `wheel_test.go`.
 - Visual: render snapshots and inspect PNGs, e.g.
 
 ```sh
@@ -422,26 +528,49 @@ Files: `internal/tui/model.go` (Bubble Tea model, update, view, list logic) and
 `internal/tui/tui.go` (options/Run). Key structure:
 
 - `tuiModel` holds graph, dimensions, view `tabIndex`, `showAliases`, `flow`,
-  `isolate`, `linked`, `query`, `mode` (`normal`, `search`, `choose`, `help`),
-  selection, `visible` slice, scroll offsets, chooser state, history and status.
+  `linked`, `isolation` (`tuiIsoOff`..`tuiIsoOnly`), `isolationLast`,
+  `flipModules`, `subsystemID`, `query`, `mode` (`normal`, `search`, `choose`,
+  `sys`, `help`), selection, `visible` slice, scroll offsets, chooser state,
+  subsystem tree cursor/expansion/offset, history and status.
 - `rebuildList` computes the visible nodes:
-  - if Linked is on: `relevantSet()` only (focused list, filters bypassed);
-  - else if Isolate is on: selected + direct upstream/downstream neighbours
-    (filters bypassed);
-  - else: `nodeAllowed` (tab group, alias visibility, query).
+  - computes `subMatch` from `internal/subsystem.Build` for `subsystemID`
+    (clearing the zoom if the branch no longer exists);
+  - if isolation is active (with a selection): visible =
+    `effectiveIsolationSet()` (base stop, unioned with `closureSet()` when
+    Linked is on), intersected with `subMatch`;
+  - else if Linked is on: `closureSet()` intersected with `subMatch`;
+  - else: `nodeAllowed(n, subMatch)` where an active subsystem ignores tab
+    group and alias visibility (query still narrows inside the branch).
   It sorts by group, `tuiKindOrder`, label, ID and repairs selection/offsets.
-- `relevantSet`, `isolateLinkedCount`, `relevantCount` mirror GUI semantics
-  (outgoing closure ∪ incoming closure in the active flow lens).
-- `updateNormal`, `updateSearch`, `updateChoose` handle keys by mode. Focus
-  modes reserve tab/digit/alias/search keys with a status hint; `Esc` exits
-  search → Linked → Isolate.
-- `View` lays out header/context lines, two bordered panes of computed sizes
-  and footer/status/trail lines. Long lines are truncated with `ansi.Truncate`.
-- `export` writes to `wire-export/`; `refresh` re-collects in place.
+- `closureSet`, `directSet`, `dependencySet`, `isolationBaseSet` and
+  `effectiveIsolationSet` mirror the GUI stops (Related closure, Direct,
+  Dependencies backing data chain with flipped-module handling, Only) and
+  Linked additive behaviour; `isolationScopeCount` and `relevantCount` feed
+  the context line and status.
+- `Update` also dispatches `tea.MouseMsg` to `handleMouse` (`mouse.go`), which
+  mirrors View's pane geometry: tab-bar clicks, list row clicks and wheel
+  selection movement, detail wheel scrolling, chooser click/wheel and
+  subsystem-tree row/twisty/wheel actions; any click closes help.
+- `updateNormal`, `updateSearch`, `updateChoose`, `updateSys` handle keys by
+  mode. Focus modes reserve tab/digit/alias/search keys with a status hint;
+  `Esc` exits search → isolation → subsystem → Linked. `i` calls
+  `toggleIsolate` (Off ↔ last stop), `I` calls `cycleIsolationStop`
+  (Related → Direct → Dependencies → Only), `m` calls
+  `toggleModulePriority`; `s` opens the tree (`openSysMenu`), `updateSys`
+  handles ↑↓/j/k/PgUp/PgDn/Home/End/←→/h/l/Enter/Esc/s, and `zoomToSubsystem`
+  applies/clears the branch (picking `subsystem.FirstMatching` when needed).
+- `View` lays out header/context lines (flow, aliases, `HW→MOD`/`MOD→HW`, active
+  `sys`), two bordered panes of computed sizes and footer/status/trail lines.
+  Right pane renders `subsystemLines` in `sys` mode. Long lines are truncated
+  with `ansi.Truncate`.
+- `export` writes to `wire-export/`; `refresh` re-collects in place using
+  `m.flipModules` and preserves subsystem zoom/selection/focus state.
 
-Tests live in `internal/tui/linked_test.go` (and can construct a `tuiModel`
-directly with a synthetic graph). For visual checks, run inside tmux at a known
-size and capture `tmux capture-pane -p -e` (see below).
+Tests live in `internal/tui/linked_test.go`, `isolation_test.go`,
+`subsystem_test.go` and `page_test.go` (they construct a `tuiModel` directly
+with a synthetic graph).
+For visual checks, run inside tmux at a known size and capture
+`tmux capture-pane -p -e` (see below).
 
 ## Debugging
 
@@ -490,13 +619,33 @@ wire gui --snapshot docs/screenshots/gui-overview.png --width 1440 --height 900
 WIRE_SNAPSHOT_GROUPS=storage WIRE_SNAPSHOT_SELECT=blk:sda WIRE_SNAPSHOT_LINKED=1 \
   wire gui --snapshot docs/screenshots/gui-linked.png --width 1440 --height 900
 
-# Isolate alone
-WIRE_SNAPSHOT_GROUPS=storage WIRE_SNAPSHOT_SELECT=blk:dm-3 WIRE_SNAPSHOT_ISOLATE=1 \
+# Isolation slider at Direct (/boot mount)
+WIRE_SNAPSHOT_SELECT=mnt:65 WIRE_SNAPSHOT_ISOLATION=direct \
   wire gui --snapshot docs/screenshots/gui-isolate.png --width 1440 --height 900
 
-# Isolate + Linked
-WIRE_SNAPSHOT_SELECT=pci:0000:00:1f.3 WIRE_SNAPSHOT_ISOLATE=1 WIRE_SNAPSHOT_LINKED=1 \
+# Isolation slider at Dependencies (/boot mount)
+WIRE_SNAPSHOT_SELECT=mnt:65 WIRE_SNAPSHOT_ISOLATION=deps \
+  wire gui --snapshot docs/screenshots/gui-isolate-deps.png --width 1440 --height 900
+
+# Linked + Direct isolation (full closure)
+WIRE_SNAPSHOT_SELECT=pci:0000:00:1f.3 WIRE_SNAPSHOT_ISOLATION=direct WIRE_SNAPSHOT_LINKED=1 \
   wire gui --snapshot docs/screenshots/gui-isolate-linked.png --width 1440 --height 900
+
+# Boot & BIOS view (Boot group only, UEFI boot mode selected)
+WIRE_SNAPSHOT_GROUPS=boot WIRE_SNAPSHOT_SELECT=boot:mode \
+  wire gui --snapshot docs/screenshots/gui-boot.png --width 1440 --height 900
+
+# Tooltip (hover a BIOS card; coordinates are logical window pixels)
+WIRE_SNAPSHOT_GROUPS=boot WIRE_SNAPSHOT_SELECT=bios:0 WIRE_SNAPSHOT_HOVER=480,487 \
+  wire gui --snapshot docs/screenshots/gui-tooltip.png --width 1440 --height 900
+
+# Subsystem zoom tree overlay and /sys/class/sound zoom
+WIRE_SNAPSHOT_OVERLAY=systems wire gui --snapshot docs/screenshots/gui-subsystem-tree.png --width 1440 --height 900
+WIRE_SNAPSHOT_SUBSYSTEM=/sys/class/sound wire gui --snapshot docs/screenshots/gui-subsystem.png --width 1440 --height 900
+
+# Default driver priority: PCI -> snd_hda_intel -> ALSA
+WIRE_SNAPSHOT_GROUPS=hardware,audio,modules,storage WIRE_SNAPSHOT_SELECT=alsa:card1 WIRE_SNAPSHOT_ISOLATION=related \
+  wire gui --snapshot docs/screenshots/gui-module-chain.png --width 1440 --height 900
 
 # Help overlay
 WIRE_SNAPSHOT_OVERLAY=help \
@@ -506,13 +655,30 @@ WIRE_SNAPSHOT_OVERLAY=help \
 Notes:
 
 - Use `--width 1440 --height 900` for consistency.
-- Node IDs are host-dependent for some objects (`blk:sda`, `blk:dm-3` and PCI
-  addresses vary by machine). On a different host, pick equivalent objects from
-  `wire --format json` and keep the captions accurate. Avoid using a closure
-  that is so large the screenshot becomes unreadable; the current combined
-  screenshot uses a PCI audio controller with 18 closure objects.
-- `WIRE_SNAPSHOT_ISOLATE=1` and `WIRE_SNAPSHOT_LINKED=1` are independent and
-  can be combined for the isolated-closure view.
+- Node IDs are host-dependent for some objects (`blk:sda`, `blk:dm-3`, mount
+  IDs like `mnt:65`, and PCI addresses vary by machine). On a different host,
+  pick equivalent objects from `wire --format json` and keep the captions
+  accurate. `make snapshots` uses this host's IDs; update the Makefile target if
+  your host differs.
+- Avoid using a closure that is so large the screenshot becomes unreadable; the
+  current Linked+Direct screenshot uses a PCI audio controller with 18 closure
+  objects. The Dependencies screenshot uses `/boot` and shows the 13-node chain
+  of modules, PCI/USB ports, storage and backing filesystem.
+- `WIRE_SNAPSHOT_ISOLATION` accepts `off|related|direct|deps|only` or `0..4`;
+  `WIRE_SNAPSHOT_ISOLATE=1` remains a legacy alias for `direct`. Linked is
+  additive and can be combined with any isolation stop.
+- `WIRE_SNAPSHOT_GROUPS` also accepts `boot` (or `bios`/`firmware`). The Boot
+  group is on by default along with Hardware, Storage, Network, TTY,
+  Filesystems and Audio; Modules and Aliases remain off by default.
+- `gui-boot.png` is generated on a non-root host so it shows the `limited` DMI
+  status and sudo/root notice. On a root host dmidecode succeeds and the nodes
+  show `active` with full fields instead; the Boot table/graph still matches.
+- `WIRE_SNAPSHOT_HOVER=x,y` moves the pointer to logical coordinates and
+  redraws so the tooltip under that point is included; it is applied last.
+- `WIRE_SNAPSHOT_OVERLAY=systems` opens the subsystem tree and
+  `WIRE_SNAPSHOT_SUBSYSTEM=/sys/class/sound` applies a zoom (path or subsystem
+  ID). `--flip-module-chain` at startup sets the flipped driver priority; the
+  flipped toolbar label is `MOD→HW`.
 - Snapshot environment variables only apply with `--snapshot`.
 
 ### CLI, TUI and format images
@@ -565,62 +731,89 @@ DejaVu Fonts license (`DEJAVU-LICENSE.txt`).
 Add new dependencies sparingly, keep `CGO_ENABLED=0`, run `go mod tidy`, and
 ensure the static binary and tests still pass.
 
-## Release process
+## Packaging and releases
 
-WIRE uses semantic versioning for the project and an independent integer
-`FormatVersion` for JSON compatibility.
+CI and release packaging run on GitHub-hosted runners (`.github/workflows/`).
+The static binary is pure Go (`CGO_ENABLED=0`), so the `.deb`, `.rpm` and
+AppImage packages are self-contained.
 
-1. **Update docs and screenshots** if behaviour or UI changed; check README,
-   user/GUI/TUI docs, help overlays and usage text agree.
-2. **Bump version** in `internal/model/model.go`:
+### Local builds
 
-   ```go
-   const (
-       Version       = "1.1.0" // binary/report generator version
-       FormatVersion = 1       // bump only on breaking JSON schema changes
-   )
-   ```
+Requirements: `go`, `dpkg-deb` (Debian/Ubuntu), `rpmbuild` (package `rpm`), and
+`curl`/`wget` for the AppImage tool. `appimagetool` is downloaded automatically
+from the official `AppImage/appimagetool` continuous release when no
+`APPIMAGETOOL` path/command is available; in CI or offline builds you can pass
+`APPIMAGETOOL=/path/to/appimagetool`.
 
-3. **Validate:**
+```sh
+make packages VERSION=1.0.0 GOARCH=amd64
+make packages VERSION=1.0.0 GOARCH=arm64   # cross/native; package metadata uses
+                                            # arm64/aarch64/armhf mappings
+make deb VERSION=1.0.0
+make rpm VERSION=1.0.0
+make appimage VERSION=1.0.0
+make checksums
+make clean-dist
+```
 
-   ```sh
-   make fmt
-   go test -count=1 ./...
-   go vet ./...
-   CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/wire ./cmd/wire
-   file bin/wire && ldd bin/wire || true
-   ./bin/wire version
-   ./bin/wire --no-commands --format json | head
-   ./bin/wire gui --snapshot /tmp/release-check.png --width 1440 --height 900
-   ```
+`make build` injects `Version` with
+`-ldflags "-X wire/internal/model.Version=$(VERSION)"`; the default `VERSION` is
+`1.0.0`. Outputs go to `dist/`:
 
-4. **Commit and tag** (if working in a git checkout):
+| Target | Output |
+|---|---|
+| `package-bin` | `wire-linux-$(GOARCH)` |
+| `deb` | `wire_<version>_<debarch>.deb` (installs `/usr/bin/wire`, desktop, icon, docs, copyright) |
+| `rpm` | `wire-<version>-1.<rpmarch>.rpm` (same payload) |
+| `appimage` | `wire-<version>-<appimage arch>.AppImage` (AppRun, desktop, icon, docs) |
+| `checksums` | `dist/checksums.txt` (SHA-256 of all `wire*` assets) |
+| `packages` | all of the above |
 
-   ```sh
-   git add -A
-   git commit -m "release: v1.1.0"
-   git tag -a v1.1.0 -m "WIRE 1.1.0"
-   git push origin main --tags
-   ```
+Version metadata accepts semantic tags like `v1.2.3` (`1.2.3` after stripping
+`v`). Hyphens in prerelease versions are mapped to `~` for Debian/RPM version
+fields. Architecture mapping: `amd64→amd64/x86_64/x86_64`,
+`arm64→arm64/aarch64/aarch64`, `386→i386/i686/i686`,
+`arm→armhf/armv7hl/armhf`.
 
-5. **Publish release assets** on
-   [GitHub releases](https://github.com/phedders/wire/releases), for example
-   with GitHub CLI:
+Package contents:
 
-   ```sh
-   cp bin/wire wire-linux-amd64
-   sha256sum wire-linux-amd64 > wire-linux-amd64.sha256
-   gh release create v1.1.0 wire-linux-amd64 wire-linux-amd64.sha256 \
-     --title "WIRE 1.1.0" --generate-notes
-   ```
+- `/usr/bin/wire` — static binary
+- `/usr/share/applications/wire.desktop` — `Exec=wire gui`
+- `/usr/share/icons/hicolor/256x256/apps/wire.png` (and scalable SVG in AppImage)
+- `/usr/share/doc/wire/README.md`, `DEJAVU-LICENSE.txt`, Debian `copyright`
+- `.deb` `postinst` refreshes desktop/icon caches best-effort; no runtime
+  `Depends` are required.
 
-   Cross-compile for another Linux architecture when needed:
+### GitHub Actions release flow
 
-   ```sh
-   CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
-     go build -trimpath -ldflags "-s -w" -o wire-linux-arm64 ./cmd/wire
-   ```
+- **`ci.yml`** runs on pushes to `main` and pull requests: `gofmt` check,
+  `go test -count=1 ./...`, `go vet ./...`, static build, and amd64 + arm64
+  package builds uploaded as workflow artifacts (14-day retention).
+- **`release.yml`** runs on `v*` tags or manual **workflow_dispatch** with a
+  tag input:
+  1. test/vet job runs first;
+  2. matrix builds on `ubuntu-latest` (amd64) and `ubuntu-24.04-arm` (arm64):
+     installs `rpm`, `squashfs-tools`, `desktop-file-utils`, `zsync`, runs
+     `make packages VERSION=<tag without v>`, verifies `file`/`ldd`/`wire version`
+     and `sha256sum -c checksums.txt`, and uploads `dist/*`;
+  3. the release job downloads all artifacts and uses the preinstalled `gh` CLI
+     with `GITHUB_TOKEN` (`contents: write`) to create or update the GitHub
+     Release for the tag and upload every asset with `--clobber`.
+- Published assets: `wire-linux-amd64/arm64`, `.deb` (amd64/arm64), `.rpm`
+  (x86_64/aarch64), `.AppImage` (x86_64/aarch64) and `checksums.txt`.
 
-6. **Verify** the release page and the README links
-   (`releases/latest`, docs and screenshots) from a clean browser session;
-   download the attached binary and run `wire version` plus a quick report.
+To cut a release:
+
+```sh
+go test -count=1 ./... && go vet ./...
+git add -A && git commit -m "release: v1.1.0"
+git tag -a v1.1.0 -m "WIRE 1.1.0"
+git push origin main --tags
+```
+
+For a manual run use **Actions → Release packages → Run workflow** and enter
+the tag (the workflow creates the GitHub Release if it does not exist).
+Before tagging, update the default `var Version` in `internal/model/model.go`
+(and docs/screenshots if behaviour or UI changed); release builds inject the
+tag version via ldflags. Verify the release page and download the binary/packages
+from a clean browser session.

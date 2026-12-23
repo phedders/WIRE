@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=WIRE
+GenericName=Whole-system Inventory & Relationship Explorer
+Comment=Explore devices, mappings, services, drivers and aliases as a live flow map
+Exec=wire gui
+Icon=wire
+Terminal=false
+Categories=System;
+StartupWMClass=wire
+Keywords=system;hardware;devices;inventory;graph;sysfs;udev;network;storage;services;

@@ -14,15 +14,18 @@ func cmdTUI(args []string) int {
 	fs.Usage = func() { fmt.Fprintf(os.Stderr, "Usage: wire tui [flags]\n\nFlags:\n"); fs.PrintDefaults() }
 	root := fs.String("root", "", "alternate filesystem root")
 	noCommands := fs.Bool("no-commands", false, "do not run optional helper commands")
+	flipModuleChain := fs.Bool("flip-module-chain", false, "reverse module links (default hardware -> driver -> logical; flipped logical -> driver -> hardware)")
 	timeout := fs.Int("timeout", 4, "timeout in seconds for helper commands")
 	noAliases := fs.Bool("no-aliases", false, "start with aliases hidden")
+	noSettings := fs.Bool("no-settings", false, "do not load or save persistent TUI preferences")
+	resetSettings := fs.Bool("reset-settings", false, "delete saved TUI preferences before starting")
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
 		}
 		return 2
 	}
-	if err := tui.Run(tui.Options{Root: *root, NoCommands: *noCommands, TimeoutSeconds: *timeout, InitialNoAliases: *noAliases}); err != nil {
+	if err := tui.Run(tui.Options{Root: *root, NoCommands: *noCommands, FlipModuleChain: *flipModuleChain, TimeoutSeconds: *timeout, InitialNoAliases: *noAliases, NoSettings: *noSettings, ResetSettings: *resetSettings}); err != nil {
 		fmt.Fprintln(os.Stderr, "wire tui:", err)
 		return 1
 	}

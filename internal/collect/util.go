@@ -23,6 +23,10 @@ type Options struct {
 	CommandTimeout time.Duration
 	// DisableCommands prevents invoking optional userspace helpers.
 	DisableCommands bool
+	// FlipModuleChain reverses module-provides edges. The default puts driver
+	// modules between physical hardware and logical nodes (hardware -> driver
+	// -> logical); flipping gives logical -> driver -> hardware.
+	FlipModuleChain bool
 }
 
 type collector struct {
@@ -117,10 +121,14 @@ func (c *collector) run() {
 	c.collectHardware()
 	c.collectBlock()
 	c.collectFilesystems()
+	c.collectDMI()
+	c.collectBoot()
 	c.collectNetwork()
 	c.collectTTY()
 	c.collectAudio()
+	c.collectSystemd()
 	c.collectDevAndSysfs()
+	c.linkNVMeNamespaces()
 	c.linkModules()
 	c.finalize()
 }
@@ -293,15 +301,43 @@ func (c *collector) readInt(rel string) int64 {
 	return v
 }
 
+// lookHelper finds an optional helper command. Non-root users often have
+// /usr/sbin and /sbin missing from PATH (dmidecode, ovs-vsctl, ...), so fall
+// back to the usual administrative binary directories.
+func lookHelper(name string) (string, error) {
+	if path, err := exec.LookPath(name); err == nil {
+		return path, nil
+	}
+	for _, dir := range []string{"/usr/sbin", "/sbin", "/usr/local/sbin", "/usr/bin", "/bin"} {
+		p := filepath.Join(dir, name)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+			return p, nil
+		}
+	}
+	return "", exec.ErrNotFound
+}
+
 // runCmd runs an optional helper command with a timeout. It returns stdout and
 // an error. Commands are only run for the live root.
 func (c *collector) runCmd(name string, args ...string) ([]byte, error) {
+	out, err, _ := c.runCmdMode(false, name, args...)
+	return out, err
+}
+
+// runCmdCombined is like runCmd but captures stdout+stderr (for tools such as
+// dmidecode whose permission diagnostics are written to stderr).
+func (c *collector) runCmdCombined(name string, args ...string) ([]byte, error) {
+	out, err, _ := c.runCmdMode(true, name, args...)
+	return out, err
+}
+
+func (c *collector) runCmdMode(combined bool, name string, args ...string) ([]byte, error, bool) {
 	if c.opts.DisableCommands || c.root != "/" {
-		return nil, fmt.Errorf("commands disabled")
+		return nil, fmt.Errorf("commands disabled"), true
 	}
-	path, err := exec.LookPath(name)
+	path, err := lookHelper(name)
 	if err != nil {
-		return nil, err
+		return nil, err, false
 	}
 	ctxTimeout := c.opts.CommandTimeout
 	cmd := exec.Command(path, args...)
@@ -310,17 +346,21 @@ func (c *collector) runCmd(name string, args ...string) ([]byte, error) {
 	var out []byte
 	var runErr error
 	go func() {
-		out, runErr = cmd.Output()
+		if combined {
+			out, runErr = cmd.CombinedOutput()
+		} else {
+			out, runErr = cmd.Output()
+		}
 		close(done)
 	}()
 	select {
 	case <-done:
-		return out, runErr
+		return out, runErr, false
 	case <-time.After(ctxTimeout):
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
 		}
-		return nil, fmt.Errorf("%s timed out after %s", name, ctxTimeout)
+		return nil, fmt.Errorf("%s timed out after %s", name, ctxTimeout), false
 	}
 }
 
@@ -328,7 +368,7 @@ func (c *collector) haveCmd(name string) bool {
 	if c.opts.DisableCommands || c.root != "/" {
 		return false
 	}
-	_, err := exec.LookPath(name)
+	_, err := lookHelper(name)
 	return err == nil
 }
 
@@ -457,6 +497,15 @@ func (c *collector) addDevAlias(devPath, targetID, detail string) *model.Node {
 	parts := strings.Split(cat, "/")
 	if len(parts) > 2 {
 		cat = parts[0] + "/" + parts[1]
+	}
+	// The /dev/char/<major>:<minor> and /dev/block/<major>:<minor> symlinks are
+	// numeric lookup indexes to device nodes rather than descriptive names.
+	// Label them explicitly so they are not mistaken for the device itself.
+	switch {
+	case strings.HasPrefix(devPath, "dev/char/"):
+		cat = "char index symlink"
+	case strings.HasPrefix(devPath, "dev/block/"):
+		cat = "block index symlink"
 	}
 	return c.addAliasNode(key, label, "/"+devPath, cat, targetID, detail)
 }

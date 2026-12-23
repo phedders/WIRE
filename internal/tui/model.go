@@ -16,21 +16,63 @@ import (
 	"wire/internal/layout"
 	"wire/internal/model"
 	"wire/internal/render"
+	"wire/internal/subsystem"
 )
 
 var tabs = []struct {
+	key   string // digit key; "" means Tab/Shift+Tab only
 	label string
 	group string // "" = all groups
 }{
-	{"All", ""},
-	{"Storage", model.GroupStorage},
-	{"Network", model.GroupNetwork},
-	{"TTY", model.GroupTTY},
-	{"Filesystems", model.GroupFilesystem},
-	{"Audio", model.GroupAudio},
-	{"Hardware", model.GroupHardware},
-	{"Modules", model.GroupModules},
-	{"Aliases", model.GroupNaming},
+	{"1", "All", ""},
+	{"2", "Storage", model.GroupStorage},
+	{"3", "Net", model.GroupNetwork},
+	{"4", "TTY", model.GroupTTY},
+	{"5", "Filesystems", model.GroupFilesystem},
+	{"6", "Audio", model.GroupAudio},
+	{"7", "HW", model.GroupHardware},
+	{"8", "Modules", model.GroupModules},
+	{"9", "Aliases", model.GroupNaming},
+	{"0", "Boot", model.GroupBoot},
+	{"", "Services", model.GroupServices},
+}
+
+// Isolation stops mirror the GUI slider (Off -> Related -> Direct ->
+// Dependencies -> Only selected).
+const (
+	tuiIsoOff = iota
+	tuiIsoRelated
+	tuiIsoDirect
+	tuiIsoDependencies
+	tuiIsoOnly
+)
+
+func tuiIsoName(level int) string {
+	switch level {
+	case tuiIsoRelated:
+		return "Related"
+	case tuiIsoDirect:
+		return "Direct"
+	case tuiIsoDependencies:
+		return "Dependencies"
+	case tuiIsoOnly:
+		return "Only selected"
+	}
+	return "Off"
+}
+
+func tuiIsoShort(level int) string {
+	switch level {
+	case tuiIsoRelated:
+		return "Related"
+	case tuiIsoDirect:
+		return "Direct"
+	case tuiIsoDependencies:
+		return "Deps"
+	case tuiIsoOnly:
+		return "Only"
+	}
+	return "Off"
 }
 
 type tuiModel struct {
@@ -40,47 +82,72 @@ type tuiModel struct {
 	height  int
 	initDur time.Duration
 
-	tabIndex     int
-	showAliases  bool
-	flow         string
-	isolate      bool
-	linked       bool
-	query        string
-	mode         string // normal, search, choose, help
-	selected     string
-	visible      []*model.Node
-	listOffset   int
-	detailOffset int
-	detailMax    int
+	tabIndex      int
+	showAliases   bool
+	flow          string
+	linked        bool
+	isolation     int // tuiIsoOff .. tuiIsoOnly
+	isolationLast int // last non-off stop restored by i
+	flipModules   bool
+	subsystemID   string // active /sys-modeled subsystem zoom ID, "" = off
+	query         string
+	mode          string // normal, search, choose, sys, help
+	selected      string
+	visible       []*model.Node
+	listOffset    int
+	detailOffset  int
+	detailMax     int
 
 	chooseTitle string
 	chooseItems []model.Neighbor
 	chooseIndex int
 
+	sysExpanded map[string]bool
+	sysCursor   string
+	sysOffset   int
+
 	history []string
 	status  string
+
+	saveSettings bool
+	settingsPath string
+	helpOffset   int
 }
 
 func run(opts Options) error {
 	start := time.Now()
-	copts := collect.Options{Root: opts.Root, DisableCommands: opts.NoCommands}
+	opts = applyTUISettings(opts)
+	copts := collect.Options{Root: opts.Root, DisableCommands: opts.NoCommands, FlipModuleChain: opts.FlipModuleChain}
 	if opts.TimeoutSeconds > 0 {
 		copts.CommandTimeout = time.Duration(opts.TimeoutSeconds) * time.Second
 	}
 	g := collect.Collect(copts)
 	layout.AssignRanks(g)
 	m := newTUIModel(g, opts, time.Since(start))
-	p := tea.NewProgram(m, tea.WithAltScreen())
-	_, err := p.Run()
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	final, err := p.Run()
+	if fm, ok := final.(*tuiModel); ok {
+		fm.persistSettings()
+	}
 	return err
 }
 
 func newTUIModel(g *model.Graph, opts Options, dur time.Duration) *tuiModel {
 	m := &tuiModel{
 		g: g, opts: opts, initDur: dur, flow: model.FlowAll,
-		showAliases: !opts.InitialNoAliases, mode: "normal",
+		showAliases: !opts.InitialNoAliases, isolationLast: tuiIsoDirect,
+		flipModules: opts.FlipModuleChain, mode: "normal",
+		saveSettings: opts.saveSettings, settingsPath: opts.settingsPath,
 	}
-	m.tabIndex = 0
+	if opts.hasInitialTab && opts.InitialTab >= 0 && opts.InitialTab < len(tabs) {
+		m.tabIndex = opts.InitialTab
+	}
+	if opts.InitialFlow == model.FlowAll || opts.InitialFlow == model.FlowData || opts.InitialFlow == model.FlowInfo {
+		m.flow = opts.InitialFlow
+	}
+	if m.tabGroup() == model.GroupNaming {
+		m.showAliases = true
+	}
 	m.rebuildList()
 	// Prefer the root mount as the initial object; it sits at the end of a
 	// rich upstream chain.
@@ -94,6 +161,11 @@ func newTUIModel(g *model.Graph, opts Options, dur time.Duration) *tuiModel {
 		m.selected = m.visible[0].ID
 	}
 	m.ensureListVisible()
+	if opts.ResetSettings {
+		m.status = "Preferences reset to defaults."
+	} else if opts.restoredSettings {
+		m.status = "Preferences restored."
+	}
 	return m
 }
 
@@ -108,11 +180,64 @@ func (m *tuiModel) tabGroup() string {
 	return tabs[m.tabIndex].group
 }
 
-func (m *tuiModel) nodeAllowed(n *model.Node) bool {
-	if n.Group == model.GroupNaming && !m.showAliases {
+func (m *tuiModel) aliasTargetVisible(n *model.Node, seen map[string]bool) bool {
+	if n == nil || seen[n.ID] {
 		return false
 	}
-	if grp := m.tabGroup(); grp != "" && n.Group != grp {
+	seen[n.ID] = true
+	var targets []string
+	if t := n.Attrs["target"]; t != "" {
+		targets = append(targets, t)
+	}
+	for _, e := range m.g.OutEdges(n.ID) {
+		if e.Class == model.ClassInfo {
+			targets = append(targets, e.To)
+		}
+	}
+	grp := m.tabGroup()
+	for _, id := range targets {
+		t := m.g.Node(id)
+		if t == nil {
+			continue
+		}
+		if t.Kind == "alias" {
+			if m.aliasTargetVisible(t, seen) {
+				return true
+			}
+			continue
+		}
+		if grp == "" || t.Group == grp {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *tuiModel) nodeAllowed(n *model.Node, subMatch func(*model.Node) bool) bool {
+	if subMatch != nil {
+		// Subsystem zoom suspends view tabs and the alias toggle, just like
+		// the GUI; an active search filter still narrows the branch.
+		if !subMatch(n) {
+			return false
+		}
+		if m.query != "" && !n.Match(m.query) {
+			return false
+		}
+		return true
+	}
+	grp := m.tabGroup()
+	if n.Group == model.GroupNaming {
+		if !m.showAliases {
+			return false
+		}
+		// On the Aliases view aliases form a standalone naming index. On other
+		// views hide orphan aliases whose target is not visible under the
+		// active tab, so hidden hardware/char aliases do not look like
+		// dependencies of a visible storage device.
+		if grp != model.GroupNaming && !m.aliasTargetVisible(n, map[string]bool{}) {
+			return false
+		}
+	} else if grp != "" && n.Group != grp {
 		return false
 	}
 	if m.query != "" && !n.Match(m.query) {
@@ -123,6 +248,18 @@ func (m *tuiModel) nodeAllowed(n *model.Node) bool {
 
 func tuiKindOrder(kind string) int {
 	switch kind {
+	case "bios", "system", "baseboard", "chassis":
+		return 0
+	case "boot":
+		return 1
+	case "kernel":
+		return 2
+	case "efi-entry":
+		return 3
+	case "bootloader":
+		return 4
+	case "boot-entry":
+		return 5
 	case "pci", "usb", "platform":
 		return 0
 	case "disk":
@@ -167,34 +304,16 @@ func tuiKindOrder(kind string) int {
 	return 50
 }
 
-func (m *tuiModel) isolateLinkedCount() int {
-	if !m.isolate || m.selected == "" || m.g == nil {
-		return 0
-	}
-	seen := map[string]bool{m.selected: true}
-	n := 0
-	add := func(nb model.Neighbor) {
-		if nb.Node == nil || seen[nb.Node.ID] {
-			return
-		}
-		seen[nb.Node.ID] = true
-		n++
-	}
-	for _, nb := range m.g.Upstream(m.selected, m.flow) {
-		add(nb)
-	}
-	for _, nb := range m.g.Downstream(m.selected, m.flow) {
-		add(nb)
-	}
-	return n
+func (m *tuiModel) isolated() bool { return m.isolation > tuiIsoOff }
+
+func containmentEdge(e *model.Edge) bool {
+	return e.Kind == "mount-parent" || e.Kind == "netns"
 }
 
-// relevantSet returns the selected object and every object relevant to it in
-// the active flow lens (the full upstream and downstream closure). The Linked
-// selector ignores view tabs, alias visibility and search filters, so these
-// objects are shown even when they belong to a deselected selector.
-func (m *tuiModel) relevantSet() map[string]bool {
-	if !m.linked || m.selected == "" || m.g == nil {
+// closureSet returns the selected object plus every object reachable via
+// outgoing and incoming edges in the active flow lens.
+func (m *tuiModel) closureSet() map[string]bool {
+	if m.selected == "" || m.g == nil {
 		return nil
 	}
 	set := map[string]bool{m.selected: true}
@@ -225,6 +344,129 @@ func (m *tuiModel) relevantSet() map[string]bool {
 	return set
 }
 
+// relevantSet returns the selected object and every object relevant to it in
+// the active flow lens (the full upstream and downstream closure). The Linked
+// selector ignores view tabs, alias visibility and search filters, so these
+// objects are shown even when they belong to a deselected selector.
+func (m *tuiModel) relevantSet() map[string]bool {
+	if !m.linked {
+		return nil
+	}
+	return m.closureSet()
+}
+
+// directSet returns the selected object plus its direct upstream/downstream
+// neighbours in the active flow lens.
+func (m *tuiModel) directSet() map[string]bool {
+	if m.selected == "" || m.g == nil {
+		return nil
+	}
+	set := map[string]bool{m.selected: true}
+	for _, nb := range m.g.Upstream(m.selected, m.flow) {
+		if nb.Node != nil {
+			set[nb.Node.ID] = true
+		}
+	}
+	for _, nb := range m.g.Downstream(m.selected, m.flow) {
+		if nb.Node != nil {
+			set[nb.Node.ID] = true
+		}
+	}
+	return set
+}
+
+// dependencyNeighbors mirrors the GUI's Dependencies stop: ordinary data edges
+// walk upstream, while module-provides links follow the backing order
+// logical -> driver module -> hardware in both priority modes (incoming in
+// HW->MOD, outgoing in flipped MOD->HW).
+func (m *tuiModel) dependencyNeighbors(id string) []string {
+	var out []string
+	for _, e := range m.g.InEdges(id) {
+		if e.Class != model.ClassData || containmentEdge(e) {
+			continue
+		}
+		if m.flipModules && e.Kind == "module-provides" {
+			continue
+		}
+		out = append(out, e.From)
+	}
+	if m.flipModules {
+		for _, e := range m.g.OutEdges(id) {
+			if e.Class != model.ClassData || containmentEdge(e) || e.Kind != "module-provides" {
+				continue
+			}
+			out = append(out, e.To)
+		}
+	}
+	return out
+}
+
+// dependencySet returns the selected object plus its backing data-only
+// dependency chain, skipping mount-parent/netns containment and info edges.
+func (m *tuiModel) dependencySet() map[string]bool {
+	if m.selected == "" || m.g == nil {
+		return nil
+	}
+	set := map[string]bool{m.selected: true}
+	stack := []string{m.selected}
+	for len(stack) > 0 {
+		id := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		for _, next := range m.dependencyNeighbors(id) {
+			if set[next] || m.g.Node(next) == nil {
+				continue
+			}
+			set[next] = true
+			stack = append(stack, next)
+		}
+	}
+	return set
+}
+
+// isolationBaseSet is the scope of a stop before Linked is added.
+func (m *tuiModel) isolationBaseSet() map[string]bool {
+	if !m.isolated() || m.selected == "" || m.g == nil {
+		return nil
+	}
+	switch m.isolation {
+	case tuiIsoRelated:
+		return m.closureSet()
+	case tuiIsoDirect:
+		return m.directSet()
+	case tuiIsoDependencies:
+		return m.dependencySet()
+	case tuiIsoOnly:
+		return map[string]bool{m.selected: true}
+	}
+	return nil
+}
+
+// effectiveIsolationSet is the actual visible set: Linked is additive and
+// unions the full relevant closure into the selected stop.
+func (m *tuiModel) effectiveIsolationSet() map[string]bool {
+	base := m.isolationBaseSet()
+	if base == nil {
+		return nil
+	}
+	if !m.linked {
+		return base
+	}
+	for id := range m.closureSet() {
+		base[id] = true
+	}
+	return base
+}
+
+// isolationScopeCount returns the number of non-selected objects shown by the
+// active isolation stop (including Linked's additive closure).
+func (m *tuiModel) isolationScopeCount() int {
+	set := m.effectiveIsolationSet()
+	if len(set) == 0 {
+		return 0
+	}
+	return len(set) - 1
+}
+
 func (m *tuiModel) relevantCount() int {
 	if set := m.relevantSet(); len(set) > 0 {
 		return len(set) - 1
@@ -233,39 +475,35 @@ func (m *tuiModel) relevantCount() int {
 }
 
 func (m *tuiModel) rebuildList() {
-	var iso map[string]bool
-	if m.isolate && m.selected != "" {
-		iso = map[string]bool{m.selected: true}
-		for _, nb := range m.g.Upstream(m.selected, m.flow) {
-			iso[nb.Node.ID] = true
-		}
-		for _, nb := range m.g.Downstream(m.selected, m.flow) {
-			iso[nb.Node.ID] = true
+	var subMatch func(*model.Node) bool
+	if m.subsystemID != "" && m.g != nil {
+		sub := subsystem.Find(subsystem.Build(m.g), m.subsystemID)
+		if sub == nil || sub.Match == nil {
+			// The subsystem vanished (e.g. after a refresh): clear the zoom.
+			m.subsystemID = ""
+		} else {
+			subMatch = sub.Match
 		}
 	}
-	var linkedSet map[string]bool
-	if m.linked && m.selected != "" {
-		linkedSet = m.relevantSet()
+	var scope map[string]bool
+	if m.isolated() && m.selected != "" {
+		// Isolation shows only the selected stop's scope, regardless of view
+		// tabs, aliases or search. Linked is additive: it unions the full
+		// relevant closure into any stop. A subsystem zoom intersects.
+		scope = m.effectiveIsolationSet()
+	} else if m.linked && m.selected != "" {
+		// Linked selector without isolation: focused closure list.
+		scope = m.closureSet()
 	}
 	var vis []*model.Node
 	for _, n := range m.g.Nodes {
-		if linkedSet != nil {
-			// Linked selector: show every relevant object regardless of the
-			// active tab, alias visibility or search filter.
-			if linkedSet[n.ID] {
+		if scope != nil {
+			if scope[n.ID] && (subMatch == nil || subMatch(n)) {
 				vis = append(vis, n)
 			}
 			continue
 		}
-		if iso != nil {
-			// Isolate shows only the selected object and its directly linked
-			// neighbours, regardless of view tabs, aliases or search filters.
-			if iso[n.ID] {
-				vis = append(vis, n)
-			}
-			continue
-		}
-		if m.nodeAllowed(n) {
+		if m.nodeAllowed(n, subMatch) {
 			vis = append(vis, n)
 		}
 	}
@@ -338,10 +576,147 @@ func (m *tuiModel) detailRows() int {
 	return m.height - 7
 }
 
+// key aliases: Bubble Tea normally reports "pgup"/"pgdown"; accept common
+// variants too so Page keys work across terminal emulators.
+func isPageUpKey(msg tea.KeyMsg) bool {
+	if msg.Type == tea.KeyPgUp {
+		return true
+	}
+	switch strings.ToLower(msg.String()) {
+	case "pgup", "pageup", "page_up":
+		return true
+	}
+	return false
+}
+
+func isPageDownKey(msg tea.KeyMsg) bool {
+	if msg.Type == tea.KeyPgDown {
+		return true
+	}
+	switch strings.ToLower(msg.String()) {
+	case "pgdown", "pagedown", "page_down", "pgdn":
+		return true
+	}
+	return false
+}
+
+// Detail-pane scrolling is on Shift/Ctrl+Up/Down and Ctrl+PgUp/PgDn so plain
+// PageUp/PageDown can page the object list (the common TUI expectation).
+func isDetailScrollUpKey(msg tea.KeyMsg) bool {
+	switch msg.Type {
+	case tea.KeyShiftUp, tea.KeyCtrlUp, tea.KeyCtrlPgUp:
+		return true
+	}
+	switch strings.ToLower(msg.String()) {
+	case "shift+up", "ctrl+up", "ctrl+pgup", "shift+pgup":
+		return true
+	}
+	return false
+}
+
+func isDetailScrollDownKey(msg tea.KeyMsg) bool {
+	switch msg.Type {
+	case tea.KeyShiftDown, tea.KeyCtrlDown, tea.KeyCtrlPgDown:
+		return true
+	}
+	switch strings.ToLower(msg.String()) {
+	case "shift+down", "ctrl+down", "ctrl+pgdown", "shift+pgdown":
+		return true
+	}
+	return false
+}
+
+// pageList moves the selection by one list page (up or down), scrolling the
+// object list so the new selection is visible.
+func (m *tuiModel) pageList(dir int) {
+	if len(m.visible) == 0 {
+		return
+	}
+	rows := m.listRows()
+	if rows < 1 {
+		rows = 1
+	}
+	idx := m.indexOfSelected()
+	if idx < 0 {
+		idx = 0
+	}
+	ni := idx + dir*rows
+	if ni < 0 {
+		ni = 0
+	}
+	if ni >= len(m.visible) {
+		ni = len(m.visible) - 1
+	}
+	if ni == idx {
+		if dir < 0 {
+			m.status = "Already at the first object."
+		} else {
+			m.status = "Already at the last object."
+		}
+		return
+	}
+	m.selected = m.visible[ni].ID
+	if m.linked || m.isolated() {
+		m.rebuildList()
+	}
+	m.detailOffset = 0
+	// Put the new selection at the top of a fresh page where possible.
+	maxOffset := len(m.visible) - rows
+	if maxOffset < 0 {
+		maxOffset = 0
+	}
+	m.listOffset = minInt(ni, maxOffset)
+	m.ensureListVisible()
+	end := minInt(m.listOffset+rows, len(m.visible))
+	m.status = fmt.Sprintf("Objects %d–%d of %d", m.listOffset+1, end, len(m.visible))
+}
+
+// scrollDetail scrolls the inspector/detail pane by half a page. Plain
+// PageUp/PageDown page the object list; Shift/Ctrl+Up/Down and Ctrl+PgUp/PgDn
+// scroll this pane.
+func (m *tuiModel) scrollDetail(dir int) {
+	h := m.detailRows()
+	if h < 1 {
+		h = 1
+	}
+	step := maxInt(4, h/2)
+	m.scrollDetailBy(dir * step)
+}
+
+// scrollDetailBy scrolls the detail pane by delta lines and reports the new
+// visible line range (shared by keyboard half-page scrolling and mouse wheel).
+func (m *tuiModel) scrollDetailBy(delta int) {
+	h := m.detailRows()
+	if h < 1 {
+		h = 1
+	}
+	if m.detailMax <= 0 {
+		m.status = "Detail pane fits on one page — nothing to scroll."
+		return
+	}
+	old := m.detailOffset
+	if delta > 0 {
+		m.detailOffset = minInt(old+delta, m.detailMax)
+		if m.detailOffset == old {
+			m.status = "End of detail pane."
+			return
+		}
+	} else if delta < 0 {
+		m.detailOffset = maxInt(0, old+delta)
+		if m.detailOffset == old {
+			m.status = "Top of detail pane."
+			return
+		}
+	}
+	total := m.detailMax + h
+	end := minInt(m.detailOffset+h, total)
+	m.status = fmt.Sprintf("Detail %d–%d / %d — Shift+↑↓ or Ctrl+PgUp/PgDn scrolls", m.detailOffset+1, end, total)
+}
+
 // ensureVisible makes sure a node can be selected (adjusts tab, aliases and
 // search filter when necessary). Used when walking upstream/downstream.
 func (m *tuiModel) ensureVisible(n *model.Node) {
-	if m.linked || m.isolate {
+	if m.linked || m.isolated() {
 		// The linked/isolated views compute their own membership; view filters
 		// are kept untouched so they are restored when those modes end.
 		return
@@ -399,7 +774,7 @@ func (m *tuiModel) goBack() {
 }
 
 func (m *tuiModel) cycleTab(delta int) {
-	if m.linked || m.isolate {
+	if m.linked || m.isolated() {
 		m.status = "Linked/Isolate is on — press l or i to exit before switching views."
 		return
 	}
@@ -424,6 +799,9 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.detailOffset = m.detailMax
 		}
 		return m, nil
+	case tea.MouseMsg:
+		m.handleMouse(msg)
+		return m, nil
 	case tea.KeyMsg:
 		m.status = ""
 		if msg.String() == "ctrl+c" {
@@ -431,10 +809,11 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		switch m.mode {
 		case "help":
-			m.mode = "normal"
-			return m, nil
+			return m.updateHelp(msg)
 		case "choose":
 			return m.updateChoose(msg)
+		case "sys":
+			return m.updateSys(msg)
 		case "search":
 			return m.updateSearch(msg)
 		}
@@ -444,16 +823,33 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *tuiModel) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if isPageDownKey(msg) {
+		m.pageList(1)
+		return m, nil
+	}
+	if isPageUpKey(msg) {
+		m.pageList(-1)
+		return m, nil
+	}
+	if isDetailScrollDownKey(msg) {
+		m.scrollDetail(1)
+		return m, nil
+	}
+	if isDetailScrollUpKey(msg) {
+		m.scrollDetail(-1)
+		return m, nil
+	}
 	switch msg.String() {
 	case "q":
 		return m, tea.Quit
 	case "?":
 		m.mode = "help"
+		m.helpOffset = 0
 		return m, nil
 	case "up", "k":
 		if idx := m.indexOfSelected(); idx > 0 {
 			m.selected = m.visible[idx-1].ID
-			if m.linked || m.isolate {
+			if m.linked || m.isolated() {
 				m.rebuildList()
 			}
 			m.ensureListVisible()
@@ -462,7 +858,7 @@ func (m *tuiModel) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "down", "j":
 		if idx := m.indexOfSelected(); idx >= 0 && idx < len(m.visible)-1 {
 			m.selected = m.visible[idx+1].ID
-			if m.linked || m.isolate {
+			if m.linked || m.isolated() {
 				m.rebuildList()
 			}
 			m.ensureListVisible()
@@ -471,7 +867,7 @@ func (m *tuiModel) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "home":
 		if len(m.visible) > 0 {
 			m.selected = m.visible[0].ID
-			if m.linked || m.isolate {
+			if m.linked || m.isolated() {
 				m.rebuildList()
 			}
 			m.ensureListVisible()
@@ -480,36 +876,39 @@ func (m *tuiModel) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "end":
 		if len(m.visible) > 0 {
 			m.selected = m.visible[len(m.visible)-1].ID
-			if m.linked || m.isolate {
+			if m.linked || m.isolated() {
 				m.rebuildList()
 			}
 			m.ensureListVisible()
 			m.detailOffset = 0
 		}
-	case "pgdown":
-		m.detailOffset = minInt(m.detailOffset+maxInt(4, m.detailRows()/2), m.detailMax)
-	case "pgup":
-		m.detailOffset = maxInt(0, m.detailOffset-maxInt(4, m.detailRows()/2))
 	case "tab":
 		m.cycleTab(1)
 	case "shift+tab":
 		m.cycleTab(-1)
-	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
-		if m.linked || m.isolate {
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9", "0":
+		if m.linked || m.isolated() {
 			m.status = "Linked/Isolate is on — press l or i to exit before switching views."
 			break
 		}
-		i := int(msg.String()[0] - '1')
-		if i < len(tabs) {
-			m.tabIndex = i
-			if m.tabGroup() == model.GroupNaming {
-				m.showAliases = true
+		if m.subsystemID != "" {
+			m.status = "Subsystem zoom is on — press s or Esc to exit before switching views."
+			break
+		}
+		key := msg.String()
+		for i, t := range tabs {
+			if t.key == key {
+				m.tabIndex = i
+				if m.tabGroup() == model.GroupNaming {
+					m.showAliases = true
+				}
+				m.rebuildList()
+				m.status = "View: " + tabs[m.tabIndex].label
+				break
 			}
-			m.rebuildList()
-			m.status = "View: " + tabs[m.tabIndex].label
 		}
 	case "/":
-		if m.linked || m.isolate {
+		if m.linked || m.isolated() {
 			m.status = "Linked/Isolate ignores view filters — press l or i to exit before searching."
 			break
 		}
@@ -519,10 +918,12 @@ func (m *tuiModel) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.query = ""
 			m.rebuildList()
 			m.status = "Search cleared."
+		} else if m.isolated() {
+			m.toggleIsolate()
+		} else if m.subsystemID != "" {
+			m.zoomToSubsystem("all")
 		} else if m.linked {
 			m.toggleLinked()
-		} else if m.isolate {
-			m.toggleIsolate()
 		}
 	case "f":
 		switch m.flow {
@@ -534,19 +935,31 @@ func (m *tuiModel) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.flow = model.FlowAll
 		}
 		m.status = "Flow lens: " + m.flow + " (up/down follow " + m.flow + " edges)"
-		if m.isolate || m.linked {
+		if m.isolated() || m.linked || m.subsystemID != "" {
 			m.rebuildList()
 		}
-		if m.linked {
+		if m.isolated() {
+			m.status = "Flow lens: " + m.flow + " — " + m.isolationStatus()
+		} else if m.linked {
 			m.status = fmt.Sprintf("Flow lens: %s — linked selector now shows %d relevant object%s.", m.flow, m.relevantCount(), pluralTUI(m.relevantCount()))
 		}
 	case "l":
 		m.toggleLinked()
 	case "i":
 		m.toggleIsolate()
+	case "I", "shift+i":
+		m.cycleIsolationStop()
+	case "m":
+		m.toggleModulePriority()
+	case "s":
+		m.openSysMenu()
 	case "a":
-		if m.linked || m.isolate {
+		if m.linked || m.isolated() {
 			m.status = "Linked/Isolate ignores selector filters — press l or i to exit before toggling aliases."
+			break
+		}
+		if m.subsystemID != "" {
+			m.status = "Subsystem zoom ignores view selectors — press s or Esc to exit before toggling aliases."
 			break
 		}
 		m.showAliases = !m.showAliases
@@ -569,8 +982,201 @@ func (m *tuiModel) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.refresh()
 	case "e":
 		m.export()
+	case "E", "shift+e":
+		m.exportVisible()
 	}
 	return m, nil
+}
+
+// toggleModulePriority flips driver module chains on the live graph, mirroring
+// the GUI's HW→MOD / MOD→HW toolbar button. Default is hardware → module →
+// logical; flipped is logical → module → hardware.
+func (m *tuiModel) toggleModulePriority() {
+	if m.g == nil {
+		return
+	}
+	flipped := m.g.ReverseEdges("module-provides")
+	m.flipModules = !m.flipModules
+	m.opts.FlipModuleChain = m.flipModules
+	if flipped > 0 {
+		m.g.Finalize()
+		layout.AssignRanks(m.g)
+	}
+	m.rebuildList()
+	m.ensureListVisible()
+	if m.flipModules {
+		m.status = fmt.Sprintf("Driver priority: logical → module → hardware (flipped %d module links; e.g. ALSA → driver → PCI). Press m to flip back.", flipped)
+	} else {
+		m.status = fmt.Sprintf("Driver priority: hardware → module → logical (%d module links; e.g. PCI → driver → ALSA). Press m to flip.", flipped)
+	}
+}
+
+func (m *tuiModel) subsystemPath() string {
+	if m.subsystemID == "" || m.g == nil {
+		return ""
+	}
+	if n := subsystem.Find(subsystem.Build(m.g), m.subsystemID); n != nil {
+		return n.Path
+	}
+	return ""
+}
+
+func (m *tuiModel) sysRows() []subsystem.Row {
+	if m.g == nil {
+		return nil
+	}
+	if m.sysExpanded == nil {
+		m.sysExpanded = subsystem.ExpandAll(subsystem.Build(m.g))
+	}
+	return subsystem.VisibleRows(subsystem.Build(m.g), m.sysExpanded)
+}
+
+func (m *tuiModel) sysRowIndex(rows []subsystem.Row, id string) int {
+	for i, r := range rows {
+		if r.Node.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func (m *tuiModel) openSysMenu() {
+	if m.g == nil {
+		return
+	}
+	if m.sysExpanded == nil {
+		m.sysExpanded = subsystem.ExpandAll(subsystem.Build(m.g))
+	}
+	if m.subsystemID != "" {
+		m.sysCursor = m.subsystemID
+	} else {
+		m.sysCursor = "all"
+	}
+	m.mode = "sys"
+	m.sysOffset = 0
+	m.status = "Subsystem zoom: choose a /sys-modeled subsystem (↑↓ move, ←/→ expand/collapse, Enter zoom, Esc close)."
+}
+
+func (m *tuiModel) toggleSysExpanded(id string) {
+	if m.sysExpanded == nil {
+		m.sysExpanded = subsystem.ExpandAll(subsystem.Build(m.g))
+	}
+	m.sysExpanded[id] = !m.sysExpanded[id]
+	rows := m.sysRows()
+	found := false
+	for _, r := range rows {
+		if r.Node.ID == m.sysCursor {
+			found = true
+			break
+		}
+	}
+	if !found {
+		m.sysCursor = id
+	}
+}
+
+func (m *tuiModel) updateSys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	rows := m.sysRows()
+	if len(rows) == 0 {
+		m.mode = "normal"
+		return m, nil
+	}
+	idx := m.sysRowIndex(rows, m.sysCursor)
+	if idx < 0 {
+		idx = 0
+		m.sysCursor = rows[0].Node.ID
+	}
+	if isPageDownKey(msg) {
+		m.sysCursor = rows[minInt(len(rows)-1, idx+5)].Node.ID
+		return m, nil
+	}
+	if isPageUpKey(msg) {
+		m.sysCursor = rows[maxInt(0, idx-5)].Node.ID
+		return m, nil
+	}
+	switch msg.String() {
+	case "esc", "q", "s":
+		m.mode = "normal"
+		m.status = "Subsystem zoom menu closed."
+	case "up", "k":
+		if idx > 0 {
+			m.sysCursor = rows[idx-1].Node.ID
+		}
+	case "down", "j":
+		if idx < len(rows)-1 {
+			m.sysCursor = rows[idx+1].Node.ID
+		}
+	case "home":
+		m.sysCursor = rows[0].Node.ID
+	case "end":
+		m.sysCursor = rows[len(rows)-1].Node.ID
+	case "right", "l":
+		row := rows[idx]
+		if len(row.Node.Children) > 0 {
+			if !row.Expanded {
+				m.sysExpanded[row.Node.ID] = true
+			} else {
+				m.sysCursor = row.Node.Children[0].ID
+			}
+		}
+	case "left", "h":
+		row := rows[idx]
+		if len(row.Node.Children) > 0 && row.Expanded {
+			m.sysExpanded[row.Node.ID] = false
+		} else if row.Parent != nil {
+			m.sysCursor = row.Parent.ID
+		}
+	case "enter", "return":
+		m.zoomToSubsystem(m.sysCursor)
+	}
+	return m, nil
+}
+
+// zoomToSubsystem applies (or clears, for "all") the /sys-modeled subsystem
+// zoom. Group tabs and the alias toggle are suspended while zoomed; Linked and
+// Isolate intersect with the subsystem branch.
+func (m *tuiModel) zoomToSubsystem(id string) {
+	if m.g == nil {
+		return
+	}
+	node := subsystem.Find(subsystem.Build(m.g), id)
+	if node == nil {
+		return
+	}
+	m.mode = "normal"
+	if node.ID == "all" || node.Path == "/" {
+		was := m.subsystemID != ""
+		m.subsystemID = ""
+		if was && !m.isolated() && !m.linked {
+			// Preserve the selected object when returning to view filters.
+			if n := m.g.Node(m.selected); n != nil {
+				if n.Group == model.GroupNaming && !m.showAliases {
+					m.showAliases = true
+				}
+				if grp := m.tabGroup(); grp != "" && n.Group != grp {
+					m.tabIndex = 0
+				}
+			}
+		}
+		m.rebuildList()
+		m.ensureListVisible()
+		if was {
+			m.status = "Subsystem zoom off — showing the whole map again (tabs, aliases, Linked and Isolate apply as active)."
+		}
+		return
+	}
+	m.subsystemID = node.ID
+	m.query = ""
+	m.sysCursor = node.ID
+	if n := m.g.Node(m.selected); n == nil || node.Match == nil || !node.Match(n) {
+		// Pick an object inside the new subsystem before recomputing any
+		// Linked/Isolate closure around it.
+		m.selected = subsystem.FirstMatching(m.g, node.Match)
+	}
+	m.rebuildList()
+	m.ensureListVisible()
+	cnt := len(m.visible)
+	m.status = fmt.Sprintf("Subsystem zoom: %s · %d object%s. Press s to change, Esc to exit.", node.Path, cnt, pluralTUI(cnt))
 }
 
 func (m *tuiModel) openChoose(dir string) {
@@ -606,6 +1212,16 @@ func (m *tuiModel) openChoose(dir string) {
 }
 
 func (m *tuiModel) updateChoose(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if isPageDownKey(msg) {
+		if len(m.chooseItems) > 0 {
+			m.chooseIndex = minInt(len(m.chooseItems)-1, m.chooseIndex+5)
+		}
+		return m, nil
+	}
+	if isPageUpKey(msg) {
+		m.chooseIndex = maxInt(0, m.chooseIndex-5)
+		return m, nil
+	}
 	switch msg.String() {
 	case "esc", "q":
 		m.mode = "normal"
@@ -633,6 +1249,36 @@ func (m *tuiModel) updateChoose(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *tuiModel) updateSearch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if isDetailScrollDownKey(msg) {
+		m.scrollDetail(1)
+		return m, nil
+	}
+	if isDetailScrollUpKey(msg) {
+		m.scrollDetail(-1)
+		return m, nil
+	}
+	// Arrow/Page/Home/End navigate the filtered result list while the query
+	// stays editable; Enter accepts the highlighted match.
+	switch msg.String() {
+	case "up":
+		m.moveListBy(-1)
+		return m, nil
+	case "down":
+		m.moveListBy(1)
+		return m, nil
+	case "home":
+		m.moveListBy(-len(m.visible))
+		return m, nil
+	case "end":
+		m.moveListBy(len(m.visible))
+		return m, nil
+	case "pgup":
+		m.moveListBy(-maxInt(1, m.listRows()))
+		return m, nil
+	case "pgdown":
+		m.moveListBy(maxInt(1, m.listRows()))
+		return m, nil
+	}
 	switch msg.Type {
 	case tea.KeyEsc:
 		m.mode = "normal"
@@ -644,8 +1290,12 @@ func (m *tuiModel) updateSearch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tea.KeyEnter:
 		m.mode = "normal"
 		if len(m.visible) > 0 {
-			m.selected = m.visible[0].ID
-			m.listOffset = 0
+			idx := m.indexOfSelected()
+			if idx < 0 {
+				idx = 0
+			}
+			m.selected = m.visible[idx].ID
+			m.ensureListVisible()
 			m.detailOffset = 0
 			m.status = fmt.Sprintf("%d match(es) for %q; filter stays active until Esc.", len(m.visible), m.query)
 		} else {
@@ -669,35 +1319,121 @@ func (m *tuiModel) updateSearch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// toggleIsolate shows only the selected object and its linked neighbours,
-// ignoring view tabs, aliases and search filters. Isolate combines with the
-// Linked selector: Linked off means direct links; Linked on expands the scope
-// to the full relevant closure.
+// toggleIsolate switches isolation Off <-> the last stop (default Direct),
+// mirroring the GUI's i key. The stop's scope ignores view tabs, alias
+// visibility and search filters; Linked is additive and unions the full
+// relevant closure into any stop.
 func (m *tuiModel) toggleIsolate() {
+	if m.isolated() {
+		m.setIsolation(tuiIsoOff)
+		return
+	}
 	if m.selected == "" {
 		m.status = "Select an object first, then press i to isolate its links."
+		return
+	}
+	level := m.isolationLast
+	if level == tuiIsoOff {
+		level = tuiIsoDirect
+	}
+	m.setIsolation(level)
+}
+
+// cycleIsolationStop advances the isolation stop (I / Shift+i):
+// Related -> Direct -> Dependencies -> Only selected -> Related. From Off it
+// enters isolation at the last stop (default Direct).
+func (m *tuiModel) cycleIsolationStop() {
+	if m.selected == "" && m.isolation == tuiIsoOff {
+		m.status = "Select an object first, then press i or I to isolate its links."
+		return
+	}
+	next := m.isolation
+	switch next {
+	case tuiIsoOff:
+		next = m.isolationLast
+		if next == tuiIsoOff {
+			next = tuiIsoDirect
+		}
+	case tuiIsoRelated:
+		next = tuiIsoDirect
+	case tuiIsoDirect:
+		next = tuiIsoDependencies
+	case tuiIsoDependencies:
+		next = tuiIsoOnly
+	default:
+		next = tuiIsoRelated
+	}
+	m.setIsolation(next)
+}
+
+// isolationStatus is the status line for an active isolation stop.
+func (m *tuiModel) isolationStatus() string {
+	if !m.isolated() || m.selected == "" {
+		return ""
+	}
+	label := m.selected
+	if n := m.g.Node(m.selected); n != nil {
+		label = n.Label
+	}
+	name := tuiIsoName(m.isolation)
+	cnt := m.isolationScopeCount()
+	if m.isolation == tuiIsoOnly && !m.linked {
+		return fmt.Sprintf("Isolated (Only selected): showing only %s (view selectors bypassed). Press i or Esc to show all; I cycles stops.", label)
+	}
+	if m.linked {
+		return fmt.Sprintf("Isolated (%s) + Linked: showing only %s and %d object%s (%s flow; view selectors bypassed). Press i or Esc to exit isolation; I cycles stops.", name, label, cnt, pluralTUI(cnt), m.flow)
+	}
+	var detail string
+	switch m.isolation {
+	case tuiIsoRelated:
+		detail = fmt.Sprintf("full relevant closure in %s flow", m.flow)
+	case tuiIsoDirect:
+		detail = fmt.Sprintf("direct links in %s flow", m.flow)
+	case tuiIsoDependencies:
+		detail = "backing data dependency chain (module links follow logical → driver → hardware)"
+	}
+	return fmt.Sprintf("Isolated (%s) — %s: showing %s and %d object%s. Press i or Esc to exit; I cycles stops.", name, detail, label, cnt, pluralTUI(cnt))
+}
+
+// setIsolation selects an isolation stop. Turning isolation Off restores the
+// normal list (Linked keeps its focused closure if still on).
+func (m *tuiModel) setIsolation(level int) {
+	if level < tuiIsoOff || level > tuiIsoOnly {
+		return
+	}
+	if level > tuiIsoOff {
+		m.isolationLast = level
+	}
+	if level == m.isolation {
+		m.status = m.isolationStatus()
+		return
+	}
+	m.isolation = level
+	if level > tuiIsoOff && m.selected == "" {
+		m.isolation = tuiIsoOff
+		m.status = "Select an object first, then press i or I to isolate its links."
+		return
+	}
+	m.rebuildList()
+	m.ensureListVisible()
+	if m.isolated() {
+		m.status = m.isolationStatus()
 		return
 	}
 	label := m.selected
 	if n := m.g.Node(m.selected); n != nil {
 		label = n.Label
 	}
-	m.isolate = !m.isolate
-	m.rebuildList()
-	switch {
-	case m.isolate && m.linked:
-		cnt := m.relevantCount()
-		m.status = fmt.Sprintf("Isolate + Linked: showing only %s and %d relevant object%s (%s flow; view selectors bypassed). Press i again to return to Linked only.", label, cnt, pluralTUI(cnt), m.flow)
-	case m.isolate:
-		cnt := m.isolateLinkedCount()
-		m.status = fmt.Sprintf("Isolated %s: showing only %d linked object%s (%s flow; view selectors bypassed). Press i again to show all.", label, cnt, pluralTUI(cnt), m.flow)
-	case m.linked:
+	if m.linked {
 		cnt := m.relevantCount()
 		m.status = fmt.Sprintf("Isolation off — Linked selector still shows %s and %d relevant object%s.", label, cnt, pluralTUI(cnt))
-	default:
+	} else {
 		m.status = fmt.Sprintf("Isolation off — showing all objects around %s.", label)
 	}
 }
+
+// cycleIsolation is an alias used by tests and docs.
+func (m *tuiModel) cycleIsolation() { m.cycleIsolationStop() }
 
 // toggleLinked switches the Linked selector: the selected object and every
 // relevant object (full upstream + downstream closure in the active flow lens)
@@ -707,9 +1443,9 @@ func (m *tuiModel) toggleIsolate() {
 func (m *tuiModel) toggleLinked() {
 	if m.linked {
 		m.linked = false
-		// Without Isolate the list follows the view selectors again, so keep
-		// the selected object visible under them.
-		if !m.isolate {
+		// Without Isolate or a subsystem zoom the list follows the view
+		// selectors again, so keep the selected object visible under them.
+		if !m.isolated() && m.subsystemID == "" {
 			if n := m.g.Node(m.selected); n != nil {
 				if grp := m.tabGroup(); grp != "" && n.Group != grp {
 					m.tabIndex = 0
@@ -723,13 +1459,13 @@ func (m *tuiModel) toggleLinked() {
 		if m.selected != "" {
 			m.ensureListVisible()
 		}
-		if m.isolate {
-			cnt := m.isolateLinkedCount()
+		if m.isolated() {
+			cnt := m.isolationScopeCount()
 			label := m.selected
 			if n := m.g.Node(m.selected); n != nil {
 				label = n.Label
 			}
-			m.status = fmt.Sprintf("Linked selector off — Isolate still shows only %s and %d direct link%s (%s flow; view selectors bypassed).", label, cnt, pluralTUI(cnt), m.flow)
+			m.status = fmt.Sprintf("Linked selector off — Isolation (%s) still shows %s and %d object%s (%s flow; view selectors bypassed).", tuiIsoName(m.isolation), label, cnt, pluralTUI(cnt), m.flow)
 		} else {
 			m.status = "Linked selector off — view tabs, aliases and search filter the list again."
 		}
@@ -748,8 +1484,9 @@ func (m *tuiModel) toggleLinked() {
 	}
 	m.rebuildList()
 	cnt := m.relevantCount()
-	if m.isolate {
-		m.status = fmt.Sprintf("Linked selector on + Isolate: showing only %s and %d relevant object%s (%s flow; view selectors bypassed). Press l again to return to direct links.", label, cnt, pluralTUI(cnt), m.flow)
+	if m.isolated() {
+		name := tuiIsoName(m.isolation)
+		m.status = fmt.Sprintf("Linked selector on + Isolation (%s): showing only %s and %d relevant object%s (%s flow; view selectors bypassed). Press l again to return to the %s stop.", name, label, cnt, pluralTUI(cnt), m.flow, name)
 	} else {
 		m.status = fmt.Sprintf("Linked selector on: %s and %d relevant object%s shown regardless of view tabs, aliases or search (%s flow). Press l again to exit.", label, cnt, pluralTUI(cnt), m.flow)
 	}
@@ -765,7 +1502,8 @@ func pluralTUI(n int) string {
 
 func (m *tuiModel) refresh() {
 	start := time.Now()
-	copts := collect.Options{Root: m.opts.Root, DisableCommands: m.opts.NoCommands}
+	m.opts.FlipModuleChain = m.flipModules
+	copts := collect.Options{Root: m.opts.Root, DisableCommands: m.opts.NoCommands, FlipModuleChain: m.flipModules}
 	if m.opts.TimeoutSeconds > 0 {
 		copts.CommandTimeout = time.Duration(m.opts.TimeoutSeconds) * time.Second
 	}
@@ -785,7 +1523,32 @@ func (m *tuiModel) refresh() {
 }
 
 func (m *tuiModel) export() {
-	dir := "wire-export"
+	m.exportMode("wire-export", false)
+}
+
+func (m *tuiModel) exportVisible() {
+	m.exportMode("wire-export", true)
+}
+
+// exportMode writes the full graph (prefix wire) or the currently visible
+// list's subset (prefix wire-view).
+func (m *tuiModel) exportMode(dir string, visible bool) {
+	prefix := "wire"
+	g := m.g
+	label := "full graph"
+	if visible {
+		allow := make(map[string]bool, len(m.visible))
+		for _, n := range m.visible {
+			allow[n.ID] = true
+		}
+		if len(allow) == 0 {
+			m.status = "Export view: no visible objects to export."
+			return
+		}
+		g = m.g.Subgraph(allow)
+		prefix = "wire-view"
+		label = "visible view"
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		m.status = "Export failed: " + err.Error()
 		return
@@ -793,26 +1556,26 @@ func (m *tuiModel) export() {
 	write := func(name string, data []byte) error {
 		return os.WriteFile(filepath.Join(dir, name), data, 0o644)
 	}
-	text := render.Text(m.g, render.TextOptions{Color: false, Width: 110, ShowAliases: m.showAliases})
-	js, err := render.JSON(m.g)
+	text := render.Text(g, render.TextOptions{Color: false, Width: 110, ShowAliases: m.showAliases})
+	js, err := render.JSON(g)
 	if err == nil {
-		err = write("wire.json", js)
+		err = write(prefix+".json", js)
 	}
 	if err == nil {
-		err = write("wire.txt", []byte(text))
+		err = write(prefix+".txt", []byte(text))
 	}
 	if err == nil {
-		err = write("wire.dot", []byte(render.DOT(m.g)))
+		err = write(prefix+".dot", []byte(render.DOT(g)))
 	}
 	if err == nil {
-		err = write("wire.mmd", []byte(render.Mermaid(m.g)))
+		err = write(prefix+".mmd", []byte(render.Mermaid(g)))
 	}
 	if err != nil {
 		m.status = "Export failed: " + err.Error()
 		return
 	}
 	abs, _ := filepath.Abs(dir)
-	m.status = "Exported text, JSON, DOT and Mermaid to " + abs
+	m.status = fmt.Sprintf("Exported %s (%d objects, %d flows) as %s.* to %s", label, len(g.Nodes), len(g.Edges), prefix, abs)
 }
 
 // ---- view ----
@@ -856,7 +1619,10 @@ func (m *tuiModel) View() string {
 				cnt++
 			}
 		}
-		label := fmt.Sprintf("%d %s", i+1, t.label)
+		label := t.label
+		if t.key != "" {
+			label = fmt.Sprintf("%s %s", t.key, t.label)
+		}
 		if m.tabIndex == i {
 			tabParts = append(tabParts, lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#0b1020")).Background(accent).Padding(0, 1).Render(label))
 		} else {
@@ -875,10 +1641,22 @@ func (m *tuiModel) View() string {
 	} else {
 		ctx += lipgloss.NewStyle().Foreground(muted).Render("aliases: off")
 	}
-	if m.isolate && m.linked {
-		ctx += "  " + lipgloss.NewStyle().Bold(true).Foreground(accent).Render(fmt.Sprintf("isolate+linked: %d relevant", m.relevantCount()))
-	} else if m.isolate {
-		ctx += "  " + lipgloss.NewStyle().Bold(true).Foreground(accent).Render(fmt.Sprintf("isolate: %d linked", m.isolateLinkedCount()))
+	if m.flipModules {
+		ctx += "  " + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fbbf24")).Render("MOD→HW")
+	} else {
+		ctx += "  " + lipgloss.NewStyle().Foreground(muted).Render("HW→MOD")
+	}
+	if m.subsystemID != "" {
+		path := m.subsystemPath()
+		if path == "" {
+			path = m.subsystemID
+		}
+		ctx += "  " + lipgloss.NewStyle().Bold(true).Foreground(accent).Render("sys: "+path)
+	}
+	if m.isolated() && m.linked {
+		ctx += "  " + lipgloss.NewStyle().Bold(true).Foreground(accent).Render(fmt.Sprintf("isolate+linked: %s · %d relevant", tuiIsoName(m.isolation), m.relevantCount()))
+	} else if m.isolated() {
+		ctx += "  " + lipgloss.NewStyle().Bold(true).Foreground(accent).Render(fmt.Sprintf("isolate: %s · %d object%s", tuiIsoName(m.isolation), m.isolationScopeCount(), pluralTUI(m.isolationScopeCount())))
 	} else if m.linked {
 		ctx += "  " + lipgloss.NewStyle().Bold(true).Foreground(accent).Render(fmt.Sprintf("linked: %d relevant", m.relevantCount()))
 	}
@@ -892,6 +1670,9 @@ func (m *tuiModel) View() string {
 	}
 	if m.mode == "choose" {
 		ctx += "   " + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fbbf24")).Render("choose a neighbour ↑↓ + Enter, Esc cancels")
+	}
+	if m.mode == "sys" {
+		ctx += "   " + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fbbf24")).Render("subsystem zoom ↑↓ ←→ Enter zoom Esc cancel")
 	}
 	hdr.WriteString(ansi.Truncate(ctx, m.width, "…") + "\n")
 
@@ -911,24 +1692,38 @@ func (m *tuiModel) View() string {
 	// Left pane: object list.
 	var leftLines []string
 	listTitle := fmt.Sprintf(" Objects · %s · %d shown ", tabs[m.tabIndex].label, len(m.visible))
-	if m.linked {
+	if m.subsystemID != "" {
+		path := m.subsystemPath()
+		if path == "" {
+			path = m.subsystemID
+		}
+		prefix := "Subsystem"
+		switch {
+		case m.isolated() && m.linked:
+			prefix = fmt.Sprintf("Isolation (%s) + Linked + Subsystem", tuiIsoShort(m.isolation))
+		case m.isolated():
+			prefix = fmt.Sprintf("Isolation (%s) + Subsystem", tuiIsoShort(m.isolation))
+		case m.linked:
+			prefix = "Linked + Subsystem"
+		}
+		listTitle = fmt.Sprintf(" %s · %s · %d shown ", prefix, path, len(m.visible))
+		if m.query != "" {
+			listTitle += fmt.Sprintf("· filter %q ", m.query)
+		}
+	} else if m.linked || m.isolated() {
 		label := m.selected
 		if sn := m.g.Node(m.selected); sn != nil {
 			label = sn.Label
 		}
-		prefix := "Linked selector"
-		if m.isolate {
-			prefix = "Isolate + Linked"
+		switch {
+		case m.isolated() && m.linked:
+			listTitle = fmt.Sprintf(" Isolation (%s) + Linked · %s · %d relevant shown ", tuiIsoShort(m.isolation), label, maxInt(0, len(m.visible)-1))
+		case m.isolated():
+			listTitle = fmt.Sprintf(" Isolation (%s) · %s · %d shown ", tuiIsoShort(m.isolation), label, len(m.visible))
+		default:
+			listTitle = fmt.Sprintf(" Linked selector · %s · %d relevant shown ", label, maxInt(0, len(m.visible)-1))
 		}
-		listTitle = fmt.Sprintf(" %s · %s · %d relevant shown ", prefix, label, maxInt(0, len(m.visible)-1))
-	} else if m.isolate {
-		label := m.selected
-		if sn := m.g.Node(m.selected); sn != nil {
-			label = sn.Label
-		}
-		listTitle = fmt.Sprintf(" Isolate · %s · %d linked shown ", label, maxInt(0, len(m.visible)-1))
-	}
-	if m.query != "" && !m.linked && !m.isolate {
+	} else if m.query != "" {
 		listTitle = fmt.Sprintf(" Objects · %s · filter %q · %d shown ", tabs[m.tabIndex].label, m.query, len(m.visible))
 	}
 	leftLines = append(leftLines, lipgloss.NewStyle().Bold(true).Foreground(accent).Render(ansi.Truncate(listTitle, leftW, "…")))
@@ -964,9 +1759,14 @@ func (m *tuiModel) View() string {
 	var rightLines []string
 	switch m.mode {
 	case "help":
-		rightLines = m.helpLines(rightW)
+		allHelp := m.helpLines(rightW)
+		m.helpOffset = m.clampHelpOffset(len(allHelp), contentH)
+		end := minInt(len(allHelp), m.helpOffset+contentH)
+		rightLines = append(rightLines, allHelp[m.helpOffset:end]...)
 	case "choose":
 		rightLines = m.chooseLines(rightW, contentH)
+	case "sys":
+		rightLines = m.subsystemLines(rightW, contentH)
 	default:
 		rightLines = m.detailLines(rightW, contentH)
 	}
@@ -978,11 +1778,19 @@ func (m *tuiModel) View() string {
 	body := lipgloss.JoinHorizontal(lipgloss.Top, leftBox, rightBox)
 
 	// Footer.
-	hints := "↑↓ select · PgUp/Dn · u/d walk · i isolate · l linked · f flow · Tab view · / find · a aliases · Bksp back · r reload · e export · ? help · q quit"
+	hints := "↑↓ · PgUp/Dn · Shift/Ctrl+↑↓ detail · u/d · i iso · I stop · l link · f flow · m prio · s sys · Tab · / find · a · Bksp · r · e export · ?/q"
 	footer1 := lipgloss.NewStyle().Foreground(muted).Render(ansi.Truncate(hints, m.width, "…"))
 	line2 := ""
-	if m.mode == "search" {
-		line2 = lipgloss.NewStyle().Foreground(accent).Render("Type to filter · Enter accept · Esc clear")
+	if m.mode == "help" {
+		_, rw, ch, _ := m.paneGeometry()
+		total := len(m.helpLines(rw))
+		first := m.clampHelpOffset(total, ch) + 1
+		last := minInt(total, first+ch-1)
+		line2 = lipgloss.NewStyle().Foreground(accent).Render(fmt.Sprintf("Help %d–%d of %d · ↑↓/PgUp/PgDn scroll · any other key closes", first, last, total))
+	} else if m.mode == "search" {
+		line2 = lipgloss.NewStyle().Foreground(accent).Render("Type to filter · ↑↓/PgUp/PgDn select · Enter accept · Esc clear")
+	} else if m.mode == "sys" {
+		line2 = lipgloss.NewStyle().Foreground(accent).Render("↑↓/j/k move · ←/→ or h/l expand/collapse · Home/End · PgUp/PgDn · Enter zoom · Esc/s close")
 	} else if m.status != "" {
 		line2 = lipgloss.NewStyle().Foreground(lipgloss.Color("#fde68a")).Render(m.status)
 	} else if m.selected != "" {
@@ -992,6 +1800,88 @@ func (m *tuiModel) View() string {
 	footer2 := ansi.Truncate(line2, m.width, "…")
 
 	return hdr.String() + body + "\n" + footer1 + "\n" + footer2
+}
+
+func (m *tuiModel) subsystemLines(w, h int) []string {
+	accent := lipgloss.Color("#38bdf8")
+	muted := lipgloss.NewStyle().Foreground(lipgloss.Color("#94a3b8"))
+	bold := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fbbf24"))
+	lines := []string{
+		bold.Render(ansi.Truncate(" Subsystem zoom — tree modeled on /sys", w, "…")),
+		muted.Render(ansi.Truncate(" Choose a branch to zoom the object list; view tabs and aliases are suspended while zoomed.", w, "…")),
+		"",
+	}
+	rows := m.sysRows()
+	if len(rows) == 0 {
+		return append(lines, muted.Render("  (no subsystems)"))
+	}
+	if m.sysCursor == "" {
+		m.sysCursor = rows[0].Node.ID
+	}
+	idx := m.sysRowIndex(rows, m.sysCursor)
+	if idx < 0 {
+		idx = 0
+		m.sysCursor = rows[0].Node.ID
+	}
+	avail := h - len(lines)
+	if avail < 1 {
+		avail = 1
+	}
+	footer := len(rows) > avail
+	if footer && avail > 1 {
+		avail--
+	}
+	if idx < m.sysOffset {
+		m.sysOffset = idx
+	}
+	if idx >= m.sysOffset+avail {
+		m.sysOffset = idx - avail + 1
+	}
+	maxOff := len(rows) - avail
+	if maxOff < 0 {
+		maxOff = 0
+	}
+	if m.sysOffset > maxOff {
+		m.sysOffset = maxOff
+	}
+	if m.sysOffset < 0 {
+		m.sysOffset = 0
+	}
+	for i := m.sysOffset; i < len(rows) && i < m.sysOffset+avail && len(lines) < h; i++ {
+		row := rows[i]
+		isCursor := row.Node.ID == m.sysCursor
+		isActive := row.Node.ID == m.subsystemID || (m.subsystemID == "" && row.Node.ID == "all")
+		marker := "·"
+		if len(row.Node.Children) > 0 {
+			marker = "▸"
+			if row.Expanded {
+				marker = "▾"
+			}
+		}
+		indent := strings.Repeat("  ", row.Depth)
+		activeMark := "  "
+		if isActive {
+			activeMark = lipgloss.NewStyle().Foreground(accent).Render("● ")
+		}
+		label := row.Node.Name
+		pathInfo := ""
+		if row.Node.Path != "" && row.Node.Path != "/" && row.Node.Path != row.Node.Name {
+			pathInfo = "  " + muted.Render(row.Node.Path)
+		}
+		count := muted.Render(fmt.Sprintf("  (%d)", row.Node.Count))
+		plain := fmt.Sprintf("%s%s %s%s%s%s", indent, marker, activeMark, label, pathInfo, count)
+		if isCursor {
+			lines = append(lines, lipgloss.NewStyle().Background(lipgloss.Color("#17324d")).Bold(true).Width(w).Render("▸ "+ansi.Truncate(plain, w-2, "…")))
+		} else {
+			lines = append(lines, "  "+ansi.Truncate(plain, w-2, "…"))
+		}
+	}
+	if footer && len(lines) < h {
+		footerText := fmt.Sprintf("  %d–%d of %d · ↑↓ move · ←→ expand/collapse · Enter zoom · Esc close",
+			m.sysOffset+1, minInt(len(rows), m.sysOffset+avail), len(rows))
+		lines = append(lines, muted.Render(ansi.Truncate(footerText, w, "…")))
+	}
+	return lines
 }
 
 func (m *tuiModel) chooseLines(w, h int) []string {
@@ -1026,20 +1916,76 @@ func (m *tuiModel) chooseLines(w, h int) []string {
 	return lines
 }
 
+// clampHelpOffset keeps the help scroll window within the wrapped help lines.
+func (m *tuiModel) clampHelpOffset(total, visible int) int {
+	if visible < 1 {
+		visible = 1
+	}
+	maxOff := total - visible
+	if maxOff < 0 {
+		maxOff = 0
+	}
+	if m.helpOffset > maxOff {
+		m.helpOffset = maxOff
+	}
+	if m.helpOffset < 0 {
+		m.helpOffset = 0
+	}
+	return m.helpOffset
+}
+
+func (m *tuiModel) scrollHelp(delta int) {
+	_, rw, ch, _ := m.paneGeometry()
+	total := len(m.helpLines(rw))
+	m.helpOffset += delta
+	m.clampHelpOffset(total, ch)
+}
+
+func (m *tuiModel) updateHelp(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if isPageDownKey(msg) {
+		m.scrollHelp(maxInt(2, m.detailRows()-2))
+		return m, nil
+	}
+	if isPageUpKey(msg) {
+		m.scrollHelp(-maxInt(2, m.detailRows()-2))
+		return m, nil
+	}
+	switch msg.String() {
+	case "up", "k":
+		m.scrollHelp(-1)
+		return m, nil
+	case "down", "j":
+		m.scrollHelp(1)
+		return m, nil
+	case "home":
+		m.helpOffset = 0
+		return m, nil
+	case "end":
+		_, rw, ch, _ := m.paneGeometry()
+		m.helpOffset = len(m.helpLines(rw))
+		m.clampHelpOffset(len(m.helpLines(rw)), ch)
+		return m, nil
+	}
+	m.mode = "normal"
+	m.helpOffset = 0
+	return m, nil
+}
+
 func (m *tuiModel) helpLines(w int) []string {
 	accent := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#38bdf8"))
 	help := []string{
 		accent.Render("WIRE TUI — keys & flow model"),
 		"",
 		accent.Render("Navigate"),
-		"  ↑/↓ or k/j        select object in the list",
-		"  Home / End        first / last object",
-		"  PgUp / PgDn       scroll the detail pane",
+		"  ↑/↓ or k/j        select object in the list   ·   Home/End first / last",
+		"  PgUp / PgDn       page the object list up / down",
+		"  Shift/Ctrl+↑↓     scroll the detail pane (also Ctrl+PgUp/PgDn)",
+		"  mouse             click tabs/list/chooser/sys rows; wheel scrolls list/detail",
 		"  u / d             walk UPSTREAM / DOWNSTREAM from the selected object",
 		"                    (one neighbour: jump; several: chooser)",
 		"  Backspace         go back in the walk history",
-		"  Tab / Shift+Tab   cycle views (All, Storage, Network, TTY, Filesystems,",
-		"  or 1…9            Audio, Hardware, Modules, Aliases)",
+		"  Tab / Shift+Tab   cycle views (All, Storage, Net, TTY, Filesystems,",
+		"  or 1…9, 0         Audio, HW, Modules, Aliases, Boot & BIOS)",
 		"  /                 search/filter id, label, attrs, IP, UUID, mountpoint",
 		"                    Enter keeps the filter; Esc clears it",
 		"",
@@ -1049,25 +1995,23 @@ func (m *tuiModel) helpLines(w int) []string {
 		"  info              naming only: alias → target",
 		"",
 		accent.Render("Other"),
-		"  a                 show/hide aliases (naming group)",
+		"  a                 show/hide aliases (visible targets; Aliases tab = all)",
 		"  f                 cycle flow lens (all → data → info)",
-		"  i                 isolate: ONLY selected + directly linked objects, ignoring",
-		"                    view tabs/aliases/search (toggle; i + l = full relevant closure)",
-		"  l                 linked selector: selected + ALL relevant objects, even if",
-		"                    their view tab / alias selector is off (toggle; ignores filters)",
-		"                    i + l combine: Isolate then shows only the full relevant closure",
+		"  m                 driver priority: hardware → module → logical / reverse",
+		"  s                 subsystem zoom tree (/sys/modeled); Esc exits zoom",
+		"  i                 isolate Off <-> last stop (default Direct); ignores filters",
+		"  I                 cycle isolation stop: Related → Direct → Deps → Only",
+		"  l                 linked: selected + ALL relevant objects; ignores filters",
+		"                    i + l combine: only the full relevant closure",
 		"  r                 re-scan the system",
-		"  e                 export text, JSON, DOT and Mermaid to ./wire-export",
-		"  ?                 this help",
+		"  e / E             export full graph / visible view to ./wire-export (wire*. / wire-view*)",
+		"  ?                 this help (↑↓/PgUp/PgDn scroll; any other key closes)",
 		"  q                 quit",
-		"",
 		accent.Render("Reading the map"),
-		"  Upstream   = hardware, backing, parents, module dependencies and the",
-		"               names/aliases that refer to an object.",
-		"  Downstream = filesystems, mounts, upper interfaces, addresses, streams",
-		"               and the target an alias resolves to.",
+		"  Upstream   = hardware, backing, parents, module dependencies, aliases.",
+		"  Downstream = filesystems, mounts, upper interfaces, addresses, streams.",
 		"  Solid/data edges are logical flows; alias edges are informational.",
-		"  Press any key to close this help.",
+		"  ↑↓ / PgUp / PgDn scroll this help; any other key closes it.",
 	}
 	for i := range help {
 		help[i] = ansi.Truncate(help[i], w, "…")
@@ -1090,8 +2034,10 @@ func (m *tuiModel) detailLines(w int, h int) []string {
 		statusCol := "#34d399"
 		if n.Status == "inactive" || n.Status == "down" || n.Status == "unbound" || n.Status == "error" {
 			statusCol = "#f87171"
-		} else if n.Status == "degraded" || n.Status == "unknown" || n.Status == "suspended" {
+		} else if n.Status == "degraded" || n.Status == "unknown" || n.Status == "suspended" || n.Status == "limited" {
 			statusCol = "#fbbf24"
+		} else if n.Status == "available" {
+			statusCol = "#94a3b8"
 		}
 		title += "  " + lipgloss.NewStyle().Foreground(lipgloss.Color(statusCol)).Render("● "+n.Status)
 	}
@@ -1174,7 +2120,7 @@ func (m *tuiModel) detailLines(w int, h int) []string {
 		// Scroll indicator in the last row if we have room.
 		pos := fmt.Sprintf(" %d–%d / %d ", m.detailOffset+1, end, len(lines))
 		if len(out) >= h {
-			out[h-1] = muted.Render(ansi.Truncate("── scroll PgUp/PgDn ──"+pos+strings.Repeat("─", 40), w, "…"))
+			out[h-1] = muted.Render(ansi.Truncate("── Shift+↑↓ / Ctrl+PgUp/Dn ──"+pos+strings.Repeat("─", 30), w, "…"))
 		}
 	}
 	return out

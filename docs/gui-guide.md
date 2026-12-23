@@ -10,16 +10,22 @@ wire gui                          # auto: Wayland first, X11 fallback
 wire gui --backend wayland        # force Wayland
 wire gui --backend x11            # force X11 (Xorg or Xwayland)
 wire gui --width 1600 --height 1000 --no-aliases
+wire gui --no-settings            # ignore/save no persistent preferences
+wire gui --reset-settings         # delete saved preferences before starting
 ```
 
 ## Contents
 
 - [Window layout](#window-layout)
 - [Mouse and keyboard reference](#mouse-and-keyboard-reference)
-- [Selectors: Linked, Isolate and combined](#selectors-linked-isolate-and-combined)
+- [Tooltips](#tooltips)
+- [Subsystem zoom tree (/sys)](#subsystem-zoom-tree-sys)
+- [Selectors: Linked and the Isolation slider](#selectors-linked-and-the-isolation-slider)
 - [Inspector, chooser and search](#inspector-chooser-and-search)
+- [Right-click object menu](#right-click-object-menu)
 - [Flow lenses and edges](#flow-lenses-and-edges)
 - [Spacing slider](#spacing-slider)
+- [Persistent settings](#persistent-settings)
 - [History, reload and export](#history-reload-and-export)
 - [Display backends](#display-backends)
 - [Snapshot and debug mode](#snapshot-and-debug-mode)
@@ -32,17 +38,20 @@ wire gui --width 1600 --height 1000 --no-aliases
 The window is split into five regions:
 
 1. **Header** — WIRE logo and bacronym, host/OS/kernel/counts/collection time,
-   and buttons **×** (close), **?** (help), **Export**, **Reload**, **‹ Back**.
-2. **Toolbar** — selectors and group chips (`All`, `Linked`, `Isolate`, then
-   `HW`, `Storage`, `Net`, `TTY`, `FS`, `Audio`, `Mods`, `Aliases`), flow-lens
-   segments (`All`, `Data`, `Info`), search field (`−`, zoom percentage, `+`,
-   `Fit`).
+   and buttons **×** (close), **?** (help), **Export view** (visible scope),
+   **Export** (full graph), **Reload**, **‹ Back**.
+2. **Toolbar** — selector and group chips (`All`, `Linked`, then `HW`,
+   `Boot`, `Svc`, `Storage`, `Net`, `TTY`, `FS`, `Audio`, `Mods`, `Aliases`), the
+   **HW→MOD** driver-priority button, the **SYS** subsystem zoom menu button,
+   flow-lens segments (`All`, `Data`, `Info`), search field (`−`, zoom
+   percentage, `+`, `Fit`). At narrower widths the chips become compact and the
+   search field collapses first.
 3. **Canvas** — pan/zoom layered flow map, upstream on the left and downstream
    on the right. It contains a breadcrumb/trail at the top-left, the object
    cards, edges and a legend at the bottom-left.
 4. **Inspector** — kind tile, status, title, ID, `▲ Upstream (n)` and
-   `▼ Downstream (n)` buttons, the full-width **Isolate** button, a mode note,
-   scrollable attributes, and clickable upstream/downstream neighbour rows.
+   `▼ Downstream (n)` buttons, the **Isolation** slider, a mode note, scrollable
+   attributes, and clickable upstream/downstream neighbour rows.
 5. **Footer** — status message on the left; the **Spacing** slider, value
    readout and contextual key hints on the right.
 
@@ -59,44 +68,113 @@ Minimum size and responsive behaviour:
 
 ### Group chips and defaults
 
-Initially **Hardware, Storage, Network, TTY, Filesystems and Audio** are on;
-**Modules** and **Aliases** are off to keep the first view readable.
+Initially **Hardware, Boot & BIOS, Storage, Network, TTY, Filesystems and
+Audio** are on; **Services**, **Modules** and **Aliases** are off to keep the
+first view readable.
 
 - Click any group chip to toggle it. Layout recomputes; the selected object is
   kept in view.
-- Click **All** to show every group including modules and aliases. When every
-  group is already on, clicking **All** again restores the default set
-  (modules and aliases hidden).
+- Click **All** to show every group including services, modules and aliases.
+  When every group is already on, clicking **All** again restores the default
+  set (Hardware, Boot, Storage, Network, TTY, Filesystems, Audio; services,
+  modules and aliases hidden).
+- **Svc** shows systemd units (services, sockets, timers, targets, mount units,
+  …) with dependency edges (`requires`, `wants`, `binds to`, `part of`), state
+  (`active`/`inactive`/`degraded`) and mount-unit links to WIRE mounts.
 - The **Aliases** chip and the `a` key toggle the naming group.
+- Aliases decorate their targets: with other groups enabled, an alias is shown
+  only when its target's group is visible (an alias chain follows through to a
+  visible target). This keeps aliases of hidden hardware/char controllers from
+  appearing beside a visible disk's aliases. With **only** the Aliases chip
+  enabled, every alias is shown as a standalone naming index. Isolation,
+  Linked and subsystem zoom (`/dev/aliases`) use their own scope instead.
 - Group changes never alter the flow lens.
-- In **Isolate**, group chips are suspended: they keep their state and apply
-  again when Isolate ends.
+- While isolation is on (any non-Off slider stop) or a subsystem zoom is
+  active, group chips are suspended: they keep their state and apply again when
+  the focused mode ends.
+
+### Driver priority (module direction)
+
+By default driver modules sit between physical hardware and logical device
+nodes: PCI → driver → ALSA, USB → `usb_storage` → `sd_mod` → disk. The toolbar
+**HW→MOD** button controls this live:
+
+- **HW→MOD** (default, neutral chip): physical hardware is upstream of its
+  driver module, which is upstream of the logical node (e.g. PCI →
+  `snd_hda_intel` → ALSA).
+- **MOD→HW** (amber chip): module-provides edges are flipped to logical →
+  driver → hardware (e.g. ALSA → `snd_hda_intel` → PCI).
+
+Click the button or press `m` to flip. The graph is re-ranked and the layout
+rebuilt immediately without re-collecting; selection, isolation, Linked and
+subsystem zoom state are preserved. The current priority is used by **Reload**
+and by **Export** (the exported graph reflects the current orientation). The
+same option is available at startup as `--flip-module-chain`; its tooltip
+always explains the active direction.
+
+![Default HW→MOD driver priority: PCI → snd_hda_intel → ALSA](screenshots/gui-module-chain.png)
+
+### Boot & BIOS exploration
+
+The **Boot** chip (on by default) reveals firmware and boot objects:
+
+- BIOS (`bios:0`), System (`system:1`), Baseboard (`baseboard:2`) and Chassis
+  (`chassis:3`) from `dmidecode` or `/sys/class/dmi/id`.
+- Boot mode (`boot:mode`): UEFI or Legacy BIOS, bitness, Secure Boot/Setup
+  mode, firmware vendor, boot order/current/timeout.
+- EFI boot entries (`boot:efi:XXXX`): active/current/order, partition GUID,
+  loader and device path.
+- Bootloaders (`boot:loader:grub`, `boot:loader:systemd-boot`) and their menu
+  entries (`boot-entry`): title, kernel, initrd, command line, default/current/
+  recovery flags.
+- Running and installed kernels (`kernel`): release, boot image, initrd,
+  command line and `root=` target.
+
+Follow the chain from BIOS → UEFI → EFI entry → bootloader → menu entry →
+kernel, or from the root filesystem → `/boot` → GRUB → entries → kernel. Boot
+entries link back to the ESP filesystem/partition via their partition GUID.
+
+When `dmidecode` cannot read the SMBIOS tables (typically missing or not root),
+the DMI nodes are marked **limited** (amber status), their subtitle ends in
+`limited`, and the inspector shows `Access: limited — run with sudo/root for
+full SMBIOS details` plus the full `Notice`. Run WIRE with `sudo` (`sudo -E
+wire gui …` to keep display variables) for full BIOS/system/board/chassis data,
+serials and UUIDs.
+
+![WIRE GUI Boot & BIOS view](screenshots/gui-boot.png)
 
 ## Mouse and keyboard reference
 
 | Action | Mouse | Keyboard |
 |---|---|---|
-| Select object | click a card, breadcrumb segment or inspector neighbour row | `u`/`d` jump to a neighbour; `Enter` after search jumps to next match |
+| Select object | click a card, breadcrumb segment, inspector neighbour row or search dropdown row | `u`/`d` jump to a neighbour; `Enter` picks a search result |
+| Object actions | right-click a card | — (center, walk, isolate, Linked, export view) |
+| Deselect object | click the selected card or its breadcrumb segment again | — (select another object or use `Backspace` history) |
 | Walk upstream / downstream | click `▲ Upstream` / `▼ Downstream` or a neighbour row | `u` / `d` |
 | Choose among several neighbours | click a chooser row; click outside closes | `↑`/`↓`, `j`/`k`, `Home`/`End`, `Enter`; `Esc` closes |
 | Back in history | `‹ Back` button | `Backspace` |
 | Pan canvas | drag empty canvas | arrow keys |
 | Zoom | wheel up = zoom in at pointer; wheel down = zoom out at pointer; `−`/`+`/`Fit` buttons | `+`/`=`, `-`, `0` or `Home` (fit) |
+| Tooltip | hover any card, chip, button, slider, breadcrumb, row, attribute, status or host info | — |
 | Horizontal scroll | Shift+wheel over canvas | arrow keys |
 | Scroll inspector | wheel over inspector | — |
 | Scroll a list/chooser | wheel moves the chooser highlight | — |
 | Focus search | click search field | `/` |
-| Search next match | click the search field then `Enter` | `Enter` when a query is set |
+| Choose search result | click a row in the results dropdown | `↑`/`↓` or `Home`/`End`, `PgUp`/`PgDn` move; `Enter` selects; wheel scrolls the list |
 | Clear search | click `×` in the search field | `Esc` in search; `Esc` when a query is active |
 | Toggle group chip | click chip or **All** | — |
 | Show/hide aliases | `Aliases` chip | `a` |
 | Flow lens | click `All` / `Data` / `Info` | `f` cycles All → Data → Info |
 | Linked selector | `Linked` chip | `l` |
-| Isolate | `Isolate` chip or inspector **Isolate** button or isolated-view pill | `i` |
-| Exit focused modes | click chips/pill/button again | `Esc` (search cleared first, then Isolate, then Linked) |
-| Spacing | drag footer **Spacing** slider or click its track | `[` / `]` step `0.10×`; `\` resets `1.60×` |
+| Isolation slider | drag/click the inspector **Isolation** track | `i` toggles Off ↔ last stop (default Direct) |
+| Isolate / exit | click the isolated-view pill, the Off stop, or press `i` | `Esc` (search cleared first, then isolation Off, then subsystem, then Linked) |
+| Driver priority | click the **HW→MOD / MOD→HW** toolbar button | `m` toggles hardware → module → logical ↔ logical → module → hardware |
+| Subsystem zoom | click **SYS**, then click a tree row/twisty | `s` opens; `↑↓`, `←→`, `Enter`, `Esc`; `Esc` on canvas clears zoom |
+| Linked + isolated | `Linked` chip while isolated (adds the full closure) | `l` |
+| Spacing | drag footer **Spacing** slider or click its track | `[` / `]` step `0.10×`; `\` resets `1.60×` (dense tiers auto-expand on top of the base) |
 | Rescan | `Reload` | `r` |
-| Export files | `Export` | `e` |
+| Export full graph | click **Export** | `e` |
+| Export visible view | click **Export view** | `Shift+E` |
 | Help overlay | `?` button | `?`; `Esc`, `Enter`, `?`, `q` or any click closes |
 | Quit | `×` | `q`, `Ctrl+Q`, `Ctrl+C` |
 
@@ -108,19 +186,206 @@ Notes:
 - Search typing appends to the query; `Backspace` deletes, `Ctrl+U` clears.
   Search matches are highlighted with an amber border and dot.
 
-## Selectors: Linked, Isolate and combined
+## Tooltips
 
-The toolbar `Linked` and `Isolate` chips are independent toggles; both can be
-highlighted at once. The inspector also has a full-width **Isolate** button, and
-an **Isolated view** pill appears at the top-left of the canvas while Isolate is
-active.
+Hover any interactive or informational element to show a compact tooltip near
+the pointer. Tooltips flip to stay inside the window, and are hidden while
+dragging a slider/canvas or while the help overlay is open.
 
-| Linked | Isolate | What the canvas shows |
+What every tooltip covers:
+
+- **Object cards:** label, full title, subtitle, kind/group/status, object ID,
+  a click-to-select hint and — for restricted DMI nodes — the limited-access
+  warning.
+- **Header buttons:** Quit, Help, Export view, Export, Reload and Back, with
+  their keyboard shortcuts.
+- **Toolbar chips:** `All`, `Linked`, every group chip (state on/off, and
+  whether chips are paused by isolation or subsystem zoom), the exact effect of
+  the action.
+- **Alias cards:** show the symlink name, its category (for example `char index
+  symlink` / `block index symlink` for `/dev/char/MAJ:MIN` and
+  `/dev/block/MAJ:MIN`), and `Alias of <target> (<kind>)` so it is clear which
+  device node an alias resolves to.
+- **Driver priority button:** the active module direction and an explanation of
+  what clicking/`m` will flip.
+- **SYS button:** the subsystem zoom tree and current subsystem; **tree rows and
+  twisties** show path/count/zoom or expand/collapse hints; the **subsystem
+  pill** explains how to exit.
+- **Export view button / right-click menu rows:** explain visible-view export
+  and each object action.
+- Tooltips are hidden while the help overlay, isolation/spacing drag or the
+  focused search box is active.
+- **Flow lenses:** All/Data/Info explanation and the `f` cycle.
+- **Search:** field purpose and the clear button.
+- **Zoom controls:** zoom in/out at the centre, wheel-at-pointer note and Fit.
+- **Isolation slider:** current stop, object count and the full
+  Off → Related → Direct → Dependencies → Only scale.
+- **Isolated-view pill:** current mode/scope and click-to-exit behaviour.
+- **Inspector:** Upstream/Downstream buttons, every clickable neighbour row
+  (with edge class/label), every attribute row (full value), and the Isolate
+  slider. Attribute tooltips are especially useful for long UUIDs, command
+  lines or multi-line lists.
+- **Breadcrumb/trail segments** and **chooser rows** (target node plus edge
+  label/class).
+- **Footer status line** (full untruncated status) and **header host info**
+  (full host/OS/kernel/uid/counts, collection time and warning count).
+- **Spacing slider:** current base factor, range/default, keyboard shortcuts and the active automatic dense-tier expansion (tier count and max multiplier).
+
+![Hover tooltip on a BIOS node](screenshots/gui-tooltip.png)
+
+Tooltips are drawn from the same hit map as clicks, so anything clickable has a
+tooltip automatically. `WIRE_SNAPSHOT_HOVER=x,y` (logical window pixels) can be
+used with `gui --snapshot` to capture a tooltip in documentation screenshots.
+
+## Subsystem zoom tree (/sys)
+
+Press **`s`** or click the toolbar **SYS** button to open a selector tree
+modeled on `/sys`. Selecting a branch zooms the canvas to only the objects in
+that subsystem — useful for focusing on one Linux subsystem without toggling
+many group chips.
+
+![Subsystem zoom tree overlay](screenshots/gui-subsystem-tree.png)
+
+### Tree branches
+
+| Branch | Children / contents |
+|---|---|
+| **All systems** (`/`) | Clear the zoom and show the whole map |
+| **/sys** overall | Every `/sys`-modeled branch below (excludes `/dev` nodes) |
+| `/sys/bus` | `pci`, `usb`, `platform` |
+| `/sys/class` | `net` (all network objects), `tty`, `sound` (all audio), `drm`, `input`, `hidraw`, `leds`, `hwmon`, `power_supply`, `thermal`, `rtc`, `tpm`, `watchdog`, `bluetooth`, `rfkill`, `gpio`, `i2c-dev`, `typec`, `other` (remaining hardware classes) |
+| `/sys/block` | `disks`, `partitions`, `device-mapper` (DM + LV), `LVM` (PV/VG), `MD RAID`, `loop / zram` |
+| `/sys/fs` | `filesystems`, `mounts`, `swaps` |
+| `/sys/firmware` | `dmi` (BIOS/system/board/chassis), `efi` (boot mode + EFI entries), `boot` (bootloaders, menu entries, kernels) |
+| `/sys/module` | Loaded kernel modules |
+| `/dev` | `char` (uncovered character devices), `aliases` (all naming aliases) |
+
+Each row shows its object count. Top-level branches default expanded; collapse
+any branch to shorten the list. `/sys` and `/dev` branches are disjoint by
+design, and every node belongs to one of them (or **All systems**).
+
+### Controls
+
+| Action | Mouse | Keyboard |
 |---|---|---|
-| off | off | Objects in groups whose chips are on |
-| on | off | Enabled-group objects **plus** the selected object's full relevant closure, even when closure objects belong to disabled groups |
-| off | on | **Only** the selected object and its direct linked neighbours (all chips suspended) |
-| on | on | **Only** the selected object and its full relevant closure (all chips suspended) |
+| Open selector | click **SYS** in the toolbar | `s` |
+| Move cursor | hover highlights a row; click a row to zoom | `↑`/`↓`, `j`/`k`, `Home`/`End` |
+| Expand branch | click the `▸`/`▾` twisty | `→` / `l`; `←` / `h` collapses (or moves to parent) |
+| Zoom to branch | click the row | `Enter` |
+| Clear zoom | choose **All systems**, click the canvas pill, or `Esc` | `Esc` (search → isolation → subsystem → Linked) |
+| Cancel menu | click outside the card | `Esc` or `s` |
+| Scroll the tree | mouse wheel over the card | `↑`/`↓`/`Page` movement follows the cursor |
+
+### Behaviour
+
+- Applying a subsystem zoom shows **only** matching objects, fits the canvas
+  and selects the first matching object (or keeps the current selection if it
+  matches). Group-chip filtering is suspended while zoomed; chip states are
+  untouched and reapply when zoom ends.
+- A blue **Subsystem zoom · /sys/class/sound · N objects** pill appears at the
+  top-left of the canvas. Click it or press `Esc` to exit (if Isolate is also
+  active, the isolated-view pill is shown first; clear Isolate to see the
+  subsystem pill, or use the `s` menu / `Esc` twice).
+- **Isolation** and **Linked** combine with subsystem zoom by **intersection**:
+  the isolated/Linked scope is restricted to objects inside the selected
+  subsystem. Selecting a node outside the subsystem clears the zoom so the
+  object is visible.
+- **Search** can jump to any object; jumping outside the zoom clears the
+  subsystem so the match is shown.
+- Opening the tree sets a status hint; choosing a branch reports the path and
+  count. The selector closes on zoom/exit. Tooltips on rows show the full path,
+  count and click hint; twisty tooltips explain expand/collapse.
+- `Reload` keeps the active subsystem (IDs are stable paths).
+
+![Canvas zoomed into /sys/class/sound](screenshots/gui-subsystem.png)
+
+For screenshots, `WIRE_SNAPSHOT_OVERLAY=systems` opens the tree and
+`WIRE_SNAPSHOT_SUBSYSTEM=/sys/class/sound` applies a subsystem zoom.
+
+## Selectors: Linked and the Isolation slider
+
+The toolbar **Linked** chip (`l`) and the inspector **Isolation** slider are
+independent. The slider has five stops; group chips are suspended at every
+non-Off stop.
+
+| Linked | Isolation | What the canvas shows |
+|---|---|---|
+| off | Off | Objects in groups whose chips are on |
+| on | Off | Enabled-group objects **plus** the selected object's full relevant closure, even when closure objects belong to disabled groups |
+| off | any stop | **Only** the scope of that isolation stop (all chips suspended) |
+| on | any stop | The isolation stop **unioned with the full relevant closure** (effectively the full closure) |
+
+### The Isolation slider
+
+The slider lives in the inspector where the old Isolate button used to be. Drag
+the knob or click anywhere on the track; it snaps to five stops:
+
+| Stop | Label | Scope |
+|---|---|---|
+| 0 | **Off** | Normal group-chip filtering |
+| 1 | **Related** | Selected object + full relevant closure (outgoing and incoming reachability in the active lens) |
+| 2 | **Direct** | Selected object + immediate upstream and downstream neighbours in the active lens |
+| 3 | **Dependencies** | Selected object + backing **data-only** dependency chain (see below) |
+| 4 | **Only** | Selected object by itself |
+
+The readout on the right shows the stop name and object count (for example
+`Dependencies · 12`). The canvas shows a pill such as
+`Isolated (Deps) · /boot · 12 objects · click to exit`; click the pill to turn
+isolation off. The inspector note shows
+`isolation: Deps · 12 objects (chips paused)`.
+
+![WIRE GUI Dependencies isolation on /boot](screenshots/gui-isolate-deps.png)
+
+#### Dependencies stop
+
+Dependencies answers “what does this object actually depend on?” without the
+rest of the filesystem hierarchy:
+
+- Follows **data** edges to full depth; **info/alias** edges are ignored, so
+  naming aliases do not appear.
+- Ordinary data edges are followed upstream; downstream consumers/child mounts
+  are excluded. The **module-provides** chain is followed in its physical
+  backing order — logical device → driver module → hardware — in both driver
+  priority modes. In default **HW→MOD** that is the incoming direction; in
+  flipped **MOD→HW** those edges point downstream, so they are followed
+  outgoing. Switching priority therefore never hides modules or hardware from
+  the Dependencies view.
+- Does not follow hierarchy **containment** edges (`mount-parent` for parent
+  mount → submount, `netns` for namespace → interface). A mount therefore does
+  not drag in the parent mount and its backing stack.
+- Traverses **through** filesystem nodes so the storage devices, buses and
+  modules behind them are reached.
+
+Example: select `/boot`. Direct shows the parent `/` mount and the child
+`/boot/efi` submount plus the backing filesystem. At **Dependencies** those
+mounts disappear and the canvas keeps only `/boot`, its ext2 filesystem,
+`sda2`, `sda`, the USB hub/device chain, the PCI controller, and the driver
+modules (`usb_storage`, `uas`, `sd_mod`, `xhci_pci`, …). The parent `/` mount's
+NVMe/bcachefs stack, `/boot/efi`, unrelated disks and aliases are excluded.
+
+Dependency edges are always drawn as data dependencies, even if the flow lens
+is set to **Info**. The lens still applies to Related, Direct and the Linked
+closure.
+
+#### Direct stop
+
+![WIRE GUI Direct isolation on /boot](screenshots/gui-isolate.png)
+
+**Direct** shows the selected object and every object directly connected to it
+by an edge in the active lens (upstream and downstream). Group chips are
+suspended, so aliases, modules or devices from otherwise hidden groups are
+shown when directly linked. Clicking an isolated neighbour re-centres the scope
+on that neighbour and refits the canvas.
+
+#### Related stop
+
+**Related** shows only the selected object and its full relevant closure in the
+active lens. It is the focused equivalent of turning Linked on while isolated.
+
+#### Only stop
+
+**Only** shows the selected object by itself and refits it to the canvas. It is
+useful for reading the inspector and attributes without visual distraction.
 
 ### Linked
 
@@ -128,45 +393,25 @@ Click **Linked** or press `l`.
 
 - The selected object and every object relevant to it stay visible regardless
   of group chips. Unrelated objects still obey their chips.
-- **Additive behaviour:** enabled groups remain visible. To see only the
-  closure, turn all group chips off (or use Isolate + Linked).
+- **Additive behaviour:** enabled groups remain visible when isolation is Off.
+  To see only the closure, turn all group chips off (or isolate at Related).
+- **Additive to isolation:** while isolated, Linked unions the full relevant
+  closure into the selected stop. Direct + Linked reproduces the earlier
+  isolated-closure view; because the closure contains the other stops, the
+  scope is effectively the closure while Linked is on. Turn Linked off to
+  narrow the map with the slider.
 - The closure is recomputed when you change the selection or flow lens.
 - The chip has a small linked-nodes glyph. The inspector notes
   `linked selector: N relevant objects`.
 - Turning Linked off re-applies the chips. If the selected object's group chip
-  was off, that chip is enabled so the selection does not disappear.
+  was off and isolation is Off, that chip is enabled so the selection does not
+  disappear.
 
-### Isolate alone
+![WIRE GUI Linked + Direct isolation](screenshots/gui-isolate-linked.png)
 
-Click **Isolate**, the inspector **Isolate** button, or press `i`.
-
-- Shows **only** the selected object plus every object directly connected to it
-  by an edge in the active lens (upstream and downstream).
-- Group chips are suspended, so aliases, modules or devices from disabled groups
-  are still shown when directly linked.
-- The canvas is refitted to the isolated star. The pill reads
-  `Isolated view · <label> · N linked objects · <lens> flow · click to exit`.
-- Clicking any isolated neighbour re-centres isolation on that neighbour.
-- The Isolate button badge previews the scope as `N linked` (or `ON · N linked`
-  while active).
-
-![WIRE GUI Isolation mode](screenshots/gui-isolate.png)
-
-### Isolate + Linked
-
-Enable both (in either order).
-
-- The isolated scope expands from direct neighbours to the **full relevant
-  closure**; chips remain suspended.
-- The pill reads `Isolated + Linked · <label> · N relevant objects · …`; the
-  inspector mode note says `isolate + linked: only N relevant objects (chips
-  paused)`; the Isolate badge shows `ON · N relevant`.
-- Turning Linked off while Isolate stays on narrows the view back to direct
-  links. Turning Isolate off while Linked stays on returns to the Linked
-  (additive) map.
-- `Esc` exits Isolate first, then Linked, once any search query is cleared.
-
-![WIRE GUI Isolate + Linked](screenshots/gui-isolate-linked.png)
+With Linked + isolation the pill reads
+`Isolated (Direct) + Linked · <label> · N objects · click to exit`; the
+inspector note shows `isolation: Direct + Linked · N objects (chips paused)`.
 
 ### What counts as “relevant”
 
@@ -177,10 +422,29 @@ arbitrary-direction walk. With **All** both data and alias edges are followed;
 **Data** excludes alias edges; **Info** follows only alias edges.
 
 Large closures (for example a disk that backs many LVs and mounts) can be
-zoomed out substantially. Use Fit, the **Data**/**Info** lens, or Isolate alone
-to reduce scope.
+zoomed out substantially. Use **Direct**, **Dependencies**, Only, Fit, or a
+narrower lens to reduce scope.
 
 ## Inspector, chooser and search
+
+### Selection and deselection
+
+- Clicking any card selects it. Clicking the **already selected** card again
+  deselects it; the inspector switches to **No object selected**, the canvas
+  clears highlights and the breadcrumb disappears. The card's tooltip changes
+  from `Click to select.` to `Click again to deselect.`
+- Clicking the selected object's own breadcrumb segment (a breadcrumb/neighbour
+  jump) also deselects it; other breadcrumb segments still jump to that object.
+- Deselecting during **Isolation** turns isolation off (isolation needs a
+  selected centre) and returns to the normal/unfiltered layout. **Linked** and a
+  **subsystem zoom** stay active; Linked then just shows enabled groups, while
+  the subsystem branch remains visible with no selected object.
+- An explicit deselection is preserved across relayouts (group toggles, flow
+  lens, spacing, subsystem changes, Reload) until you select an object again
+  (click a card/neighbour/breadcrumb, search jump, Backspace history, or a
+  chooser entry).
+- The `s` subsystem zoom tree, SYS button, tooltips and status line continue to
+  work with no selection (`All systems` / zoom rows still apply).
 
 ### Inspector
 
@@ -191,8 +455,10 @@ to reduce scope.
   - with exactly one neighbour, jumps directly to it;
   - with several neighbours, opens a chooser overlay listing group/kind,
     `[data]`/`[info]` class and the edge label.
-- The **Isolate** button sits below the flow buttons and carries the effective
-  scope badge.
+- The **Isolation** slider sits below the flow buttons; its readout shows the
+  current stop and object count, and the whole track is clickable/draggable.
+- While isolation is active, group chips are paused and any wheel/typing keys
+  still work as normal (search re-centres the isolated scope).
 - The attribute list is scrollable with the wheel. Attribute values wrap.
 - Neighbour rows list upstream and downstream objects with edge notes and are
   clickable.
@@ -205,14 +471,44 @@ to reduce scope.
   kinds, groups, statuses and all attributes (UUIDs, paths, IPs, mountpoints,
   routes, module names, …).
 - Matches are highlighted on the canvas; the field shows a match count.
-- `Enter` or clicking the field while a query is active jumps to the next match
-  and centres it.
-- In normal mode, jumping to a match whose group is hidden enables that group.
+- **Multiple matches open a dropdown** below the search field. Each row shows
+  the kind tile, label, kind/group and ID:
+
+  ![GUI search results dropdown for nvme](screenshots/gui-search.png)
+  - `↑`/`↓` (or `Home`/`End`, `PgUp`/`PgDn`) move the highlighted row;
+    the list scrolls automatically when there are more than 8 matches.
+  - Mouse wheel over the dropdown scrolls it. Tooltips are suppressed while
+    the search box is focused (typing or browsing matches) so they cannot cover
+    the query or results; they return when the field loses focus.
+  - `Enter` selects the highlighted row; clicking a row selects that object
+    immediately. The chosen match is centred and the query stays active so all
+    matches remain highlighted (the field count shows `selected/total`).
+  - Pressing `Enter` when the field is not focused reopens the dropdown with
+    the previous match highlighted. With a single match `Enter` selects it
+    directly (no dropdown); with no matches the status line says so.
+- In normal mode, selecting a match whose group is hidden enables that group.
 - With Linked on, the match is reached without changing chips and the closure
   re-centres around it.
-- In Isolate mode, the isolated view re-centres on the chosen match.
+- While isolated, the scope re-centres on the chosen match.
 - Click the `×` in the field, or press `Esc` while editing or with an active
-  query, to clear.
+  query, to clear and close the dropdown. Clicking outside the search box or
+  dropdown leaves the field and closes the menu while keeping the query.
+
+### Right-click object menu
+
+Right-click any object card to open the action menu for that object:
+
+- **Select / Deselect**, **Center on canvas**
+- **Walk upstream** / **Walk downstream** (same chooser/jump rules as `u`/`d`)
+- **Isolate: Direct**, **Isolate: Related**, **Isolate: Dependencies**, and
+  **Stop isolation** when isolation is active
+- **Turn Linked on/off**
+- **Export visible view**
+
+Actions that need a focus object select the right-clicked card first. The menu
+closes after an action, on `Esc`, or when clicking outside; right-clicking
+another object reopens it. Rows show hover tooltips explaining the action.
+X11 and Wayland both deliver right-button events.
 
 ### Breadcrumb/trail
 
@@ -231,9 +527,12 @@ that object. The trail is recomputed as the selection changes.
 
 - Switch with the toolbar segments or `f`.
 - The lens changes Upstream/Downstream chooser contents, edge highlighting, the
-  Linked closure, and the Isolate direct-neighbour scope.
+  Linked closure, the Related/Direct stops, and the Linked closure union.
+- The **Dependencies** stop follows backing data edges (incoming, plus the
+  module chain logical → driver → hardware in its current orientation) and
+  keeps its chain visible even under the Info lens.
 - In the normal (unfiltered) view the lens does **not** move nodes. In Linked
-  or Isolate the layout is recomputed because the visible scope can change.
+  or Isolation the layout is recomputed because the visible scope can change.
 - Solid lines are data/logical flows; dashed pink lines are alias/info flows.
   Edge labels appear on highlighted edges. Selected objects glow, and direct
   neighbours and their edges are highlighted.
@@ -248,12 +547,68 @@ card sizes.
 - Drag the knob or click anywhere on the track. Values snap to **0.05×** steps
   while dragging.
 - `[` / `]` adjust by `[-0.10×` / `+0.10×`; `\` resets to `1.60×`.
-- The slider scales horizontal gaps between columns and vertical gaps between
-  cards in a column.
+- The slider sets the **base** spacing factor. It scales horizontal gaps
+  between columns and vertical gaps between cards in a column.
+- **Intelligent per-tier spacing** is layered on top of the base factor:
+  - a tier (column) with more than **8 objects** automatically expands its own
+    vertical row gap smoothly (logarithmic, capped at **2.30×** the base gap),
+    so cards and edge anchor points in crowded tiers get more room;
+  - the horizontal gaps immediately before and after a crowded tier grow by the
+    larger of the two adjacent tier multipliers, giving fan-out/fan-in lines
+    more horizontal space;
+  - sparse tiers (8 objects or fewer) keep the base spacing untouched and stay
+    compact, and node-card sizes never change.
+  Dense tiers are recomputed whenever the visible set changes (group chips,
+  Linked, Isolation, subsystem zoom, module priority flip or Reload).
+- Hovering the slider reports the current **base** factor and, when adaptive
+  scaling is active, how many dense tiers expanded and the largest multiplier
+  (`Dense tiers: N auto-expanded, up to X× the base gap`). Changing spacing
+  appends the same adaptive note to the status line.
 - Re-layout anchors the selected object at its current screen position so the
-  map does not jump under the pointer. In Isolate the isolated star is refitted.
+  map does not jump under the pointer. While isolated the whole scoped set is
+  refitted.
 - Spacing is preserved across selector toggles, flow lens changes and rescans,
-  and applies to normal, Linked and Isolate layouts.
+  and applies to normal, Linked and isolated layouts.
+
+## Persistent settings
+
+The GUI remembers your view preferences between runs in:
+
+```text
+$XDG_CONFIG_HOME/wire/gui.json      # ~/.config/wire/gui.json by default on Linux
+```
+
+(On other platforms it uses the platform config directory from Go's
+`os.UserConfigDir()`.)
+
+Saved on exit (closing the window, `q`, `Ctrl+Q`/`Ctrl+C` or the toolbar `×`):
+
+- **Group chips** — every group's on/off state, including Modules and Aliases;
+- **Flow lens** — All / Data / Info;
+- **Spacing** — the base slider factor (dense-tier adaptive expansion is
+  computed automatically and not stored);
+- **Driver priority** — the current `HW→MOD` / `MOD→HW` orientation;
+- **Window size** — the logical window width/height after any resizing.
+
+Restored on the next normal launch before the first frame is drawn. Selection,
+Linked, isolation stop, subsystem zoom, zoom/pan and search query are
+intentionally **not** persisted.
+
+- `wire gui --no-settings` disables both loading and saving;
+  `wire gui --reset-settings` deletes the saved file before starting with
+  defaults (and still saves fresh preferences on exit unless combined with
+  `--no-settings`). Snapshot mode (`--snapshot`) never reads or writes
+  settings.
+- Launch status appends `Preferences restored.` when a saved file was loaded,
+  or shows `Preferences reset to defaults.` after `--reset-settings`.
+- CLI flags still override restored values in the usual way:
+  `--flip-module-chain` forces flipped priority, `--no-aliases` forces aliases
+  off, explicit `--width`/`--height` override the saved window size, and
+  snapshot env overrides apply on top for snapshots.
+- A missing, unreadable or malformed settings file is ignored silently (debug
+  logging with `WIRE_DEBUG=1`); WIRE always starts with its defaults.
+- The file is written atomically to a temporary file and renamed into place.
+  Delete it to reset preferences.
 
 ## History, reload and export
 
@@ -262,8 +617,17 @@ card sizes.
 - **Reload** / `r` rescans the system in place, preserving selection, flow lens,
   selectors, spacing and zoom where possible. The status bar reports collection
   time, object/edge counts and warning count.
-- **Export** / `e` writes all four files to `./wire-export/` in the process's
-  current working directory: `wire.txt`, `wire.json`, `wire.dot`, `wire.mmd`.
+- **Export** / `e` writes all four full-graph files to `./wire-export/` in the
+  process's current working directory: `wire.txt`, `wire.json`, `wire.dot`,
+  `wire.mmd`.
+- **Export view** / `Shift+E` writes the currently visible scope instead
+  (respecting group chips, flow lens, Linked, isolation, subsystem zoom and the
+  active search scope) as `wire-view.txt`, `wire-view.json`, `wire-view.dot`,
+  `wire-view.mmd`; the status line reports the object/flow counts. The visible
+  subset contains exactly the laid-out objects and edges whose endpoints are
+  both visible; full and view exports do not overwrite each other.
+- The full export is **not** affected by filters; use Export view for the
+  filtered subset.
   The export uses the graph currently in memory and is not affected by active
   filters; `wire.txt` is always written uncoloured, at width 110, with aliases
   included.
@@ -318,18 +682,28 @@ Snapshot-only environment variables (ignored in normal GUI runs):
 
 | Variable | Values | Effect |
 |---|---|---|
-| `WIRE_SNAPSHOT_GROUPS` | `all` or `hw,storage,net,tty,fs,audio,modules,aliases` (aliases/names accepted) | Override enabled group chips |
+| `WIRE_SNAPSHOT_GROUPS` | `all` or `hw,boot,services,storage,net,tty,fs,audio,modules,aliases` (`svc`, `units` accepted) | Override enabled group chips |
 | `WIRE_SNAPSHOT_SELECT` | node ID | Select an object; enables its group if needed |
 | `WIRE_SNAPSHOT_FLOW` | `all`, `data`, `info` | Flow lens |
-| `WIRE_SNAPSHOT_ISOLATE` | `1` | Turn Isolate on |
-| `WIRE_SNAPSHOT_LINKED` | `1` | Turn Linked on; independent of `ISOLATE` |
+| `WIRE_SNAPSHOT_ISOLATION` | `off`, `related`, `direct`, `deps`, `only` (or `0`–`4`) | Move the Isolation slider to that stop |
+| `WIRE_SNAPSHOT_ISOLATE` | `1` | Legacy alias for `WIRE_SNAPSHOT_ISOLATION=direct` |
+| `WIRE_SNAPSHOT_LINKED` | `1` | Turn Linked on; independent of isolation, may be combined with either isolation variable |
 | `WIRE_SNAPSHOT_SPACING` | float | Clamped to `0.40`–`2.50` |
-| `WIRE_SNAPSHOT_OVERLAY` | `help`, `upstream`, `downstream` | Open help or a neighbour chooser |
+| `WIRE_SNAPSHOT_OVERLAY` | `help`, `upstream`, `downstream`, `systems` | Open help, a neighbour chooser or the subsystem tree |
+| `WIRE_SNAPSHOT_SUBSYSTEM` | `/sys`-style path or ID (e.g. `/sys/class/sound`, `sys/bus/pci`) | Apply a subsystem zoom |
+| `WIRE_SNAPSHOT_SEARCH` | Query text | Fill/focus the search field and open the multi-match dropdown |
+| `WIRE_SNAPSHOT_SEARCH_INDEX` | Zero-based row index | Highlight that row in the search dropdown (with `WIRE_SNAPSHOT_SEARCH`) |
+| `WIRE_SNAPSHOT_CONTEXT` | node ID | Open the right-click action menu for that object |
+| `WIRE_SNAPSHOT_HOVER` | `x,y` in logical pixels | Move the pointer there to show the tooltip under that point (applied last) |
 | `WIRE_SNAPSHOT_SCALE` | `2` | Render at 2× scale |
 
-Order of application: groups/flow/spacing → select → isolate → linked → overlay.
-`WIRE_SNAPSHOT_ISOLATE=1 WIRE_SNAPSHOT_LINKED=1` therefore produces the
-combined isolated-closure view.
+Order of application: groups/flow/spacing → select → isolation → linked →
+overlay → subsystem zoom → search → context menu → hover. (The
+`--flip-module-chain` CLI flag sets the graph priority before the window
+opens.) If both `WIRE_SNAPSHOT_ISOLATE` and `WIRE_SNAPSHOT_ISOLATION` are set,
+the explicit `ISOLATION` value is applied last and wins. Linked while isolated
+is additive: `WIRE_SNAPSHOT_ISOLATION=direct WIRE_SNAPSHOT_LINKED=1` produces
+the full-closure isolated view.
 
 ```sh
 # Overview
@@ -339,13 +713,38 @@ wire gui --snapshot docs/screenshots/gui-overview.png --width 1440 --height 900
 WIRE_SNAPSHOT_GROUPS=storage WIRE_SNAPSHOT_SELECT=blk:sda WIRE_SNAPSHOT_LINKED=1 \
   wire gui --snapshot docs/screenshots/gui-linked.png --width 1440 --height 900
 
-# Isolate alone
-WIRE_SNAPSHOT_GROUPS=storage WIRE_SNAPSHOT_SELECT=blk:dm-3 WIRE_SNAPSHOT_ISOLATE=1 \
+# Direct isolation
+WIRE_SNAPSHOT_GROUPS=storage WIRE_SNAPSHOT_SELECT=blk:dm-3 WIRE_SNAPSHOT_ISOLATION=direct \
   wire gui --snapshot docs/screenshots/gui-isolate.png --width 1440 --height 900
 
-# Isolate + Linked
-WIRE_SNAPSHOT_SELECT=pci:0000:00:1f.3 WIRE_SNAPSHOT_ISOLATE=1 WIRE_SNAPSHOT_LINKED=1 \
+# Dependencies isolation (e.g. /boot mount; use the actual mount ID)
+WIRE_SNAPSHOT_SELECT=mnt:65 WIRE_SNAPSHOT_ISOLATION=deps \
+  wire gui --snapshot docs/screenshots/gui-isolate-deps.png --width 1440 --height 900
+
+# Linked + Direct isolation (additive closure)
+WIRE_SNAPSHOT_SELECT=pci:0000:00:1f.3 WIRE_SNAPSHOT_ISOLATION=direct WIRE_SNAPSHOT_LINKED=1 \
   wire gui --snapshot docs/screenshots/gui-isolate-linked.png --width 1440 --height 900
+
+# Boot & BIOS view
+WIRE_SNAPSHOT_GROUPS=boot WIRE_SNAPSHOT_SELECT=boot:mode \
+  wire gui --snapshot docs/screenshots/gui-boot.png --width 1440 --height 900
+
+# Tooltip (hover a BIOS card)
+WIRE_SNAPSHOT_GROUPS=boot WIRE_SNAPSHOT_SELECT=bios:0 WIRE_SNAPSHOT_HOVER=480,487 \
+  wire gui --snapshot docs/screenshots/gui-tooltip.png --width 1440 --height 900
+
+# Subsystem zoom tree overlay
+WIRE_SNAPSHOT_OVERLAY=systems wire gui --snapshot docs/screenshots/gui-subsystem-tree.png --width 1440 --height 900
+
+# Zoomed into /sys/class/sound
+WIRE_SNAPSHOT_SUBSYSTEM=/sys/class/sound wire gui --snapshot docs/screenshots/gui-subsystem.png --width 1440 --height 900
+
+# Default driver priority: PCI -> snd_hda_intel -> ALSA card
+WIRE_SNAPSHOT_GROUPS=hardware,audio,modules,storage WIRE_SNAPSHOT_SELECT=alsa:card1 WIRE_SNAPSHOT_ISOLATION=related \
+  wire gui --snapshot docs/screenshots/gui-module-chain.png --width 1440 --height 900
+
+# Search results dropdown (query "nvme" matches several objects)
+WIRE_SNAPSHOT_SEARCH=nvme wire gui --snapshot docs/screenshots/gui-search.png --width 1440 --height 900
 
 # Help overlay
 WIRE_SNAPSHOT_OVERLAY=help wire gui --snapshot docs/screenshots/gui-help.png

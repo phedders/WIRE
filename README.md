@@ -3,9 +3,11 @@
 **Whole-system Inventory & Relationship Explorer**
 
 WIRE maps how a running Linux machine is actually put together. It discovers
-devices, storage stacks, filesystems and mounts, network interfaces and
-addresses, serial ports and TTYs, audio routing, kernel modules and every naming
-alias it can find — then connects them into one directed flow map.
+BIOS/UEFI firmware, DMI identity and the boot chain (EFI entries, bootloaders,
+menu entries, kernels), devices, storage stacks, filesystems and mounts,
+network interfaces and addresses, serial ports and TTYs, audio routing, kernel
+modules and every naming alias it can find — then connects them into one
+directed flow map.
 
 It answers the questions that normally require jumping between a dozen tools:
 
@@ -31,8 +33,8 @@ machine-readable JSON, Graphviz DOT and Mermaid exports.
 
 ## Why run WIRE?
 
-- **One map instead of ten commands.** `lsblk`, `lspci`, `ip`, `findmnt`,
-  `pactl`, `pw-dump`, `lsmod`, `udevadm` and sysfs all describe slices of the
+- **One map instead of ten commands.** `dmidecode`, `efibootmgr`, `lsblk`, `lspci`, `ip`,
+  `findmnt`, `pactl`, `pw-dump`, `lsmod`, `udevadm` and sysfs all describe slices of the
   same system. WIRE joins those slices into one graph of typed objects and
   directed flows.
 - **Upstream and downstream are first-class.** Select anything and walk
@@ -41,12 +43,48 @@ machine-readable JSON, Graphviz DOT and Mermaid exports.
   it feeds or resolves to (filesystem, mount, upper interface, address, audio
   stream, alias target).
 - **Focus when the map gets big.** The **Linked** selector keeps the selected
-  object and everything relevant to it visible. **Isolate** reduces the canvas
-  to the selected object and its direct links. Use both together to isolate the
-  full relevant closure — or none of them to browse the whole system.
+  object and everything relevant to it visible. The inspector **Isolation**
+  slider scales focus from the whole related neighbourhood down to a single
+  object: **Related** (full closure), **Direct** (direct links),
+  **Dependencies** (backing data chain: devices, PCI/USB ports and driver
+  modules, regardless of module-priority direction; no parent-mount hierarchy
+  or aliases) and **Only selected**.
 - **Different lenses on the same data.** Switch between **All**, **Data** and
   **Info** flows to hide alias noise, follow only data/backing paths, or study
   naming and alias resolution by itself.
+- **Remembers preferences.** GUI group chips, flow lens, base spacing, driver
+  priority and window size are saved to `$XDG_CONFIG_HOME/wire/gui.json`; TUI
+  tab, alias visibility, flow lens and driver priority are saved to
+  `$XDG_CONFIG_HOME/wire/tui.json`. Both restore preferences on launch;
+  `--no-settings` disables, `--reset-settings` starts from defaults
+  (`wire gui`/`wire tui`), and GUI snapshots never read/write settings.
+- **Intelligent spacing.** Dense tiers (columns with many objects) automatically
+  expand their own vertical row spacing and the horizontal room on either side,
+  so fan-out lines stay readable; sparse tiers remain compact. The footer
+  **Spacing** slider sets the base factor on top of that adaptive scaling.
+- **Search results dropdown.** Type a query in the search field; when several
+  objects match, a dropdown lists them with kind tiles, labels, groups and IDs.
+  Use ↑↓/PgUp/PgDn/Home/End and Enter, mouse wheel, or click a row to pick one.
+  Tooltips are hidden while the search box is focused.
+- **Right-click object menu.** Right-click any object card for Select/Deselect,
+  Center, Walk upstream/downstream, Isolate Direct/Related/Dependencies, stop
+  isolation, toggle Linked, or export the visible view.
+- **Export the view you see.** GUI **Export view** / `Shift+E` and TUI `E` write
+  the visible objects and edges (groups, lens, Linked/isolation, subsystem zoom
+  and search scope applied) as `wire-view.*`, alongside the full-graph export.
+- **Systemd services.** The **Services** group / TUI **Services** view lists
+  units, dependencies and mount links; off by default to keep the first map
+  readable.
+- **Tooltips everywhere.** Hover any object card, chip, header/toolbar button,
+  slider, breadcrumb segment, chooser row, inspector button, neighbour,
+  attribute or the status/host details for a concise explanation of what it is
+  and what clicking/dragging does. Click the selected object again (or its
+  breadcrumb segment) to deselect it.
+- **Zoom into a subsystem.** Press `s` or click **SYS** to open a tree modeled
+  on `/sys` (`bus`, `class`, `block`, `fs`, `firmware`, `module`, `/dev`) and
+  zoom the canvas into one branch — for example `/sys/class/sound` or
+  `/sys/bus/pci`. The **HW→MOD / MOD→HW** toolbar button (or `m`) flips
+  driver-module priority live.
 - **Works on real machines without root.** WIRE reads sysfs, procfs, devfs,
   netlink and udev data, degrades gracefully where permissions hide things, and
   records explicit warnings instead of failing. No root daemon, database, C
@@ -67,40 +105,87 @@ visible even when their group chips are off. Here `sda` is selected with only
 the LVM volume group, logical volumes, filesystems, mounts, driver modules and
 every alias naming the disk.
 
-### Isolate the full closure — Isolate + Linked
+### Scale how isolated — the Isolation slider
 
-![WIRE GUI with Isolate and Linked active on a PCI audio controller](docs/screenshots/gui-isolate-linked.png)
+![WIRE GUI showing a /boot mount isolated at the Dependencies stop with its devices, PCI ports and driver modules](docs/screenshots/gui-isolate-deps.png)
 
-**Isolate** normally hides everything except the selected object and its direct
-neighbours. Turn **Linked** on as well and the isolated scope expands to the
-whole relevant closure, with group chips suspended. Both selectors stay active
-and can be toggled independently. See the
-[GUI guide](docs/gui-guide.md#selectors-linked-isolate-and-combined) for the full
-four-mode matrix and an Isolate-only screenshot.
+The inspector **Isolation** slider makes isolation a scale rather than a
+toggle. Selecting `/boot` at **Dependencies** shows only what the mount depends
+on: its filesystem, `sda2`/`sda`, the USB and PCI ports behind the disk, and the
+driver modules. The parent `/` mount (and its NVMe stack), `/boot/efi` and
+naming aliases are excluded. Stops run from **Off** through **Related** (full
+closure), **Direct** (immediate neighbours), **Dependencies** and **Only**.
+
+**Linked** is additive: turning it on while isolated adds the full relevant
+closure (so Direct + Linked gives the old isolated-closure view). See the
+[GUI guide](docs/gui-guide.md#the-isolation-slider) for all stops, the mouse
+control and the Linked interaction.
+
+### Explore boot and BIOS — Boot & BIOS view
+
+![WIRE GUI Boot & BIOS view showing BIOS, system, baseboard, chassis, UEFI mode and an EFI boot entry](docs/screenshots/gui-boot.png)
+
+Click the **Boot** chip (or press `0` in the TUI) to explore firmware, system
+identity and the boot chain: BIOS/System/Baseboard/Chassis from `dmidecode` and
+`/sys/class/dmi/id`, UEFI vs Legacy mode and Secure Boot, EFI boot entries,
+GRUB/systemd-boot menu entries, installed kernels and the running kernel
+command line. Boot entries connect back to their ESP filesystem/partition and
+forward through the bootloader to kernels and the root filesystem.
+
+WIRE runs `dmidecode` automatically when available. If it is missing or needs
+elevated privileges, the Boot nodes are marked **limited** and the report shows
+a clear notice explaining that `sudo`/root is required for full SMBIOS details
+(serials, UUIDs, complete BIOS/board/chassis fields). See the
+[user guide](docs/user-guide.md#boot-and-bios-information).
+
+### Zoom into a subsystem — /sys tree
+
+![WIRE GUI showing the /sys-modeled subsystem zoom tree overlay](docs/screenshots/gui-subsystem-tree.png)
+
+Press **`s`** or click the toolbar **SYS** button to open the subsystem selector
+— a tree modeled on `/sys` (`/sys/bus`, `/sys/class`, `/sys/block`, `/sys/fs`,
+`/sys/firmware`, `/sys/module`, `/dev`). Use `↑↓` to move, `←/→` to
+collapse/expand, and `Enter` or click to zoom into a branch. The canvas then
+shows only that subsystem (for example `/sys/class/sound`, shown below), with a
+clickable **Subsystem zoom** pill, and group chips are suspended until you
+leave with `Esc`/the pill or choose **All systems**.
+
+![WIRE GUI zoomed into /sys/class/sound](docs/screenshots/gui-subsystem.png)
+
+The **HW→MOD / MOD→HW** button (`m`) flips driver-module priority live:
+default `hardware → driver → logical` (PCI → `snd_hda_intel` → ALSA), flipped
+`logical → driver → hardware`. See the
+[GUI guide](docs/gui-guide.md#subsystem-zoom-tree-sys) for the full tree and
+interactions.
 
 ### Explore from the terminal — TUI
 
 ![WIRE terminal UI showing the object list and detail pane for the root mount](docs/screenshots/tui.png)
 
 The TUI gives you the same upstream/downstream walk, flow lenses, search, views,
-Linked and Isolate modes, and history in any 70×16+ terminal — handy over SSH.
-See the [TUI guide](docs/tui-guide.md).
+Linked and isolation modes (all four stops), history, mouse clicks/wheel,
+live driver-priority toggle (`m`) and the `/sys`-modeled subsystem zoom tree
+(`s`) in any 70×16+ terminal — handy over SSH. See the
+[TUI guide](docs/tui-guide.md), including the isolation stops, subsystem tree
+and driver-priority toggle.
 
 ### Read or pipe the report — CLI
 
-![WIRE coloured UTF-8 CLI report showing the storage flow tree](docs/screenshots/cli-report.png)
+![WIRE coloured UTF-8 CLI report showing the Boot & Firmware and storage flow sections](docs/screenshots/cli-report.png)
 
-The default CLI output is a structured UTF-8 report: storage trees, network
-flows, TTY/serial topology, audio routing, filesystem and mount tables,
-device-mapper mappings, module dependencies and an alias index. It supports
-ANSI colour, section selection, wrapping and `--no-aliases`.
+The default CLI output is a structured UTF-8 report: firmware/BIOS and boot
+entries, storage trees, network flows, TTY/serial topology, audio routing,
+filesystem and mount tables, device-mapper mappings, module dependencies and an
+alias index. It supports ANSI colour, section selection, wrapping and
+`--no-aliases`.
 
 ### Take it elsewhere — JSON, DOT, Mermaid and text
 
 ![WIRE output formats: JSON snapshot, Graphviz DOT and Mermaid flowchart excerpts](docs/screenshots/outputs-formats.png)
 
 `wire export` writes `wire.txt`, `wire.json`, `wire.dot` and `wire.mmd` in one
-pass. JSON is intended for tooling; DOT renders with Graphviz; Mermaid pastes
+pass. The GUI **Export view** / TUI `E` additionally write `wire-view.*` for
+the visible subset. JSON is intended for tooling; DOT renders with Graphviz; Mermaid pastes
 into GitHub, wikis and documentation tools.
 
 ## What WIRE discovers
@@ -108,13 +193,15 @@ into GitHub, wikis and documentation tools.
 | Group | Examples |
 |---|---|
 | **Hardware** | PCI functions and bridges, full USB hub/device chains, platform devices, DRM cards/render nodes/connectors, input devices and handlers, hidraw, I2C, GPIO, LEDs, hwmon, power supplies, thermal zones, RTC, TPM, watchdogs, rfkill, Bluetooth, accelerators, MEI, bsg/scsi-generic, dma-heap, PTP/PPS, and uncovered `/dev` character devices |
-| **Storage** | Disks, partitions, device-mapper mappings, LVM PV → VG → LV, MD RAID arrays, loop and zram devices |
+| **Boot & BIOS** | BIOS, system, baseboard and chassis identity (SMBIOS via `dmidecode`, with `/sys/class/dmi/id` fallback), UEFI/Legacy boot mode, Secure Boot/setup state, EFI boot entries and boot order, GRUB and systemd-boot menu entries, running and installed kernels plus command line; `root=` links to the root filesystem |
+| **Services** | systemd units from `/etc`, `/run`, `/usr/lib`/`/lib/systemd/system` plus runtime state/enabled state from `systemctl`: services, sockets, timers, targets, mount/automount/swap/path units, slices, scopes, device units; `requires`/`wants`/`binds to`/`part of` dependency edges, wants/requires directories and mount-unit → WIRE mount links |
+| **Storage** | Disks, partitions, device-mapper mappings, LVM PV → VG → LV, MD RAID arrays, loop and zram devices. NVMe controllers are linked to their namespace disks/generic devices (`nvme0 --namespace disk--> nvme0n1`) |
 | **Network** | Physical and virtual interfaces (bridge, bond, VLAN, veth, OVS, WireGuard, TUN/TAP, …), alternate names, MAC addresses, IPv4/IPv6 addresses, default routes, veth peer endpoints, network namespaces and optional Open vSwitch bridges |
 | **TTY & Serial** | `ttyS*`, `ttyUSB*`, `ttyACM*`, `ttyAMA*`, virtual consoles `tty0…63`, `console`, `/dev/tty`, `ptmx`, all `/dev/pts/N` pseudo-terminals and their users, hypervisor consoles |
 | **Filesystems** | Block-backed filesystems (mounted or not), multi-device bcachefs and btrfs, LUKS containers, all mounts in the mount namespace (block, virtual, overlay, FUSE, network), bind/submount hierarchy, swap areas and `/etc/fstab` entries |
 | **Audio** | ALSA cards and PCM devices, PipeWire devices/nodes/ports/links, JACK ports exposed through PipeWire, PulseAudio cards/sinks/sources/streams, Bluetooth audio |
-| **Modules** | Every loaded module from `/proc/modules`, module dependency edges, and module → device/filesystem “drives/implements” links |
-| **Aliases** | `/dev/disk/by-*`, `/dev/mapper/*`, `/dev/<vg>/<lv>`, `/dev/block/*`, `/dev/char/*`, `/dev/root`, `/dev/serial/by-*`, `/dev/dri/by-path/*`, `/dev/input/by-*`, `/dev/snd/by-*`, network altnames/MACs/ifalias and other `/dev` symlinks |
+| **Modules** | Every loaded module from `/proc/modules`, module dependency edges, and driver chains placed between physical hardware and logical nodes — e.g. PCI → `snd_hda_intel` → ALSA card, USB → `usb_storage` → `sd_mod` → disk, PCI → `igc` → netdev. The GUI toolbar **HW→MOD** button (`m`) or `--flip-module-chain` reverses these module links (logical → driver → hardware) |
+| **Aliases** | `/dev/disk/by-*`, `/dev/mapper/*`, `/dev/<vg>/<lv>`, `/dev/block/*`, `/dev/char/*`, `/dev/root`, `/dev/serial/by-*`, `/dev/dri/by-path/*`, `/dev/input/by-*`, `/dev/snd/by-*`, network altnames/MACs/ifalias and other `/dev` symlinks (`/dev/char/MAJ:MIN` is a `char index symlink` to a character device such as the NVMe controller `nvme0`; `/dev/block/MAJ:MIN` is a `block index symlink` to the block disk `nvme0n1`, which is linked downstream of its controller via a `namespace disk` edge). In group/tab views an alias is shown when its target is visible; the Aliases-only view lists all aliases |
 
 Every edge is directed **upstream → downstream** and classified as **data**
 (solid; physical/logical/capability flow) or **info** (dashed pink; alias →
@@ -123,20 +210,42 @@ target). The GUI and TUI expose three flow lenses: **All**, **Data** and
 
 ## Install
 
-### Prebuilt binary (recommended)
+### Prebuilt packages and static binary
 
-Download the latest Linux binary from the
-**[GitHub releases page](https://github.com/phedders/wire/releases/latest)**, make
-it executable and put it on your `PATH`:
+GitHub Actions builds and publishes release assets on every `v*` tag to the
+**[GitHub releases page](https://github.com/phedders/wire/releases/latest)**:
+
+| Asset | Platform |
+|---|---|
+| `wire-linux-amd64` / `wire-linux-arm64` | Self-contained static Linux binary |
+| `wire_<version>_amd64.deb` / `..._arm64.deb` | Debian / Ubuntu package (installs `/usr/bin/wire`, desktop entry, icon and docs) |
+| `wire-<version>-1.x86_64.rpm` / `...aarch64.rpm` | Fedora / RHEL-family package |
+| `wire-<version>-x86_64.AppImage` / `...aarch64.AppImage` | Portable desktop AppImage |
+| `checksums.txt` | SHA-256 checksums for all assets |
 
 ```sh
-chmod +x wire
-mv wire ~/.local/bin/wire          # or /usr/local/bin/wire
-wire version
+# Static binary
+chmod +x wire-linux-amd64
+mv wire-linux-amd64 ~/.local/bin/wire && wire version
+
+# Debian / Ubuntu
+sudo apt install ./wire_1.0.0_amd64.deb
+
+# Fedora / RHEL-family
+sudo dnf install ./wire-1.0.0-1.x86_64.rpm
+
+# AppImage (no install)
+chmod +x wire-1.0.0-x86_64.AppImage
+./wire-1.0.0-x86_64.AppImage gui
+
+# Verify downloads
+sha256sum -c checksums.txt
 ```
 
 Releases are self-contained static binaries; there is no runtime, C library or
-desktop toolkit dependency.
+desktop toolkit dependency. Package maintainers can build the same artifacts
+locally with `make packages VERSION=1.0.0` (see the
+[development guide](docs/development.md#packaging-and-releases)).
 
 ### `go install`
 
@@ -152,6 +261,7 @@ go install github.com/phedders/wire/cmd/wire@latest
 git clone https://github.com/phedders/wire.git
 cd wire
 make build                         # -> bin/wire (static, stripped)
+make packages VERSION=1.0.0        # -> dist/ static binary, deb, rpm, AppImage, checksums
 ./bin/wire version
 ```
 
@@ -176,7 +286,8 @@ wire export --no-aliases ./out          # txt + json + dot + mmd in one pass
 
 wire info /dev/dm-3                     # inspect one object and its flows
 wire info --format json 'bcachefs'
-wire --sections storage,network,filesystems,aliases
+wire --sections boot,storage,network,filesystems,aliases
+wire --flip-module-chain                  # reverse module links (logical -> driver -> hardware)
 
 wire tui                                # interactive terminal UI
 wire gui                                # native GUI: Wayland first, X11 fallback
@@ -195,15 +306,18 @@ wire 1.0.0 (format 1)
 
 ## Selectors at a glance
 
-| Linked | Isolate | GUI canvas | TUI list |
-|---|---|---|---|
-| off | off | Objects in groups whose chips are on | Current view tab, alias setting and search filter |
-| on | off | Enabled groups **plus** the selected object's full relevant closure | Selected object plus its full relevant closure |
-| off | on | **Only** the selected object and its direct links | Selected object plus direct links |
-| on | on | **Only** the selected object and its full relevant closure | Selected object plus its full relevant closure |
+| Mode | GUI canvas | TUI list |
+|---|---|---|
+| Normal (Linked off, Isolation Off) | Objects in groups whose chips are on | Current view tab, alias setting and search filter |
+| Linked only | Enabled groups **plus** the selected object's full relevant closure | Selected object plus its full relevant closure |
+| Isolation slider (Off → Related → Direct → Dependencies → Only) | **Only** the selected stop's scope; group chips suspended | TUI `i` toggles Off ↔ last stop; `I` cycles the same stops; `l` adds the closure |
+| Isolation + Linked | Full relevant closure added to the stop (effectively Related) | Selected object plus its full relevant closure |
 
-Group chips and view filters are suspended in Isolate; **Linked + Isolate**
-bypasses them and shows the full closure. See the
+The GUI's **Dependencies** stop follows backing data edges (ordinary edges
+upstream, plus the module chain logical → driver → hardware in either priority
+mode), skips parent-mount/namespace containment edges and aliases, and keeps the
+selected object plus its backing filesystem, devices, buses and modules. Group chips and
+TUI view filters are suspended while isolated. See the
 [user guide](docs/user-guide.md#selectors-linked-and-isolate) for examples and
 the exact closure rules.
 
@@ -213,7 +327,7 @@ the exact closure rules.
 - **[User guide](docs/user-guide.md)** — installation, CLI, outputs, selectors,
   scanning, permissions, environment variables and troubleshooting
 - **[GUI guide](docs/gui-guide.md)** — window layout, mouse/keyboard reference,
-  Linked/Isolate, spacing, backends and snapshots
+  the Isolation slider, Linked selector, spacing, backends and snapshots
 - **[TUI guide](docs/tui-guide.md)** — terminal views, keys, search and focused modes
 - **[Development guide](docs/development.md)** — repository layout, build/test
   workflow, adding collectors or renderers, documentation screenshots and releases
@@ -227,9 +341,14 @@ the exact closure rules.
 - Linux (procfs, sysfs, devfs and udev data). Root is **not** required; some
   kernel data is simply hidden when unprivileged.
 - WIRE runs without any helper commands. If present and permitted, it uses
-  `ip`, `pw-dump`, `pactl` and `ovs-vsctl` to enrich the map. Use
-  `--no-commands` to guarantee no subprocesses are spawned, or `--timeout` to
-  cap helper runtime.
+  `dmidecode`, `efibootmgr`, `ip`, `pw-dump`, `pactl` and `ovs-vsctl` to enrich
+  the map. Use `--no-commands` to guarantee no subprocesses are spawned, or
+  `--timeout` to cap helper runtime.
+- `dmidecode` needs **root/sudo** to read full SMBIOS tables (and some
+  `/sys/class/dmi/id` serial/UUID files are root-only). Without it WIRE still
+  shows the readable vendor/product/board/chassis fields and marks the DMI
+  nodes `limited`, with an explicit notice that sudo/root is required for full
+  details.
 - Desktop GUI: a Wayland compositor offering `xdg_wm_base`/`wl_shm`, or an X11
   server (including Xwayland). No GTK, Qt, Cairo or C dependencies are used.
 
@@ -242,7 +361,12 @@ the exact closure rules.
 - Built-in drivers without a loaded module are shown on the device but do not
   become module nodes.
 - Permissions, kernel configuration or closed firmware interfaces can hide
-  metadata; WIRE reports warnings rather than failing.
+  metadata; WIRE reports warnings rather than failing. In particular full
+  DMI/SMBIOS data needs `sudo`/root + `dmidecode`, and UEFI variables or
+  `efibootmgr` may need root to list boot entries.
+- Bootloader menu parsing covers GRUB and systemd-boot; other loaders (rEFInd,
+  Windows Boot Manager, etc.) still appear as EFI boot entries but their own
+  menu entries are not parsed.
 - See the [user guide](docs/user-guide.md#limits-and-caveats) for the complete list.
 
 ## License and fonts
