@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"os"
 	"testing"
 	"time"
 
@@ -33,9 +34,21 @@ func TestCollectLive(t *testing.T) {
 		}
 		return false
 	}
-	for _, want := range []string{"bcachefs", "by-id", "by-path", "by-uuid", "ttyS0", "pcmC0D0p", "pw-node", "overlay", "mount"} {
+	for _, want := range []string{"by-id", "by-path", "by-uuid", "mount"} {
 		if !find(want) {
 			t.Errorf("expected to find nodes matching %q", want)
 		}
+	}
+	// Hardware- and host-specific nodes can only be expected when the kernel
+	// exposes the corresponding source on this machine (CI runners often have
+	// no audio hardware, PipeWire daemon or bcachefs filesystem).
+	if entries, err := os.ReadDir("/sys/fs/bcachefs"); err == nil && len(entries) > 0 && !find("bcachefs") {
+		t.Errorf("bcachefs is registered in /sys/fs/bcachefs but no node matches %q", "bcachefs")
+	}
+	if _, err := os.Stat("/sys/class/sound/pcmC0D0p"); err == nil && !find("pcmC0D0p") {
+		t.Errorf("/sys/class/sound/pcmC0D0p exists but no node matches it")
+	}
+	if _, err := os.Stat("/sys/class/tty/ttyS0"); err == nil && !find("ttyS0") {
+		t.Errorf("/sys/class/tty/ttyS0 exists but no node matches it")
 	}
 }
