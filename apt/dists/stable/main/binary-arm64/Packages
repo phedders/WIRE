@@ -38,3 +38,23 @@ Description: Whole-system Inventory & Relationship Explorer
  It includes a CLI report, Bubble Tea TUI and a native Wayland/X11 desktop GUI.
  The binary is statically linked and has no runtime library dependencies.
 
+Package: wire
+Version: 1.4.0
+Architecture: arm64
+Maintainer: WIRE contributors <phedders@users.noreply.github.com>
+Installed-Size: 14088
+Filename: pool/main/w/wire/wire_1.4.0_arm64.deb
+Size: 4628674
+MD5sum: 7b1fda8b903121a207c098ffa137e374
+SHA1: 0f7566ed85778b47794c788f70a9be28a5b3cf99
+SHA256: 4595a2246e7f4eaaf97fd164661ff616ec3ddd6e0a5b4f330ff93106aa8e0844
+Section: utils
+Priority: optional
+Homepage: https://github.com/phedders/WIRE
+Description: Whole-system Inventory & Relationship Explorer
+ WIRE builds one directed flow map of a running Linux system: hardware bus
+ topology, driver modules, storage stacks, filesystems and mounts, network
+ interfaces and routes, TTYs, audio routing, systemd units and naming aliases.
+ It includes a CLI report, Bubble Tea TUI and a native Wayland/X11 desktop GUI.
+ The binary is statically linked and has no runtime library dependencies.
+
