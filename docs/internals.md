@@ -71,7 +71,7 @@ Package `wire/internal/model` (`model.go`).
 
 ### Constants
 
-- `Version = "1.7.0"` (var; overridden at build time by `-ldflags -X wire/internal/model.Version=<version>`) — binary/report generator version.
+- `Version = "1.8.0"` (var; overridden at build time by `-ldflags -X wire/internal/model.Version=<version>`) — binary/report generator version.
 - `FormatVersion = 1` — JSON schema version.
 - Groups: `hardware`, `boot`, `services`, `processes`, `openfiles`,
   `virtualization`, `storage`, `network`, `sockets`, `tty`, `filesystem`,
@@ -1146,7 +1146,7 @@ optional `extras/` files supplied via `WriteOptions.Extras`):
 `DefaultExcludeGroups` omits volatile runtime groups (`processes`, `openfiles`,
 `sockets`). `GlobalConfigPath()` resolves `$XDG_CONFIG_HOME/wire/git.json` via
 `os.UserConfigDir`; `LoadGlobalConfig`/`LoadRepoConfig` read JSON optional
-fields `include`, `exclude`, `defaults`, `git_dir`, `git_branch` (unknown fields are rejected).
+fields `include`, `exclude`, `defaults`, `git_dir`, `git_branch`, `extra_commands` (unknown fields are rejected).
 `LoadRepoConfig` reads `<repo>/wire-git.json` from the worktree, falling back to
 `git show HEAD:wire-git.json` for bare repos; the config file is an unrelated
 tracked file so `WriteSnapshot` preserves it across commits. `MergeConfig`
@@ -1160,7 +1160,12 @@ config > defaults before `WriteSnapshot`. `configuredGitDir` reads the global
 `git_dir` field (expanding leading `~` via `expandConfigPath`) and supplies the
 destination for `wire --format git` when `--git-dir`/`--output` is absent, and
 for `wire export --formats git` when `--dir`/positional `DIR` is absent.
-`resolveGitBranch` applies the same precedence for `git_branch`/`--git-branch`;
+`resolveExtraCommands` merges config `extra_commands` (repo overriding global;
+explicit empty array clears) into `extras.Command` entries with source
+`git-config` and line indices, then runs them with the configured timeout; an
+explicit CLI `--extra-commands PATH` (or empty value to disable) overrides config
+extras. `resolveGitBranch` applies the same precedence for
+`git_branch`/`--git-branch`;
 `ValidateBranchName` checks ref syntax and `WriteOptions.Branch` selects the
 commit target (`HOSTNAME` resolves via `hostFQDN`, trimming any trailing dot,
 passing through qualified names and using a short DNS CNAME/PTR lookup when the

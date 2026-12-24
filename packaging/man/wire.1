@@ -1,5 +1,5 @@
 .\" WIRE manual page
-.TH WIRE 1 "December 2026" "WIRE 1.7.0" "User Commands"
+.TH WIRE 1 "December 2026" "WIRE 1.8.0" "User Commands"
 .SH NAME
 wire \- Whole-system Inventory & Relationship Explorer
 .SH SYNOPSIS
@@ -639,6 +639,12 @@ overlay.  WIRE uses the local
 executable and never pushes or fetches.  A detached HEAD is rejected (unless an
 explicit target branch is given), and a non-bare repository with staged changes
 is not modified.
+.PP
+Extra commands can be listed inline in the git config under
+.BR extra_commands ,
+or supplied with
+.BI "\-\-extra\-commands " PATH
+(which overrides config extras; an empty value disables them).
 .PP
 Use
 .BI "\-\-git\-exclude " LIST

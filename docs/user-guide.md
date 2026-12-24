@@ -114,8 +114,8 @@ docker run --rm --entrypoint man ghcr.io/phedders/wire:latest wire
 ```
 
 - **Tags:** `latest` (current main build or latest non-prerelease release),
-  `main`/`edge` and `sha-<short>` for `main` pushes; release tags `v1.7.0`
-  publish `1.7.0`, `1.3`, `1` and `latest` (prerelease tags only publish their
+  `main`/`edge` and `sha-<short>` for `main` pushes; release tags `v1.8.0`
+  publish `1.8.0`, `1.3`, `1` and `latest` (prerelease tags only publish their
   version). Every build also gets `sha-<short>`.
 - **Root/user:** the image runs as root by default and configures Git
   `safe.directory=*` system-wide so mounted repositories work. Use
@@ -126,7 +126,7 @@ docker run --rm --entrypoint man ghcr.io/phedders/wire:latest wire
   use the native packages/binary or run the container with appropriate host
   namespaces and mounts. `git` history and `--extra-commands` operations work
   normally inside the container.
-- Local builds: `make container VERSION=1.7.0` builds a local `wire:local`
+- Local builds: `make container VERSION=1.8.0` builds a local `wire:local`
   image for the host architecture; the workflow uses Buildx/QEMU to build both
   architectures.
 
@@ -156,10 +156,10 @@ CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/wire ./cmd/wire
 Package locally (needs `dpkg-deb`, `rpmbuild`; AppImage downloads `appimagetool`):
 
 ```sh
-make packages VERSION=1.7.0 GOARCH=amd64   # -> dist/wire-linux-amd64,
-                                           #    wire_1.7.0_amd64.deb,
-                                           #    wire-1.7.0-1.x86_64.rpm,
-                                           #    wire-1.7.0-x86_64.AppImage,
+make packages VERSION=1.8.0 GOARCH=amd64   # -> dist/wire-linux-amd64,
+                                           #    wire_1.8.0_amd64.deb,
+                                           #    wire-1.8.0-1.x86_64.rpm,
+                                           #    wire-1.8.0-x86_64.AppImage,
                                            #    checksums.txt
 ```
 
@@ -657,7 +657,7 @@ schema (`format_version` is `1`):
 ```json
 {
   "format_version": 1,
-  "generator": "wire 1.7.0",
+  "generator": "wire 1.8.0",
   "generated_at": "2026-12-23T13:58:52Z",
   "hostname": "host",
   "kernel": "7.4-amd64",
@@ -804,7 +804,7 @@ subsystems/tty.json
   match the new commit (staged unrelated changes cause a clear error rather than
   being committed or discarded). A bare repository only receives objects/refs.
 
-Extra command data (`--extra-commands PATH`):
+Extra command data (`--extra-commands PATH` or config `extra_commands`):
 
 ```sh
 # Single file: one shell command per line (# comments and blank lines ignored)
@@ -844,10 +844,11 @@ wire --format git --git-dir /srv/wire-history --extra-commands /etc/wire/checks.
   key/section line patterns, YAML needs multi-key lines, Markdown needs
   headings/fences, otherwise text. The GUI viewer can override the format for
   any item (Auto/Text/Markdown/JSON/YAML/TOML).
-- `--extra-commands` is accepted by `wire --format git` and
-  `wire export --formats git` (and rejected for other output formats). Running
-  a new commit without it removes stale `extras/` files from that commit and the
-  worktree, while older commits keep their own data.
+- `--extra-commands`/config `extra_commands` are accepted by
+  `wire --format git` and `wire export --formats git` (the CLI flag is rejected
+  for other output formats). Running a new commit without extras removes stale
+  `extras/` files from that commit and the worktree, while older commits keep
+  their own data.
 
 Default exclusions and configuration:
 
@@ -868,6 +869,7 @@ Default exclusions and configuration:
   {
     "git_dir": "~/wire-history",
     "git_branch": "HOSTNAME",
+    "extra_commands": ["uname -a", "df -h"],
     "exclude": ["services", "modules"],
     "include": [],
     "defaults": true
@@ -882,6 +884,15 @@ Default exclusions and configuration:
     global; CLI `--git-branch` overrides both). `HOSTNAME` (case-insensitive)
     resolves to the system FQDN. Empty or omitted uses the repository's current
     branch.
+  - `extra_commands`: optional inline array of shell commands captured into
+    `extras/` on every `wire --format git` / `wire export --formats git`
+    snapshot (same execution/timeout behaviour as `--extra-commands PATH`;
+    blank lines and `#` comments are ignored). Repo config overrides the global
+    array; an explicit empty array clears inherited commands. CLI
+    `--extra-commands PATH` overrides config extras completely, and
+    `--extra-commands ""` disables configured extras for one run. Commands run
+    with your user privileges — only use trusted config/`wire-git.json` files
+    (especially in shared history repositories).
   - `exclude`: extra subsystem names/aliases to omit (always wins).
   - `include`: non-empty whitelist; only these subsystems are saved and it
     supersedes the automatic volatile defaults (so you can explicitly save

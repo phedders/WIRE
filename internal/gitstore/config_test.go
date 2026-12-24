@@ -231,3 +231,32 @@ func TestConfigGitBranchField(t *testing.T) {
 		t.Errorf("merged git_branch = %q", merged.GitBranch)
 	}
 }
+
+func TestConfigExtraCommandsField(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "git.json")
+	if err := os.WriteFile(path, []byte(`{"extra_commands":["uname -a","df -h"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, found, err := LoadConfigFile(path)
+	if err != nil || !found || !cfg.extraCommandsSet || len(cfg.ExtraCommands) != 2 || cfg.ExtraCommands[0] != "uname -a" || cfg.ExtraCommands[1] != "df -h" {
+		t.Fatalf("extra_commands parse = %+v found=%v err=%v", cfg, found, err)
+	}
+	merged := MergeConfig(cfg, Config{ExtraCommands: []string{"echo repo"}, extraCommandsSet: true})
+	if len(merged.ExtraCommands) != 1 || merged.ExtraCommands[0] != "echo repo" {
+		t.Errorf("merged extra_commands = %+v", merged.ExtraCommands)
+	}
+	// Explicit empty array clears inherited global commands.
+	clearPath := filepath.Join(dir, "clear.json")
+	if err := os.WriteFile(clearPath, []byte(`{"extra_commands":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	clearCfg, _, err := LoadConfigFile(clearPath)
+	if err != nil || !clearCfg.extraCommandsSet || len(clearCfg.ExtraCommands) != 0 {
+		t.Fatalf("empty extra_commands parse = %+v err=%v", clearCfg, err)
+	}
+	merged = MergeConfig(cfg, clearCfg)
+	if len(merged.ExtraCommands) != 0 {
+		t.Errorf("repo empty extra_commands should clear global: %+v", merged.ExtraCommands)
+	}
+}

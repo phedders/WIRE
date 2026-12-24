@@ -273,3 +273,89 @@ func TestCmdGitBranchOptionAndConfig(t *testing.T) {
 		t.Errorf("export --git-branch with non-git format exit = %d, want 2", code)
 	}
 }
+
+func TestCmdExtraCommandsFromConfig(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git executable not available")
+	}
+	root := t.TempDir()
+	cfgRoot := filepath.Join(root, "config")
+	t.Setenv("XDG_CONFIG_HOME", cfgRoot)
+	cfgPath := filepath.Join(cfgRoot, "wire", "git.json")
+	writeGitConfig(t, cfgPath, `{"extra_commands":["printf '{\"ok\":true}\\n'","echo config-hello"]}`)
+
+	repo := filepath.Join(root, "history")
+	if code := run([]string{"--no-commands", "--format", "git", "--git-dir", repo}); code != 0 {
+		t.Fatalf("git format with configured extras exit = %d", code)
+	}
+	loaded, err := gitstore.Load(repo, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Extras) != 2 || loaded.Extras[0].Command != `printf '{"ok":true}\n'` || loaded.Extras[0].Format != "json" || loaded.Extras[1].Command != "echo config-hello" || loaded.Extras[1].Content != "config-hello\n" {
+		t.Fatalf("configured extras = %+v", loaded.Extras)
+	}
+	if loaded.Extras[0].Source != "git-config" || loaded.Extras[0].Line != 1 || loaded.Extras[1].Line != 2 {
+		t.Errorf("configured extras metadata = %+v / %+v", loaded.Extras[0].Entry, loaded.Extras[1].Entry)
+	}
+
+	// Repository config overrides global extra_commands.
+	repoLocal := filepath.Join(root, "history-local")
+	if err := os.MkdirAll(repoLocal, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repoLocal}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if out, err := exec.Command("git", "init", "-q", "-b", "main", repoLocal).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	writeGitConfig(t, filepath.Join(repoLocal, gitstore.ConfigFile), `{"extra_commands":["echo repo-command"]}`)
+	git("add", gitstore.ConfigFile)
+	git("commit", "-q", "-m", "repo extras config")
+	if code := run([]string{"--no-commands", "--format", "git", "--git-dir", repoLocal}); code != 0 {
+		t.Fatalf("repo configured extras exit = %d", code)
+	}
+	loadedLocal, err := gitstore.Load(repoLocal, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loadedLocal.Extras) != 1 || loadedLocal.Extras[0].Command != "echo repo-command" || loadedLocal.Extras[0].Content != "repo-command\n" {
+		t.Errorf("repo configured extras = %+v", loadedLocal.Extras)
+	}
+
+	// CLI --extra-commands file overrides configured extras.
+	list := filepath.Join(root, "checks.txt")
+	if err := os.WriteFile(list, []byte("echo file-command\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repoCLI := filepath.Join(root, "history-cli")
+	if code := run([]string{"--no-commands", "--format", "git", "--git-dir", repoCLI, "--extra-commands", list}); code != 0 {
+		t.Fatalf("CLI extras override exit = %d", code)
+	}
+	loadedCLI, err := gitstore.Load(repoCLI, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loadedCLI.Extras) != 1 || loadedCLI.Extras[0].Command != "echo file-command" || loadedCLI.Extras[0].Content != "file-command\n" {
+		t.Errorf("CLI extras override = %+v", loadedCLI.Extras)
+	}
+
+	// Explicit empty --extra-commands disables configured extras.
+	repoOff := filepath.Join(root, "history-off")
+	if code := run([]string{"--no-commands", "--format", "git", "--git-dir", repoOff, "--extra-commands", ""}); code != 0 {
+		t.Fatalf("empty --extra-commands override exit = %d", code)
+	}
+	loadedOff, err := gitstore.Load(repoOff, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loadedOff.Extras) != 0 {
+		t.Errorf("empty --extra-commands should disable configured extras: %+v", loadedOff.Extras)
+	}
+}

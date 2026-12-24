@@ -64,7 +64,8 @@ COMMON FLAGS
                           HOSTNAME for the system FQDN)
   --extra-commands PATH   file or directory of command-list files to run and
                           save with the git commit (one shell command per line;
-                          blank lines and # comments ignored)
+                          blank lines and # comments ignored; overrides config
+                          extra_commands)
   --extra-timeout SECONDS per-command timeout for --extra-commands (default 30)
   --git-exclude LIST      comma-separated subsystems to omit from --format git
                           snapshots (e.g. processes,services,naming); aliases such
@@ -356,6 +357,44 @@ func resolveGitBranch(repo, cliValue string, cliSet bool) (string, error) {
 	return branch, nil
 }
 
+// resolveExtraCommands applies CLI > repo config > global config for extras.
+// An explicit --extra-commands (including an empty value, which disables
+// configured extras) overrides inline extra_commands from config; otherwise
+// the merged config command array is executed.
+func resolveExtraCommands(repo, cliPath string, cliSet bool, timeoutSeconds int) ([]extras.Data, error) {
+	if cliSet {
+		if strings.TrimSpace(cliPath) == "" {
+			return nil, nil
+		}
+		return collectExtraCommands(cliPath, timeoutSeconds)
+	}
+	global, _, err := gitstore.LoadGlobalConfig()
+	if err != nil {
+		return nil, err
+	}
+	repoCfg, _, err := gitstore.LoadRepoConfig(repo)
+	if err != nil {
+		return nil, err
+	}
+	cfg := gitstore.MergeConfig(global, repoCfg)
+	var cmds []extras.Command
+	for i, raw := range cfg.ExtraCommands {
+		cmd := strings.TrimSpace(raw)
+		if cmd == "" || strings.HasPrefix(cmd, "#") {
+			continue
+		}
+		cmds = append(cmds, extras.Command{Source: "git-config", Line: i + 1, Command: cmd})
+	}
+	if len(cmds) == 0 {
+		return nil, nil
+	}
+	timeout := time.Duration(timeoutSeconds) * time.Second
+	if timeout <= 0 {
+		timeout = extras.DefaultTimeout
+	}
+	return extras.Run(cmds, timeout), nil
+}
+
 func gitWriteMessage(res gitstore.WriteResult) string {
 	msg := fmt.Sprintf("wrote git snapshot %s to %s (branch %s, %d files", res.Commit, res.Repo, res.Branch, res.Files)
 	if res.Extras > 0 {
@@ -483,7 +522,7 @@ func cmdReport(args []string) int {
 	fs.Var(webOpt, "web", "serve the web UI on 127.0.0.1:PORT and open a browser (bare --web picks a random port)")
 	gitDir := fs.String("git-dir", "", "destination git repository for --format git (or use --output; default git_dir from config)")
 	gitBranch := fs.String("git-branch", "", "branch to commit into for --format git (default current branch; HOSTNAME uses the system FQDN)")
-	extraCommands := fs.String("extra-commands", "", "file or directory of shell command lists to run and save with --format git")
+	extraCommands := fs.String("extra-commands", "", "file or directory of shell command lists to run and save with --format git (overrides config extra_commands)")
 	extraTimeout := fs.Int("extra-timeout", 30, "per-command timeout in seconds for --extra-commands")
 	gitExclude := fs.String("git-exclude", "", "comma-separated subsystems to omit from --format git snapshots (overrides config/defaults; e.g. processes,services)")
 	gitRepo := fs.String("git", "", "load a snapshot from this git history repository instead of scanning the live system")
@@ -508,6 +547,7 @@ func cmdReport(args []string) int {
 	}
 	gitExcludeSet := flagWasSet(fs, "git-exclude")
 	gitBranchSet := flagWasSet(fs, "git-branch")
+	extraCommandsSet := flagWasSet(fs, "extra-commands")
 	f := normalizeFormat(*format)
 	if f == "" {
 		fmt.Fprintf(os.Stderr, "wire: unknown format %q (want text, json, dot, mermaid or git)\n", *format)
@@ -585,7 +625,7 @@ func cmdReport(args []string) int {
 			fmt.Fprintln(os.Stderr, "wire:", err)
 			return 2
 		}
-		extraData, err := collectExtraCommands(*extraCommands, *extraTimeout)
+		extraData, err := resolveExtraCommands(dest, *extraCommands, extraCommandsSet, *extraTimeout)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "wire:", err)
 			return 1
@@ -650,7 +690,7 @@ func cmdExport(args []string) int {
 	gitBranch := fs.String("git-branch", "", "branch to commit into for git format (default current branch; HOSTNAME uses system FQDN)")
 	prefix := fs.String("prefix", "wire", "output filename prefix")
 	formats := fs.String("formats", "text,json,dot,mermaid", "comma-separated formats to export (text,json,dot,mermaid,git)")
-	extraCommands := fs.String("extra-commands", "", "file or directory of shell command lists to run and save with the git format")
+	extraCommands := fs.String("extra-commands", "", "file or directory of shell command lists to run and save with the git format (overrides config extra_commands)")
 	extraTimeout := fs.Int("extra-timeout", 30, "per-command timeout in seconds for --extra-commands")
 	gitExclude := fs.String("git-exclude", "", "comma-separated subsystems to omit from git snapshots (overrides config/defaults; e.g. processes,services)")
 	gitRepo := fs.String("git", "", "load a snapshot from this git history repository instead of scanning the live system")
@@ -680,6 +720,7 @@ func cmdExport(args []string) int {
 	}
 	gitExcludeSet := flagWasSet(fs, "git-exclude")
 	gitBranchSet := flagWasSet(fs, "git-branch")
+	extraCommandsSet := flagWasSet(fs, "extra-commands")
 	want := map[string]bool{}
 	for _, f := range strings.Split(*formats, ",") {
 		f = normalizeFormat(f)
@@ -719,7 +760,7 @@ func cmdExport(args []string) int {
 			fmt.Fprintln(os.Stderr, "wire export:", err)
 			return 2
 		}
-		extraData, err := collectExtraCommands(*extraCommands, *extraTimeout)
+		extraData, err := resolveExtraCommands(outDir, *extraCommands, extraCommandsSet, *extraTimeout)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "wire export:", err)
 			return 1
