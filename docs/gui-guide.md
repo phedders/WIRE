@@ -50,7 +50,7 @@ The window is split into five regions:
    contains captured command outputs (`--extra-commands`).
 2. **Toolbar** — selector and group chips (`All`, `Linked`, then `HW`,
    `Boot`, `Svc`, `Procs`, `Virt`, `Storage`, `Net`, `Sock`, `FDs`, `TTY`, `FS`, `Audio`,
-   `Mods`, `Aliases`), the
+   `Mods`, `Pkgs`, `Aliases`), the
    **HW→MOD** driver-priority button, the **SYS** subsystem zoom menu button,
    flow-lens segments (`All`, `Data`, `Info`), search field (`−`, zoom
    percentage, `+`, `Fit`). At narrower widths the chips become compact and the
@@ -109,7 +109,7 @@ into the limited layout automatically.
 Click the header **Views** button or press `v` to open the **View selector**
 modal. It lists **All** and every group view in canonical tab order (Storage,
 Network, TTY, Filesystems, Audio, Hardware, Modules, Aliases, Boot & BIOS,
-Services, Processes, VMs & Containers, Sockets, Open Files) with object counts
+Services, Processes, VMs & Containers, Sockets, Open Files, Packages) with object counts
 and the current single view marked. Use `↑`/`↓` or `j`/`k`, `PgUp`/`PgDn`,
 `Home`/`End`, and `Enter`, or click a row; `Esc`/`q`/`v` or clicking the
 backdrop closes it. Choosing a group enables only that group (choosing **All**
@@ -120,7 +120,7 @@ chips remain available for custom combinations afterward.
 
 Initially **Hardware, Boot & BIOS, Storage, Network, TTY, Filesystems and
 Audio** are on; **Services**, **Processes**, **VMs & Containers**, **Sockets**,
-**Open Files**, **Modules** and **Aliases** are off
+**Open Files**, **Modules**, **Packages** and **Aliases** are off
 to keep the first view readable.
 
 - Click any group chip to toggle it. Layout recomputes; the selected object is
@@ -131,7 +131,7 @@ to keep the first view readable.
   inspector Upstream/Downstream lists follow the same bridge. Enabling Modules
   restores the explicit hardware → module → logical edges.
 - Click **All** to enable every system/group, including services, processes,
-  VMs/containers, sockets, open files, modules and aliases. When every group is
+  VMs/containers, sockets, open files, modules, packages and aliases. When every group is
   already on, clicking **All** again disables all systems (hides every group);
   clicking it once more re-enables them all.
 - **Svc** shows systemd units (services, sockets, timers, targets, mount units,
@@ -236,6 +236,7 @@ serials and UUIDs.
 | Choose search result | click a row in the results dropdown | `↑`/`↓` or `Home`/`End`, `PgUp`/`PgDn` move; `Enter` selects; wheel scrolls the list |
 | Clear search | click `×` in the search field | `Esc` in search; `Esc` when a query is active |
 | Toggle group chip | click chip or **All** | — |
+| Branch compare | `--compare` with `--git` on startup, then click branches; or press `C` | `C` opens branch picker; `↑`/`↓`/`PgUp`/`PgDn` move, typing filters, `Enter`/click selects base then compares, `b` sets base, `Esc`/`C` closes |
 | View selector | click **Views** header button, then click a view | `v` opens; `↑`/`↓`/`j`/`k`, `PgUp`/`PgDn`, `Home`/`End`, `Enter` selects; `Esc`/`q`/`v` closes |
 | Dynamic node limit | click **+120** / **All** / **Auto** on the canvas limit banner | `n` expands by 120; `N` toggles show-all ↔ automatic limit |
 | Field filters | right-click inspector attribute; **Filters** button opens editor; click rows/×/Clear all | `F` editor; `w`/space toggle; `d`/Del remove; `c` clear; `Esc` close |
@@ -694,7 +695,7 @@ $XDG_CONFIG_HOME/wire/gui.json      # ~/.config/wire/gui.json by default on Linu
 Saved on exit (closing the window, `q`, `Ctrl+Q`/`Ctrl+C` or the toolbar `×`):
 
 - **Group chips** — every group's on/off state, including Services, Processes,
-  VMs & Containers, Sockets, Open Files, Modules and Aliases;
+  VMs & Containers, Sockets, Open Files, Modules, Packages and Aliases;
 - **Flow lens** — All / Data / Info;
 - **Spacing** — the base slider factor (dense-tier adaptive expansion is
   computed automatically and not stored);
@@ -786,6 +787,17 @@ wire gui --git /srv/wire-history --commit HEAD~1 # starts on that commit
   instead of plain letters so typing in the filter field still works.
 
 ![WIRE snapshot history picker](screenshots/gui-history.png)
+
+## Branch compare
+
+With a multi-branch history repository (for example one branch per host created
+with `--git-branch HOSTNAME`), press `C` or start with `wire gui --git REPO
+--compare` to open the **Branch compare** picker. It lists local branches with
+their tip commit, date and subject. Type to filter, move with `↑`/`↓`/`PgUp`/
+`PgDn`/`Home`/`End`, and press `Enter` or click the first branch to mark it as
+the compare base (`b` also sets base directly), then choose a second branch and
+press `Enter`/click to open the snapshot diff overlay with added/removed/changed
+objects and edges highlighted in green/red/amber. `Esc`/`C` closes the picker.
 
 ## Snapshot diff overlay
 

@@ -71,15 +71,15 @@ Package `wire/internal/model` (`model.go`).
 
 ### Constants
 
-- `Version = "1.6.0"` (var; overridden at build time by `-ldflags -X wire/internal/model.Version=<version>`) — binary/report generator version.
+- `Version = "1.7.0"` (var; overridden at build time by `-ldflags -X wire/internal/model.Version=<version>`) — binary/report generator version.
 - `FormatVersion = 1` — JSON schema version.
 - Groups: `hardware`, `boot`, `services`, `processes`, `openfiles`,
   `virtualization`, `storage`, `network`, `sockets`, `tty`, `filesystem`,
-  `audio`, `modules`, `naming`;
+  `audio`, `modules`, `packages`, `naming`;
   canonical order in `GroupOrder`, display names in `GroupTitles` (`Boot &
   BIOS` for `boot`, `Services` for `services`, `Processes` for `processes`,
   `VMs & Containers` for `virtualization`, `Sockets` for `sockets`, `Open Files`
-  for `openfiles`).
+  for `openfiles`, `Packages` for `packages`).
 - Edge classes: `ClassData = "data"`, `ClassInfo = "info"`.
 - Flow lenses: `FlowAll = "all"`, `FlowData = "data"`, `FlowInfo = "info"`.
 
@@ -878,6 +878,76 @@ root without `--no-commands`:
   Home/End/arrow scrolling, Esc close, and uppercase `J`/`S` shortcuts; invalid
   targets show a short status-bar explanation.
 
+### OS packages (`packages.go`)
+
+`collectPackages` adds `kind=package`, `group=packages` nodes (`id` =
+`pkg:<manager>:<name>@<version>:<arch>`, with `-N` collision suffix) for
+installed OS packages:
+
+- Debian/Ubuntu **dpkg** from `/var/lib/dpkg/status` and **opkg** from
+  `/usr/lib/opkg/status` (control-file stanzas; only `Status` containing
+  `installed` and not config-files; `Installed-Size` KiB converted to bytes).
+- Alpine **apk** from `/lib/apk/db/installed` (`P/V/A/I/T/U/L/m/o` codes).
+- Arch **pacman** from `/var/lib/pacman/local/*/desc` (`%NAME%`, `%VERSION%`,
+  `%ARCH%`, `%DESC%`, `%SIZE%`, `%URL%`, `%LICENSE%`, `%INSTALLDATE%`).
+- RPM-family via `rpm -qa --qf` plus optional `REQUIRENAME`/`FILENAMES`
+  queries (optional helper; skipped with `--no-commands` or alternate `--root`;
+  tab-separated name/version/arch/size/installtime/vendor/summary/sourcerpm).
+- **Snaps** via `snap list` when available, enriched from
+  `/snap/<name>/current/meta/snap.yaml` (name/version/summary/base/confinement/
+  arch, revision/tracking/publisher/notes); falls back to scanning `/snap/*`
+  metadata directories without commands. Base snaps become `requires`
+  dependencies and the snap mount path is recorded as package content.
+- **AppImages** from `.AppImage` files in `/opt` (including one level of app
+  subdirs), `/usr/local/bin`, `/usr/bin` and user `Applications`, `AppImages`,
+  `.local/bin`, `bin` dirs, plus `*.desktop` files whose `Exec`/`TryExec` points
+  at an `.AppImage` (providing display name, comment, categories, icon and
+  desktop entry path). Filename versions/arches are parsed and the AppImage
+  path is stored as content. Desktop and directory scans are de-duplicated.
+- **Language packages** (`langpkgs.go`, deduplicated by manager/name/version):
+  - **pip** `.dist-info`/`.egg-info` metadata (`METADATA`/`PKG-INFO`, `top_level.txt`)
+    under `/usr/local/lib{,64}/python*/{site,dist}-packages`, user
+    `~/.local/lib/python*/...` and common virtualenv paths; `Requires-Dist`
+    entries become dependency names.
+  - **cargo** `.cargo/.crates2.json` (fallback `.crates.toml`) installs with
+    binary names and source registry; contents point at `.cargo/bin/<bin>`.
+  - **npm** global `node_modules/*/package.json` (including `@scope/name`)
+    under `/usr/local/lib/node_modules` and user npm/yarn/bun global dirs;
+    dependencies/optionalDependencies become dependency names.
+  - **gem** `*.gemspec` specifications under `/usr/local/lib/ruby/gems/*`,
+    `~/.local/share/gem/specs`, `~/.gem/ruby/*`; fields/filename fallback.
+  - **composer** `vendor/composer/installed.json` (v1 array/v2 packages
+    object) under `~/.config/composer`, `~/.composer`, `root` and
+    `/usr/local/lib/composer`; `require` entries (excluding php/ext-*/lib-*)
+    become dependencies.
+  Contents/location attrs point at package metadata/binary/gem/module dirs for
+  clickable mount inspection; all appear as `kind=package`, `group=packages`
+  with their language manager attr.
+
+Parsers extract package file lists (`Contents`) and dependency/provides names
+(`parseDependencyNames` strips parentheses/version constraints, arch/capability
+prefixes and invalid tokens): dpkg/opkg `.list` files under the info directory,
+apk `F:`/`R:` entries and `D:`/`p:` lines, pacman `files` `%FILES%` and
+`%DEPENDS%`/`%PROVIDES%`, rpm extra queries. `addPackages` stores up to
+`maxPackageContents` (100) paths in attr `contents` with `contents_count` and
+`contents_truncated=yes` when capped, sets `depends` to resolved installed
+package names and adds dependency edges `dep -> package` (`label=requires`,
+`kind=package-dep`, `class=data`), resolving both package names and virtual
+Provides within the same manager.
+
+Nodes expose attrs `manager`, `package`, `version`, `arch`, `status`,
+`size`/`size_bytes`, `description`, `maintainer`, `source`, `url`, `license`,
+`origin`, `installed`, `db_status`, `contents*`, `depends` and `provides`;
+package names are sorted manager/name/version/arch. The text report renders
+them in the `packages` section (`pkg`/`pkgs`/`dpkg`/`rpm`/`apk`/`pacman`
+aliases accepted). `internal/packages` provides shared helpers used by the
+GUIs/TUI/Web inspector: `Dependencies` (incoming `package-dep` nodes, with a
+`depends` attr fallback), `Contents*` and `ContentsForNode` (resolves each
+path to the deepest hosting `mount` node). Package inspectors render clickable
+**Package dependencies** rows (jump to package) and **Package contents** rows
+(jump to hosting mount); raw `contents`/`depends` attrs are hidden from the
+generic attribute table in GUI/TUI/Web.
+
 ### `/dev` and extra sysfs classes (`devscan.go`)
 
 - `collectSysfsClasses` walks a fixed map of sysfs class names
@@ -1076,7 +1146,7 @@ optional `extras/` files supplied via `WriteOptions.Extras`):
 `DefaultExcludeGroups` omits volatile runtime groups (`processes`, `openfiles`,
 `sockets`). `GlobalConfigPath()` resolves `$XDG_CONFIG_HOME/wire/git.json` via
 `os.UserConfigDir`; `LoadGlobalConfig`/`LoadRepoConfig` read JSON optional
-fields `include`, `exclude`, `defaults` (unknown fields are rejected).
+fields `include`, `exclude`, `defaults`, `git_dir`, `git_branch` (unknown fields are rejected).
 `LoadRepoConfig` reads `<repo>/wire-git.json` from the worktree, falling back to
 `git show HEAD:wire-git.json` for bare repos; the config file is an unrelated
 tracked file so `WriteSnapshot` preserves it across commits. `MergeConfig`
@@ -1086,26 +1156,38 @@ inherited list). `ResolveExclusions` canonicalises names/aliases: a non-empty
 groups minus defaults (unless `defaults:false`) minus `exclude`; `exclude`
 always wins. In `cmd/wire`, `resolveGitExclusions` applies precedence CLI
 `--git-exclude` (including explicit empty to disable) > repo config > global
-config > defaults before `WriteSnapshot`.
+config > defaults before `WriteSnapshot`. `configuredGitDir` reads the global
+`git_dir` field (expanding leading `~` via `expandConfigPath`) and supplies the
+destination for `wire --format git` when `--git-dir`/`--output` is absent, and
+for `wire export --formats git` when `--dir`/positional `DIR` is absent.
+`resolveGitBranch` applies the same precedence for `git_branch`/`--git-branch`;
+`ValidateBranchName` checks ref syntax and `WriteOptions.Branch` selects the
+commit target (`HOSTNAME` resolves via `hostFQDN`, trimming any trailing dot,
+passing through qualified names and using a short DNS CNAME/PTR lookup when the
+hostname is unqualified).
 
 `WriteSnapshot(repo, g, opts)`:
 
 1. creates or validates the repository (missing/empty directories are
-   initialised on branch `main`); a detached HEAD is rejected;
+   initialised on branch `main`); with no explicit branch a detached HEAD is
+   rejected; otherwise the requested branch is validated and used;
 2. checks non-bare repositories for staged changes so they are never discarded
    or committed silently;
-3. reads the current branch's parent tree; preserves unrelated tracked files
-   and records previous snapshot paths (`snapshot.json`, `subsystems/*`);
+3. reads the target branch's parent tree (or the current `HEAD` when creating a
+   new branch); preserves unrelated tracked files and records previous snapshot
+   paths (`snapshot.json`, `subsystems/*`);
 4. writes blobs with `git hash-object -w --stdin`, builds nested trees bottom-up
    with `git mktree` in Git tree order (directories compared with a trailing
    slash), and creates the commit with `git commit-tree` (default message
    `wire snapshot: <hostname> <UTC RFC3339>`, identity from repo config with
    `WIRE`/`wire@localhost` fallback);
 5. advances `refs/heads/<branch>` with `git update-ref`;
-6. for non-bare repositories, removes stale snapshot files from the worktree,
-   atomically writes the new `snapshot.json`/`subsystems/*` files, and runs
-   `git read-tree <commit>` so the index matches and the worktree is clean.
-   Bare repositories only receive objects/refs.
+6. for non-bare repositories, new branches point `HEAD` at the new branch and
+   existing target branches are checked out (`git checkout -f`), removes stale
+   snapshot files from the worktree, atomically writes the new
+   `snapshot.json`/`subsystems/*` files, and runs `git read-tree <commit>` so
+   the index matches and the worktree is clean. Bare repositories only receive
+   objects/refs (and the target branch ref).
 
 `Load(repo, rev)` resolves `rev^{commit}` (default `HEAD`), reads
 `snapshot.json` with `git show`, validates its format version and referenced
@@ -1113,7 +1195,9 @@ subsystem paths (rejecting absolute/`..` paths), loads every subsystem file,
 rebuilds the graph with `AddNode`/`AddEdge`, calls `Finalize`, and assigns
 ranks. Non-WIRE commits produce a clear "not a WIRE git snapshot" error.
 `ListCommits(repo)` parses `git log --format=... HEAD` (newest first) into
-`Commit{Hash,Short,Author,Email,Date,Subject}`. `Encode` is also reused by tests
+`Commit{Hash,Short,Author,Email,Date,Subject}`. `ListBranches(repo)` enumerates
+`refs/heads/*` via `git for-each-ref`, resolves each tip with `commitByHash`,
+and sorts newest commit first then branch name (`Branch{Name, Commit}`). `Encode` is also reused by tests
 for schema/round-trip checks.
 
 `Load` also reads `extras/manifest.json` when present (`git cat-file -e`
@@ -1185,17 +1269,21 @@ execution, format detection and manifest/content file preparation.
 - `Run(commands, timeout)` executes each command with `/bin/sh -c` in its own
   process group (`Setpgid`) so timeouts kill the whole pipeline/children, not
   just the shell. It captures stdout/stderr, exit code, error, duration, byte
-  count, and `DetectFormat(stdout)`. IDs are `<sanitised-source-basename>-<n>`
-  (directory paths joined with `-`), unique across the list. Nonzero exits are
-  recorded without aborting later commands; `timeout` defaults to 30s
-  (`--extra-timeout` overrides).
+  count, and `DetectFormat(stdout)`. IDs are generated from a sanitised version
+  of the command line (control characters/quotes removed, whitespace plus
+  colons/semicolons and other punctuation folded to collapsed `_`/`-`, length
+  capped) via `uniqueID`, which
+  appends `-2`, `-3`, … on collisions; if nothing remains the sanitised source
+  basename is used, then `cmd`. Nonzero exits are recorded without aborting
+  later commands; `timeout` defaults to 30s (`--extra-timeout` overrides).
 - `DetectFormat`: valid JSON via `encoding/json` when content starts with `{`
   or `[`; conservative TOML key/section line-shape check; YAML multi-key line
   check; Markdown heading/fence check; otherwise `text`. `NormalizeFormat`
   accepts aliases (`md`, `yml`, `txt`). `FormatExt` maps to `.md/.json/.yaml/
   .toml/.txt`.
-- `BuildFiles(data, generatedAt)` fills IDs/formats/file paths/sizes, writes one
-  content file per output under `extras/`, and serialises `extras/manifest.json`
+- `BuildFiles(data, generatedAt)` fills IDs/formats/file paths/sizes (sanitising
+  existing IDs or falling back to the sanitised command/source via `uniqueID`),
+  writes one content file per output under `extras/`, and serialises `extras/manifest.json`
   (`Manifest{FormatVersion, GeneratedAt, Commands []Entry}`; entry fields `id`,
   `source`, `line`, `command`, `exit_code`, `error`, `stderr`, `duration_ms`,
   `format`, `file`, `bytes`). `ParseManifest` and `ValidateFilePath` guard
@@ -1779,13 +1867,18 @@ the subsystem zoom selector and `internal/gitstore` for history input.
   `gitstore.Load` (resetting selection/search/Linked/isolation/subsystem/module
   flip/history but keeping tab/aliases/flow), Esc closes. `refresh` reloads the
   current git commit in git mode.
+- Branch compare (`compare.go`): `--compare` with `--git` or `C` opens
+  `mode="compare"` with `compareBranches` from `gitstore.ListBranches`, a
+  filter/query and base selection; `Enter`/click selects base then compares two
+  branch tips via `openBranchDiff` → `openDiff` (subjects prefixed with branch
+  names), `b` sets base, and mouse wheel/click follow the right-pane rows.
 - Tabs (`tabs` slice): All, Storage, Net, TTY, Filesystems, Audio, HW, Modules,
   Aliases, Boot, Services, Procs, Virt, Sockets. Each entry has an explicit digit
   `key`: `1`–`9` map to the first nine, `0` to Boot (kept at index 9 for
   settings compatibility), and Services (index 10), Procs (index 11), Virt
   (index 12) and Sockets (index 13) have empty keys so they are reached via `Tab`/`Shift+Tab`, the `v` view
-  menu, or by clicking their tabs. Appending keeps existing saved tab indices
-  stable.
+  menu, or by clicking their tabs; Packages (index 14) is appended the same
+  way. Appending keeps existing saved tab indices stable.
   `nodeAllowed(n, subMatch)` applies tab group, alias visibility
   (`showAliases`) and query match; when a subsystem zoom is active (`subMatch`
   non-nil) it ignores the tab and alias toggle but still applies `query`.

@@ -255,6 +255,26 @@ func (m *tuiModel) handleMouse(msg tea.MouseMsg) {
 		}
 		return
 	}
+	if m.mode == "compare" {
+		if inRight {
+			if wheelUp {
+				m.moveCompareSel(-3)
+				return
+			}
+			if wheelDown {
+				m.moveCompareSel(3)
+				return
+			}
+			if leftClick {
+				contentLine := y - bodyTop
+				if contentLine >= 3 {
+					m.clickCompareRow(contentLine - 3)
+				}
+				return
+			}
+		}
+		return
+	}
 	if m.mode == "history" {
 		if inRight {
 			if wheelUp {

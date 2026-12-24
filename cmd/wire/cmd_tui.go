@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 
 	"wire/internal/tui"
 )
@@ -21,13 +22,18 @@ func cmdTUI(args []string) int {
 	resetSettings := fs.Bool("reset-settings", false, "delete saved TUI preferences before starting")
 	gitRepo := fs.String("git", "", "load snapshots from this git history repository instead of scanning the live system")
 	gitCommit := fs.String("commit", "", "commit or ref to load with --git (default: open the commit picker)")
+	compare := fs.Bool("compare", false, "with --git: open the branch comparison picker on startup")
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
 		}
 		return 2
 	}
-	if err := tui.Run(tui.Options{Root: *root, NoCommands: *noCommands, FlipModuleChain: *flipModuleChain, TimeoutSeconds: *timeout, InitialNoAliases: *noAliases, NoSettings: *noSettings, ResetSettings: *resetSettings, GitRepo: *gitRepo, GitCommit: *gitCommit}); err != nil {
+	if *compare && strings.TrimSpace(*gitRepo) == "" {
+		fmt.Fprintln(os.Stderr, "wire tui: --compare requires --git DIR")
+		return 2
+	}
+	if err := tui.Run(tui.Options{Root: *root, NoCommands: *noCommands, FlipModuleChain: *flipModuleChain, TimeoutSeconds: *timeout, InitialNoAliases: *noAliases, NoSettings: *noSettings, ResetSettings: *resetSettings, GitRepo: *gitRepo, GitCommit: *gitCommit, Compare: *compare}); err != nil {
 		fmt.Fprintln(os.Stderr, "wire tui:", err)
 		return 1
 	}

@@ -128,3 +128,12 @@ func TestWebWheelModifierAssets(t *testing.T) {
 		}
 	}
 }
+
+func TestWebPackageInspectorAssets(t *testing.T) {
+	js := string(appJS)
+	for _, want := range []string{"function packageDependencies", "function packageContentsForNode", "Package dependencies", "Package contents", "packageContentsForNode(n)", "kind === 'package'"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js missing package inspector asset %q", want)
+		}
+	}
+}

@@ -51,7 +51,7 @@ func TestCmdGitExtraCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded2.Extras) != 1 || loaded2.Extras[0].ID != "a-1" || loaded2.Extras[0].Content != "hello\n" {
+	if len(loaded2.Extras) != 1 || loaded2.Extras[0].ID != "echo_hello" || loaded2.Extras[0].Content != "hello\n" {
 		t.Errorf("export extras = %+v", loaded2.Extras)
 	}
 

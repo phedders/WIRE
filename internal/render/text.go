@@ -17,9 +17,9 @@ type TextOptions struct {
 	Width       int
 	ShowAliases bool
 	// Sections optionally limits output to a subset: boot, storage, network,
-	// tty, audio, filesystems, dm, aliases, modules, services, processes,
-	// virtualization (aliases virt/vms/containers), sockets, openfiles.
-	// Empty means all sections.
+	// tty, audio, filesystems, dm, aliases, modules, packages, services,
+	// processes, virtualization (aliases virt/vms/containers), sockets,
+	// openfiles. Empty means all sections.
 	Sections []string
 	// HeaderOnly suppresses sections (used by tests and summaries).
 	HeaderOnly bool
@@ -74,6 +74,8 @@ func GroupColor(group string) (int, int, int) {
 		return 251, 113, 133
 	case model.GroupModules:
 		return 129, 140, 248
+	case model.GroupPackages:
+		return 244, 63, 94
 	case model.GroupNaming:
 		return 232, 121, 249
 	}
@@ -156,6 +158,8 @@ func KindGlyph(kind string) string {
 		return "◈"
 	case "module":
 		return "⬢"
+	case "package":
+		return "▤"
 	case "service":
 		return "⚙"
 	case "process":
@@ -313,6 +317,10 @@ func Text(g *model.Graph, opt TextOptions) string {
 		w("\n%s\n", p.bold(p.fg(rgbString(model.GroupModules), "━━ KERNEL MODULES: PROVIDES / REQUIRES ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")))
 		textModules(&sb, g, p)
 	}
+	if section("packages", "package", "pkg", "pkgs", "dpkg", "rpm", "apk", "pacman") {
+		w("\n%s\n", p.bold(p.fg(rgbString(model.GroupPackages), "━━ OS PACKAGES (dpkg / rpm / apk / pacman) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")))
+		textPackages(&sb, g, p)
+	}
 	if section("services") {
 		w("\n%s\n", p.bold(p.fg(rgbString(model.GroupServices), "━━ SYSTEMD SERVICES & UNITS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")))
 		textServices(&sb, g, p)
@@ -373,6 +381,8 @@ func groupSampleKind(group string) string {
 		return "alsa"
 	case model.GroupModules:
 		return "module"
+	case model.GroupPackages:
+		return "package"
 	case model.GroupNaming:
 		return "alias"
 	}
@@ -1384,6 +1394,48 @@ func dmNumber(s string) int {
 	}
 	n, _ := strconv.Atoi(s[i+1:])
 	return n
+}
+
+func textPackages(sb *strings.Builder, g *model.Graph, p textPainter) {
+	var nodes []*model.Node
+	for _, n := range g.Nodes {
+		if n.Group == model.GroupPackages {
+			nodes = append(nodes, n)
+		}
+	}
+	if len(nodes) == 0 {
+		fmt.Fprintf(sb, "  %s\n", p.dim("(no OS packages discovered)"))
+		return
+	}
+	sort.SliceStable(nodes, func(i, j int) bool {
+		a, b := nodes[i], nodes[j]
+		ma, mb := a.Attrs["manager"], b.Attrs["manager"]
+		if ma != mb {
+			return ma < mb
+		}
+		la, lb := strings.ToLower(a.Label), strings.ToLower(b.Label)
+		if la != lb {
+			return la < lb
+		}
+		if a.Attrs["version"] != b.Attrs["version"] {
+			return a.Attrs["version"] < b.Attrs["version"]
+		}
+		return a.ID < b.ID
+	})
+	for _, n := range nodes {
+		version := n.Attrs["version"]
+		arch := n.Attrs["arch"]
+		manager := n.Attrs["manager"]
+		size := n.Attrs["size"]
+		desc := truncate(n.Attrs["description"], 80)
+		detail := joinNonEmpty(" · ", size, desc)
+		if detail != "" {
+			detail = "  " + detail
+		}
+		fmt.Fprintf(sb, "  %s %-28s %-24s %-8s %-6s%s\n",
+			p.fg(rgbString(model.GroupPackages), KindGlyph(n.Kind)),
+			p.bold(truncate(n.Label, 28)), truncate(version, 24), truncate(manager, 8), truncate(arch, 6), detail)
+	}
 }
 
 func textServices(sb *strings.Builder, g *model.Graph, p textPainter) {

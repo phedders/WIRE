@@ -51,7 +51,7 @@ message instead of the UI.
 - **Header line 2** — view tabs with object counts:
   `1 All`, `2 Storage`, `3 Net`, `4 TTY`, `5 Filesystems`, `6 Audio`,
   `7 HW`, `8 Modules`, `9 Aliases`, `0 Boot`, plus unnumbered `Services`,
-  `Procs`, `Virt`, `Sockets` and `FDs` tabs reached with `Tab`/`Shift+Tab` or the `v` view menu.
+  `Procs`, `Virt`, `Sockets`, `FDs` and `Packages` tabs reached with `Tab`/`Shift+Tab` or the `v` view menu.
 - **Context line** — active flow lens (`flow: all|data|info`), alias visibility
   (`aliases: on|off`), driver priority (`HW→MOD` or amber `MOD→HW`), active
   subsystem zoom (`sys: /sys/...`), and mode indicator (`isolate: <stop> · N
@@ -130,13 +130,14 @@ most modern terminals including tmux do).
 | — (Tab) | Virt | libvirt VMs and Docker/Podman/Incus/LXD/LXC containers with state, image/OS, resources, disks/interfaces, IPs and host process/storage/network links |
 | — (Tab) | Sockets | TCP/UDP/raw/UNIX/netlink/packet sockets with state, local/remote endpoints, user, owner processes and systemd `.socket` unit links |
 | — (Tab) | FDs | Open file descriptors from `/proc/<pid>/fd` with fd, path, type/size, mountpoint/filesystem/device and process links |
+| — (Tab) | Packages | Installed OS packages from dpkg/opkg/apk/pacman/rpm with manager, version, arch, size, description, maintainer/source/license and install date |
 
 `Tab` and `Shift+Tab` cycle through the views in the same order. Selecting the
 Aliases view turns alias visibility on; toggling aliases off while on that tab
-returns to the All view. **Services**, **Procs**, **Virt**, **Sockets** and
-**FDs** have no digit key (`1`–`9`, `0` stay assigned to the original ten
-views); use `Tab`/`Shift+Tab`, the `v` view menu, or click their tabs. Tab order
-after Boot is Services, Procs, Virt, Sockets, then FDs.
+returns to the All view. **Services**, **Procs**, **Virt**, **Sockets**,
+**FDs** and **Packages** have no digit key (`1`–`9`, `0` stay assigned to the
+original ten views); use `Tab`/`Shift+Tab`, the `v` view menu, or click their
+tabs. Tab order after Boot is Services, Procs, Virt, Sockets, FDs, then Packages.
 
 The twelve tabs are convenient for the most common groups, but there are enough
 of them that a single jump menu is easier. Press `v` to open the **view menu**
@@ -192,7 +193,8 @@ inside the selected subsystem.
 | `Tab` / `Shift+Tab` | Cycle views |
 | `v` | Open the **view menu** to jump to any view/system (`↑↓/j/k`, `Home`/`End`, `PgUp`/`PgDn`, `Enter` switches; `Esc`/`q`/`v` closes) |
 | `1` … `9`, `0` | Jump to view (`0` = Boot & BIOS; see table above); also works inside the view menu |
-| `v` | View menu; includes appended **Virt** (VMs & Containers), **Sockets** and **FDs** views |
+| `v` | View menu; includes appended **Virt** (VMs & Containers), **Sockets**, **FDs** and **Packages** views |
+| `C` | Branch compare: pick two branches (type to filter, `↑↓`/PgUp/PgDn, `Enter` selects base then compares, `b` sets base, `Esc`/`C` closes) |
 | `/` | Enter search/filter mode |
 | `Ctrl+U` | In search: clear the query; `Ctrl+C` always quits |
 | `f` | Cycle flow lens All → Data → Info |

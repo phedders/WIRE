@@ -15,7 +15,7 @@ const (
 // Version is the binary/report generator version. It defaults to the current
 // release version and can be overridden at build time with
 // -ldflags "-X wire/internal/model.Version=<version>".
-var Version = "1.6.0"
+var Version = "1.7.0"
 
 // Node groups. A group is the primary visual/filter category of a node.
 const (
@@ -32,6 +32,7 @@ const (
 	GroupFilesystem     = "filesystem"
 	GroupAudio          = "audio"
 	GroupModules        = "modules"
+	GroupPackages       = "packages"
 	GroupNaming         = "naming"
 )
 
@@ -51,7 +52,7 @@ const (
 // GroupOrder is the canonical order of groups in reports and toolbars.
 var GroupOrder = []string{
 	GroupHardware, GroupBoot, GroupServices, GroupProcesses, GroupOpenFiles, GroupVirtualization, GroupStorage, GroupNetwork, GroupSockets, GroupTTY,
-	GroupFilesystem, GroupAudio, GroupModules, GroupNaming,
+	GroupFilesystem, GroupAudio, GroupModules, GroupPackages, GroupNaming,
 }
 
 // ViewOrder is the canonical order of single-view selectors/menus (All plus
@@ -59,7 +60,7 @@ var GroupOrder = []string{
 var ViewOrder = []string{
 	GroupStorage, GroupNetwork, GroupTTY, GroupFilesystem, GroupAudio,
 	GroupHardware, GroupModules, GroupNaming, GroupBoot, GroupServices,
-	GroupProcesses, GroupVirtualization, GroupSockets, GroupOpenFiles,
+	GroupProcesses, GroupVirtualization, GroupSockets, GroupOpenFiles, GroupPackages,
 }
 
 // GroupTitles maps group ids to human readable titles.
@@ -77,6 +78,7 @@ var GroupTitles = map[string]string{
 	GroupFilesystem:     "Filesystems",
 	GroupAudio:          "Audio",
 	GroupModules:        "Modules",
+	GroupPackages:       "Packages",
 	GroupNaming:         "Aliases",
 }
 
@@ -109,6 +111,8 @@ func GroupForKind(kind string) string {
 		return GroupAudio
 	case "module":
 		return GroupModules
+	case "package":
+		return GroupPackages
 	case "alias":
 		return GroupNaming
 	}

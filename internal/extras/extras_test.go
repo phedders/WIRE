@@ -103,7 +103,7 @@ func TestRunCommandsCapturesOutputErrorsAndTimeout(t *testing.T) {
 	if len(data) != 6 {
 		t.Fatalf("run results = %d", len(data))
 	}
-	if data[0].ID != "checks-1" || data[1].ID != "checks-2" || data[5].ID != "sub-names-1" {
+	if data[0].ID != "printf_ok_true_n" || data[1].ID != "printf_heading_n_nbody_n" || data[5].ID != "sleep_1" {
 		t.Errorf("ids = %q %q %q", data[0].ID, data[1].ID, data[5].ID)
 	}
 	if data[0].Format != "json" || !strings.Contains(data[0].Content, `"ok":true`) || data[0].ExitCode != 0 || data[0].Error != "" {
@@ -122,6 +122,37 @@ func TestRunCommandsCapturesOutputErrorsAndTimeout(t *testing.T) {
 	}
 }
 
+func TestSanitizeNameAndUniqueCommandIDs(t *testing.T) {
+	if got := sanitizeName(`echo "hi: there"; cat 'a b'`); got != "echo_hi_there_cat_a_b" {
+		t.Errorf("sanitizeName = %q", got)
+	}
+	if got := sanitizeName("ls\x00 -la\t/etc:/tmp;true"); got != "ls_la_etc_tmp_true" {
+		t.Errorf("sanitizeName control = %q", got)
+	}
+	if got := sanitizeName("'\"\x01"); got != "" {
+		t.Errorf("sanitizeName empty = %q", got)
+	}
+	used := map[string]bool{}
+	if got := uniqueID("df_h", used); got != "df_h" {
+		t.Errorf("first uniqueID = %q", got)
+	}
+	if got := uniqueID("df_h", used); got != "df_h-2" {
+		t.Errorf("second uniqueID = %q", got)
+	}
+	if got := uniqueID("df_h", used); got != "df_h-3" {
+		t.Errorf("third uniqueID = %q", got)
+	}
+	cmds := []Command{
+		{Source: "checks.txt", Command: `ls -la /etc`},
+		{Source: "checks.txt", Command: `ls -la /etc`},
+		{Source: "checks.txt", Command: `echo "a:b"; true`},
+	}
+	res := Run(cmds, 2*time.Second)
+	if len(res) != 3 || res[0].ID != "ls_la_etc" || res[1].ID != "ls_la_etc-2" || res[2].ID != "echo_a_b_true" {
+		t.Errorf("command ids = %+v", []string{res[0].ID, res[1].ID, res[2].ID})
+	}
+}
+
 func TestBuildFilesManifestAndValidation(t *testing.T) {
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 	data := []Data{
@@ -136,11 +167,27 @@ func TestBuildFilesManifestAndValidation(t *testing.T) {
 	if len(manifest.Commands) != 3 || manifest.Commands[0].ID != "checks-1" || manifest.Commands[1].ID != "checks-1-2" || manifest.Commands[2].File == "" {
 		t.Errorf("manifest commands = %+v", manifest.Commands)
 	}
-	if manifest.Commands[0].File != "extras/checks-1.txt" || manifest.Commands[1].File != "extras/checks-1-2.json" || !strings.HasPrefix(manifest.Commands[2].File, "extras/bad-id") {
+	if manifest.Commands[0].File != "extras/checks-1.txt" || manifest.Commands[1].File != "extras/checks-1-2.json" || !strings.HasPrefix(manifest.Commands[2].File, "extras/bad_id") {
 		t.Errorf("files = %q %q %q", manifest.Commands[0].File, manifest.Commands[1].File, manifest.Commands[2].File)
 	}
 	if manifest.Commands[2].Format != "yaml" || manifest.Commands[2].Bytes != len("name: test\nvalue: 1\n") {
 		t.Errorf("third entry = %+v", manifest.Commands[2])
+	}
+	// Empty IDs fall back to the sanitised command text and stay unique.
+	fallback, fallbackFiles, err := BuildFiles([]Data{
+		{Entry: Entry{Command: `echo "hello: world"; true`, Format: "text"}, Content: "a"},
+		{Entry: Entry{Command: `echo "hello: world"; true`, Format: "text"}, Content: "b"},
+		{Entry: Entry{Source: "checks.txt", Command: "'\"", Format: "text"}, Content: "c"},
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fallback.Commands) != 3 || fallback.Commands[0].ID != "echo_hello_world_true" ||
+		fallback.Commands[1].ID != "echo_hello_world_true-2" || fallback.Commands[2].ID != "checks" {
+		t.Errorf("fallback IDs = %+v", fallback.Commands)
+	}
+	if _, ok := fallbackFiles["extras/echo_hello_world_true.txt"]; !ok {
+		t.Errorf("fallback main file missing: %v", fallbackFiles)
 	}
 	for _, e := range manifest.Commands {
 		if _, ok := files[e.File]; !ok {

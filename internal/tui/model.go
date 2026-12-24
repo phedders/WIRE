@@ -21,6 +21,7 @@ import (
 	"wire/internal/layout"
 	"wire/internal/logs"
 	"wire/internal/model"
+	"wire/internal/packages"
 	"wire/internal/refs"
 	"wire/internal/render"
 	"wire/internal/subsystem"
@@ -47,6 +48,7 @@ var tabs = []struct {
 	{"", "Virt", model.GroupVirtualization},
 	{"", "Sockets", model.GroupSockets},
 	{"", "FDs", model.GroupOpenFiles},
+	{"", "Packages", model.GroupPackages},
 }
 
 // Isolation stops mirror the GUI slider (Off -> Related -> Direct ->
@@ -142,6 +144,12 @@ type tuiModel struct {
 	historyBase     string
 	historyDiffPick bool
 
+	compareBranches []gitstore.Branch
+	compareQuery    string
+	compareSel      int
+	compareOffset   int
+	compareBase     string
+
 	extras           []extras.Data
 	extrasSel        int
 	extrasFormat     string
@@ -233,7 +241,9 @@ func run(opts Options) error {
 		m.gitCommit = currentCommit
 		m.historyCommits = commits
 		m.extras = extraData
-		if openPicker {
+		if opts.Compare {
+			m.openCompare()
+		} else if openPicker {
 			m.openHistory()
 		} else if c := m.currentHistoryCommit(); c != nil {
 			m.status = fmt.Sprintf("Loaded snapshot %s — %s", c.Short, c.Subject)
@@ -425,6 +435,8 @@ func tuiKindOrder(kind string) int {
 		return 41
 	case "module":
 		return 60
+	case "package":
+		return 62
 	case "process":
 		return 65
 	case "alias":
@@ -1091,6 +1103,8 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateSys(msg)
 		case "views":
 			return m.updateViews(msg)
+		case "compare":
+			return m.updateCompare(msg)
 		case "history":
 			return m.updateHistory(msg)
 		case "extras":
@@ -1142,6 +1156,8 @@ func (m *tuiModel) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.openExtras()
 	case "D", "shift+d":
 		m.openHistoryForDiff()
+	case "C", "shift+c":
+		m.openCompare()
 	case "J", "shift+j":
 		m.openLog("journal")
 	case "S", "shift+s":
@@ -2139,6 +2155,8 @@ func (m *tuiModel) View() string {
 		rightLines = m.subsystemLines(rightW, contentH)
 	case "views":
 		rightLines = m.viewLines(rightW, contentH)
+	case "compare":
+		rightLines = m.compareLines(rightW, contentH)
 	case "history":
 		rightLines = m.historyLines(rightW, contentH)
 	case "extras":
@@ -2162,7 +2180,7 @@ func (m *tuiModel) View() string {
 	body := lipgloss.JoinHorizontal(lipgloss.Top, leftBox, rightBox)
 
 	// Footer.
-	hints := "↑↓ · PgUp/Dn · Shift/Ctrl+↑↓ detail · u/d · i iso · I stop · l link · f flow · F filters · m prio · s sys · v views · n/N limit · h hist · x data · D diff · J journal · S syslog · Tab · / find · a · Bksp · r · e export · ?/q"
+	hints := "↑↓ · PgUp/Dn · Shift/Ctrl+↑↓ detail · u/d · i iso · I stop · l link · f flow · F filters · m prio · s sys · v views · n/N limit · h hist · C compare · x data · D diff · J journal · S syslog · Tab · / find · a · Bksp · r · e export · ?/q"
 	footer1 := lipgloss.NewStyle().Foreground(muted).Render(ansi.Truncate(hints, m.width, "…"))
 	line2 := ""
 	if m.mode == "help" {
@@ -2181,6 +2199,8 @@ func (m *tuiModel) View() string {
 		line2 = lipgloss.NewStyle().Foreground(accent).Render("↑↓/j/k move · ←/→ or h/l expand/collapse · Home/End · PgUp/PgDn · Enter zoom · Esc/s close")
 	} else if m.mode == "views" {
 		line2 = lipgloss.NewStyle().Foreground(accent).Render("↑↓/j/k move · Home/End · PgUp/PgDn · Enter switch · digits jump · Esc/v close")
+	} else if m.mode == "compare" {
+		line2 = lipgloss.NewStyle().Foreground(accent).Render("Type to filter · ↑↓/PgUp/PgDn · Enter select/compare · b base · Esc/C close")
 	} else if m.mode == "history" {
 		hint := "Type to filter commits · ↑↓/PgUp/PgDn select · Enter load snapshot · Esc close"
 		if m.historyDiffPick {
@@ -2492,8 +2512,8 @@ func (m *tuiModel) helpLines(w int) []string {
 		"                    (one neighbour: jump; several: chooser)",
 		"  Backspace         go back in the walk history",
 		"  Tab / Shift+Tab   cycle views (All, Storage, Net, TTY, Filesystems,",
-		"  or 1…9, 0         Audio, HW, Modules, Aliases, Boot & BIOS, Services, Procs, Virt, Sockets, FDs)",
-		"  v                 view menu: jump to any view/system (↑↓ Enter; Esc closes)",
+		"  or 1…9, 0         Audio, HW, Modules, Aliases, Boot & BIOS, Services, Procs, Virt, Sockets, FDs, Packages)",
+		"  v                 view menu: jump to any view/system (↓/↑ Enter; Esc closes)",
 		"  n / N             expand the node budget (+120) / toggle show-all ↔ automatic limit",
 		"  /                 search/filter id, label, attrs, IP, UUID, mountpoint",
 		"                    Enter keeps the filter; Esc clears it",
@@ -2509,6 +2529,7 @@ func (m *tuiModel) helpLines(w int) []string {
 		"  m                 driver priority: hardware → module → logical / reverse",
 		"  s                 subsystem zoom tree (/sys/modeled); Esc exits zoom",
 		"  h                 git history: searchable commit picker (when started with --git)",
+		"  C                 branch compare: pick two branches to diff their snapshot heads",
 		"                    Ctrl+B marks diff base; Ctrl+D compares base/current with highlighted commit",
 		"  x                 extra command data viewer (when snapshot has --extra-commands); t cycles format",
 		"  D                 compare current snapshot with another commit (opens diff picker)",
@@ -2582,6 +2603,9 @@ func (m *tuiModel) detailLines(w int, h int) []string {
 		if v == "" {
 			continue
 		}
+		if n.Kind == "package" && (k == "contents" || k == "depends") {
+			continue
+		}
 		label := model.AttrDisplayName(k)
 		linkTarget := refs.ResolveAttr(m.g, n, k, v)
 		if strings.Contains(v, "\n") {
@@ -2617,6 +2641,48 @@ func (m *tuiModel) detailLines(w int, h int) []string {
 			dl.id = linkTarget.ID
 		}
 		m.detailLinks = append(m.detailLinks, dl)
+	}
+	if n.Kind == "package" {
+		if deps := packages.Dependencies(m.g, n); len(deps) > 0 {
+			lines = append(lines, "")
+			lines = append(lines, accent.Render(fmt.Sprintf("PACKAGE DEPENDENCIES  (%d)  ", len(deps)))+muted.Render("click to inspect package"))
+			for _, dep := range deps {
+				start := len(lines)
+				plain := fmt.Sprintf("  %s %s", render.KindGlyph(dep.Kind), dep.Label)
+				if dep.Subtitle != "" {
+					plain += "  ·  " + dep.Subtitle
+				}
+				lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color("#e2e8f0")).Render(ansi.Truncate(plain, w, "…")))
+				m.detailLinks = append(m.detailLinks, detailLink{start: start, end: start, id: dep.ID})
+			}
+		}
+		if contents := packages.ContentsForNode(m.g, n); len(contents) > 0 {
+			total := packages.ContentsCount(n)
+			if total < len(contents) {
+				total = len(contents)
+			}
+			note := "click to inspect hosting mount"
+			if packages.ContentsTruncated(n) {
+				note = fmt.Sprintf("showing %d of %d · click to inspect hosting mount", len(contents), total)
+			}
+			lines = append(lines, "")
+			lines = append(lines, accent.Render(fmt.Sprintf("PACKAGE CONTENTS  (%d)  ", total))+muted.Render(note))
+			for _, c := range contents {
+				start := len(lines)
+				plain := "  " + c.Path
+				if c.Target != nil {
+					plain += "  →  " + c.Target.Label
+				}
+				style := textCol
+				if c.Target != nil {
+					style = linkStyle
+				}
+				lines = append(lines, style.Render(ansi.Truncate(plain, w, "…")))
+				if c.Target != nil {
+					m.detailLinks = append(m.detailLinks, detailLink{start: start, end: start, id: c.Target.ID})
+				}
+			}
+		}
 	}
 	if openFDs := fds.ForNode(m.g, n); len(openFDs) > 0 {
 		lines = append(lines, "")

@@ -102,7 +102,7 @@ func modelGroupOrder() []string {
 	// Keep this test local without importing model just for the count.
 	return []string{
 		"hardware", "boot", "services", "processes", "openfiles", "virtualization",
-		"storage", "network", "sockets", "tty", "filesystem", "audio", "modules", "naming",
+		"storage", "network", "sockets", "tty", "filesystem", "audio", "modules", "packages", "naming",
 	}
 }
 
@@ -185,5 +185,49 @@ func TestConfigLoadGlobalAndRepoAndFallback(t *testing.T) {
 	loaded, found, err = LoadRepoConfig(repo)
 	if err != nil || !found || !reflect.DeepEqual(loaded.Include, repoCfg.Include) {
 		t.Fatalf("repo HEAD config = %+v found=%v err=%v", loaded, found, err)
+	}
+}
+
+func TestConfigGitDirField(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "git.json")
+	if err := os.WriteFile(path, []byte(`{"git_dir":"~/wire-history","exclude":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, found, err := LoadConfigFile(path)
+	if err != nil || !found {
+		t.Fatalf("LoadConfigFile found=%v err=%v", found, err)
+	}
+	if cfg.GitDir != "~/wire-history" || !cfg.gitDirSet {
+		t.Fatalf("git_dir = %q set=%v", cfg.GitDir, cfg.gitDirSet)
+	}
+	merged := MergeConfig(cfg, Config{GitDir: "/srv/history", gitDirSet: true})
+	if merged.GitDir != "/srv/history" {
+		t.Errorf("merged git_dir = %q", merged.GitDir)
+	}
+	// A config without git_dir leaves it empty.
+	other := filepath.Join(dir, "empty.json")
+	if err := os.WriteFile(other, []byte(`{"exclude":["services"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg2, _, err := LoadConfigFile(other)
+	if err != nil || cfg2.GitDir != "" || cfg2.gitDirSet {
+		t.Errorf("config without git_dir = %+v err=%v", cfg2, err)
+	}
+}
+
+func TestConfigGitBranchField(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "git.json")
+	if err := os.WriteFile(path, []byte(`{"git_branch":"HOSTNAME"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, found, err := LoadConfigFile(path)
+	if err != nil || !found || cfg.GitBranch != "HOSTNAME" || !cfg.gitBranchSet {
+		t.Fatalf("git_branch parse = %+v found=%v err=%v", cfg, found, err)
+	}
+	merged := MergeConfig(cfg, Config{GitBranch: "release", gitBranchSet: true})
+	if merged.GitBranch != "release" {
+		t.Errorf("merged git_branch = %q", merged.GitBranch)
 	}
 }

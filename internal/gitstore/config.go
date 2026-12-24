@@ -32,24 +32,33 @@ var DefaultExcludeGroups = []string{
 // wire-git.json. Include is an optional explicit whitelist of subsystems to
 // store (it supersedes the built-in volatile defaults); Exclude always removes
 // subsystems; Defaults controls whether the built-in volatile exclusions apply
-// when Include is empty. Fields omitted by a repository config inherit from
-// the global config.
+// when Include is empty; GitDir is an optional default history repository
+// path (used by CLI save operations when --git-dir/--output is omitted; global
+// config only); GitBranch is an optional default branch (the special value
+// HOSTNAME uses the system FQDN). Fields omitted by a repository config inherit
+// from the global config.
 type Config struct {
-	Include  []string `json:"include,omitempty"`
-	Exclude  []string `json:"exclude,omitempty"`
-	Defaults *bool    `json:"defaults,omitempty"`
+	Include   []string `json:"include,omitempty"`
+	Exclude   []string `json:"exclude,omitempty"`
+	Defaults  *bool    `json:"defaults,omitempty"`
+	GitDir    string   `json:"git_dir,omitempty"`
+	GitBranch string   `json:"git_branch,omitempty"`
 
-	includeSet bool
-	excludeSet bool
+	includeSet   bool
+	excludeSet   bool
+	gitDirSet    bool
+	gitBranchSet bool
 }
 
 // UnmarshalJSON distinguishes omitted fields from explicit empty arrays so a
 // repository config can clear an inherited global include/exclude list.
 func (c *Config) UnmarshalJSON(data []byte) error {
 	var aux struct {
-		Include  *[]string `json:"include"`
-		Exclude  *[]string `json:"exclude"`
-		Defaults *bool     `json:"defaults"`
+		Include   *[]string `json:"include"`
+		Exclude   *[]string `json:"exclude"`
+		Defaults  *bool     `json:"defaults"`
+		GitDir    *string   `json:"git_dir"`
+		GitBranch *string   `json:"git_branch"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -59,8 +68,12 @@ func (c *Config) UnmarshalJSON(data []byte) error {
 	c.Include = nil
 	c.Exclude = nil
 	c.Defaults = nil
+	c.GitDir = ""
+	c.GitBranch = ""
 	c.includeSet = aux.Include != nil
 	c.excludeSet = aux.Exclude != nil
+	c.gitDirSet = aux.GitDir != nil
+	c.gitBranchSet = aux.GitBranch != nil
 	if aux.Include != nil {
 		c.Include = append([]string(nil), (*aux.Include)...)
 	}
@@ -70,6 +83,12 @@ func (c *Config) UnmarshalJSON(data []byte) error {
 	if aux.Defaults != nil {
 		v := *aux.Defaults
 		c.Defaults = &v
+	}
+	if aux.GitDir != nil {
+		c.GitDir = strings.TrimSpace(*aux.GitDir)
+	}
+	if aux.GitBranch != nil {
+		c.GitBranch = strings.TrimSpace(*aux.GitBranch)
 	}
 	return nil
 }
@@ -168,6 +187,14 @@ func MergeConfig(base, override Config) Config {
 	if override.Defaults != nil {
 		v := *override.Defaults
 		out.Defaults = &v
+	}
+	if override.gitDirSet || override.GitDir != "" {
+		out.GitDir = override.GitDir
+		out.gitDirSet = true
+	}
+	if override.gitBranchSet || override.GitBranch != "" {
+		out.GitBranch = override.GitBranch
+		out.gitBranchSet = true
 	}
 	return out
 }

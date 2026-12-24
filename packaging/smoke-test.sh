@@ -12,7 +12,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST="${1:-$ROOT/dist}"
-VERSION="${2:-1.6.0}"
+VERSION="${2:-1.7.0}"
 GOARCH="${3:-$(go env GOARCH)}"
 # Resolve DIST to an absolute path: package extraction tests run in subshells
 # with a temporary working directory.

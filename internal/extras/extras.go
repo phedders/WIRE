@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 const (
@@ -67,23 +68,69 @@ type Manifest struct {
 	Commands      []Entry   `json:"commands"`
 }
 
+// maxIDLen keeps generated extras IDs/filenames comfortably short while
+// remaining readable.
+const maxIDLen = 64
+
+// sanitizeName converts a command/name into a safe file-friendly ID fragment:
+// quotes/backticks and control characters are removed, whitespace and
+// punctuation (including colons/semicolons) become collapsed underscore
+// separators, and leading/trailing separators are trimmed. Returns "" when
+// nothing remains.
 func sanitizeName(s string) string {
 	var b strings.Builder
-	lastDash := false
-	for _, r := range strings.ToLower(s) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+	lastSep := false
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			continue
+		}
+		switch r {
+		case '\'', '"', '`':
+			continue
+		}
+		writeSep := func() {
+			if b.Len() > 0 && !lastSep {
+				b.WriteByte('_')
+				lastSep = true
+			}
+		}
+		if unicode.IsSpace(r) || r == ':' || r == ';' {
+			writeSep()
+			continue
+		}
+		r = unicode.ToLower(r)
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
 			b.WriteRune(r)
-			lastDash = false
-		} else if !lastDash {
-			b.WriteByte('-')
-			lastDash = true
+			lastSep = false
+		case r == '_' || r == '-':
+			if b.Len() > 0 && !lastSep {
+				b.WriteRune(r)
+				lastSep = true
+			}
+		default:
+			writeSep()
 		}
 	}
-	out := strings.Trim(b.String(), "-")
-	if out == "" {
-		return "cmd"
+	out := strings.Trim(b.String(), "_-")
+	if len(out) > maxIDLen {
+		out = strings.Trim(out[:maxIDLen], "_-")
 	}
 	return out
+}
+
+// uniqueID returns base for the first use and appends -2, -3, ... on
+// collisions. usedIDs records every returned ID (and is updated in place).
+func uniqueID(base string, usedIDs map[string]bool) string {
+	if base == "" {
+		base = "cmd"
+	}
+	id := base
+	for n := 2; usedIDs[id]; n++ {
+		id = fmt.Sprintf("%s-%d", base, n)
+	}
+	usedIDs[id] = true
+	return id
 }
 
 func parseCommandFile(data []byte, source string) []Command {
@@ -295,20 +342,19 @@ func DetectFormat(content []byte) string {
 	return "text"
 }
 
-func commandID(source string, seq map[string]int, usedIDs map[string]bool) string {
-	base := source
-	if ext := filepath.Ext(base); ext != "" {
-		base = strings.TrimSuffix(base, ext)
+func sourceBaseName(source string) string {
+	if ext := filepath.Ext(source); ext != "" {
+		source = strings.TrimSuffix(source, ext)
 	}
-	base = sanitizeName(base)
-	for {
-		seq[base]++
-		id := fmt.Sprintf("%s-%d", base, seq[base])
-		if !usedIDs[id] {
-			usedIDs[id] = true
-			return id
-		}
+	return sanitizeName(source)
+}
+
+func commandID(command, source string, usedIDs map[string]bool) string {
+	base := sanitizeName(command)
+	if base == "" {
+		base = sourceBaseName(source)
 	}
+	return uniqueID(base, usedIDs)
 }
 
 // Run executes commands through /bin/sh -c, capturing stdout/stderr, exit
@@ -319,11 +365,10 @@ func Run(commands []Command, timeout time.Duration) []Data {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	seq := map[string]int{}
 	usedIDs := map[string]bool{}
 	out := make([]Data, 0, len(commands))
 	for _, c := range commands {
-		id := commandID(c.Source, seq, usedIDs)
+		id := commandID(c.Command, c.Source, usedIDs)
 		entry := Entry{
 			ID:      id,
 			Source:  c.Source,
@@ -394,15 +439,14 @@ func BuildFiles(data []Data, generatedAt time.Time) (Manifest, map[string][]byte
 	usedIDs := map[string]bool{}
 	for i := range data {
 		e := data[i].Entry
-		id := sanitizeName(e.ID)
-		if id == "" || id == "cmd" {
-			id = fmt.Sprintf("cmd-%d", i+1)
+		base := sanitizeName(e.ID)
+		if base == "" {
+			base = sanitizeName(e.Command)
 		}
-		base := id
-		for n := 2; usedIDs[id]; n++ {
-			id = fmt.Sprintf("%s-%d", base, n)
+		if base == "" {
+			base = sourceBaseName(e.Source)
 		}
-		usedIDs[id] = true
+		id := uniqueID(base, usedIDs)
 		e.ID = id
 		format := NormalizeFormat(e.Format)
 		if format == "" {

@@ -271,6 +271,10 @@ wire --format git --git-dir /srv/wire-history --extra-commands /etc/wire/checks.
 # ~/.config/wire/git.json, a repo wire-git.json, or --git-exclude
 wire --format git --git-dir /srv/wire-history --git-exclude processes,openfiles,sockets,services
 
+# GUI/TUI: open the branch comparison picker on startup, or press C later
+wire gui --git /srv/wire-history --compare
+wire tui --git /srv/wire-history --compare
+
 # Compare two snapshots (text, JSON, DOT or Mermaid)
 wire diff --git /srv/wire-history HEAD~1 HEAD
 wire diff --git /srv/wire-history --format json HEAD~1..HEAD | jq '.summary'
@@ -284,7 +288,9 @@ git -C /srv/wire-history show HEAD:subsystems/storage.json | \
 Volatile runtime subsystems (`processes`, `openfiles`/FDs and `sockets`) are
 excluded by default. Configure different include/exclude rules in
 `~/.config/wire/git.json` and/or a repository-root `wire-git.json` (committed
-with the history repo), or override everything for one run with
+with the history repo), set a default `git_dir`/`git_branch` (for example
+`"git_branch": "HOSTNAME"` to use the system FQDN branch) in the config,
+override per run with `--git-branch BRANCH`, or override exclusions with
 `--git-exclude LIST` (`--git-exclude ""` saves every group).
 
 Each commit contains `snapshot.json` (host, kernel, generator, timestamp,
@@ -321,6 +327,7 @@ into GitHub, wikis and documentation tools.
 | **Filesystems** | Block-backed filesystems (mounted or not), multi-device bcachefs and btrfs, LUKS containers, all mounts in the mount namespace (block, virtual, overlay, FUSE, network), bind/submount hierarchy, swap areas and `/etc/fstab` entries. Mounted filesystems include live disk usage (size/used/available/usage%) and inode usage (total/used/free/usage%) from `statfs`, shown in the inspector/detail panes, mount subtitles and text mounts table |
 | **Audio** | ALSA cards and PCM devices, PipeWire devices/nodes/ports/links, JACK ports exposed through PipeWire, PulseAudio cards/sinks/sources/streams, Bluetooth audio |
 | **Modules** | Every loaded module from `/proc/modules`, module dependency edges, and driver chains placed between physical hardware and logical nodes — e.g. PCI → `snd_hda_intel` → ALSA card, USB → `usb_storage` → `sd_mod` → disk, PCI → `igc` → netdev. The GUI toolbar **HW→MOD** button (`m`) or `--flip-module-chain` reverses these module links (logical → driver → hardware) |
+| **Packages** | Installed OS packages from Debian/Ubuntu **dpkg** (`/var/lib/dpkg/status` + `/var/lib/dpkg/info/*.list`), **opkg** (`/usr/lib/opkg/status`), Alpine **apk** (`/lib/apk/db/installed`), Arch **pacman** (`/var/lib/pacman/local/*/desc` + `files`), RPM-family **rpm** (`rpm -qa`, optional helper), **snaps** (`snap list` with `/snap/*/current/meta/snap.yaml` fallback, base snap dependencies and mount path contents) and installed **AppImages** (`.AppImage` files in `/opt`, `/usr/local/bin`, `/usr/bin` and user `Applications`/`AppImages`/`.local/bin`/`bin` dirs plus `*.desktop` Exec entries with desktop name/comment/categories/icon), and **language packages** installed outside the OS package manager: **pip** (dist-info/egg-info metadata in `/usr/local/lib/python*/...`, `~/.local/lib/python*/...`, virtualenv site-packages), **cargo** (`~/.cargo/.crates2.json` / `.crates.toml` installed binaries), **npm** global `node_modules/*/package.json` including scoped packages, **gem** specifications and **composer** `installed.json`: package name, version, architecture, manager, installed size, description, maintainer/vendor, source/license/URL, install date plus dependency package links (`requires` edges, virtual provides/Requires-Dist/npm dependencies) and package contents (files, up to 100 stored per package with full count). Off by default in GUI/Web (`Pkgs` chip / Packages view / TUI Packages tab / `--sections packages`); selecting a package shows clickable **Package dependencies** (jump to dependency package) and **Package contents** (click a path to inspect its hosting mount) |
 | **Aliases** | `/dev/disk/by-*`, `/dev/mapper/*`, `/dev/<vg>/<lv>`, `/dev/block/*`, `/dev/char/*`, `/dev/root`, `/dev/serial/by-*`, `/dev/dri/by-path/*`, `/dev/input/by-*`, `/dev/snd/by-*`, network altnames/MACs/ifalias and other `/dev` symlinks (`/dev/char/MAJ:MIN` is a `char index symlink` to a character device such as the NVMe controller `nvme0`; `/dev/block/MAJ:MIN` is a `block index symlink` to the block disk `nvme0n1`, which is linked downstream of its controller via a `namespace disk` edge). In group/tab views an alias is shown when its target is visible; the Aliases-only view lists all aliases |
 
 Every edge is directed **upstream → downstream** and classified as **data**
@@ -349,14 +356,14 @@ chmod +x wire-linux-amd64
 mv wire-linux-amd64 ~/.local/bin/wire && wire version
 
 # Debian / Ubuntu
-sudo apt install ./wire_1.6.0_amd64.deb
+sudo apt install ./wire_1.7.0_amd64.deb
 
 # Fedora / RHEL-family
-sudo dnf install ./wire-1.6.0-1.x86_64.rpm
+sudo dnf install ./wire-1.7.0-1.x86_64.rpm
 
 # AppImage (no install)
-chmod +x wire-1.6.0-x86_64.AppImage
-./wire-1.6.0-x86_64.AppImage gui
+chmod +x wire-1.7.0-x86_64.AppImage
+./wire-1.7.0-x86_64.AppImage gui
 
 # Verify downloads
 sha256sum -c checksums.txt
@@ -365,7 +372,7 @@ sha256sum -c checksums.txt
 Releases are self-contained static binaries; there is no runtime, C library or
 desktop toolkit dependency. Packages include the `wire(1)` manual page
 (`man wire`). Package maintainers can build the same artifacts
-locally with `make packages VERSION=1.6.0` (see the
+locally with `make packages VERSION=1.7.0` (see the
 [development guide](docs/development.md#packaging-and-releases)).
 
 ### APT and RPM package repositories
@@ -466,7 +473,7 @@ uses `git config --system --add safe.directory '*'` so mounted history repos
 work; use `--user $(id -u):$(id -g)` for host-owned writable volumes. The
 container sees its own `/proc`, `/sys` and `/dev`; use host namespaces/mounts
 or the native packages when you need full host visibility. Build locally with
-`make container VERSION=1.6.0` (amd64 for the host architecture) or
+`make container VERSION=1.7.0` (amd64 for the host architecture) or
 `docker buildx build --platform linux/amd64,linux/arm64 -t wire:local .`.
 
 ### `go install`
@@ -483,7 +490,7 @@ go install github.com/phedders/wire/cmd/wire@latest
 git clone https://github.com/phedders/wire.git
 cd wire
 make build                         # -> bin/wire (static, stripped)
-make packages VERSION=1.6.0        # -> dist/ static binary, deb, rpm, AppImage, checksums
+make packages VERSION=1.7.0        # -> dist/ static binary, deb, rpm, AppImage, checksums
 ./bin/wire version
 ```
 
@@ -537,7 +544,7 @@ wire web --no-commands                  # same web UI as a subcommand
 
 ```sh
 $ wire version
-wire 1.6.0 (format 1)
+wire 1.7.0 (format 1)
 ```
 
 ## Selectors at a glance

@@ -107,7 +107,7 @@ func groupColorHex(group string) string {
 
 func statusColor(status string) color.NRGBA {
 	switch status {
-	case "up", "active", "loaded", "running", "listen", "established", "connected", "open":
+	case "up", "active", "loaded", "running", "listen", "established", "connected", "open", "installed":
 		return pal.Success
 	case "down", "inactive", "unbound", "error", "zombie", "dead":
 		return pal.Danger
@@ -198,6 +198,8 @@ func kindCode(kind string) string {
 		return "BT"
 	case "module":
 		return "MOD"
+	case "package":
+		return "PKG"
 	case "service":
 		return "SVC"
 	case "process":
@@ -322,6 +324,8 @@ func kindTitle(kind string) string {
 		return "Bluetooth device"
 	case "module":
 		return "kernel module"
+	case "package":
+		return "OS package"
 	case "service":
 		return "systemd service"
 	case "process":

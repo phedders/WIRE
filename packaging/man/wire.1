@@ -1,5 +1,5 @@
 .\" WIRE manual page
-.TH WIRE 1 "December 2026" "WIRE 1.6.0" "User Commands"
+.TH WIRE 1 "December 2026" "WIRE 1.7.0" "User Commands"
 .SH NAME
 wire \- Whole-system Inventory & Relationship Explorer
 .SH SYNOPSIS
@@ -439,7 +439,7 @@ accepts
 and
 .BR \-\-commit .
 It requires at least a 70x16 terminal.  View tabs are cycled with Tab/Shift+Tab
-or digits 1\-9 and 0; Services and Procs follow Boot.  The v key opens a view
+or digits 1\-9 and 0; Services, Procs, Virt, Sockets, FDs and Packages follow Boot.  The v key opens a view
 menu to jump to any view.  Common keys:
 .BR u / d
 walk upstream/downstream,
@@ -616,14 +616,29 @@ group, and chips are suspended while isolation is active.
 .B wire \-\-format git \-\-git\-dir REPO
 or
 .B wire export \-\-formats git \-\-dir REPO
-commits the current system snapshot on the repository's current branch.  A
-missing or empty directory is initialised as a Git repository on
+commits the current system snapshot on the repository's current branch or on
+.BR \-\-git\-branch " BRANCH"
+(config
+.BR git_branch ;
+the special value
+.B HOSTNAME
+uses the system FQDN).  New branches are created from the current
+.B HEAD
+and checked out; existing target branches are checked out.  A missing or empty
+directory is initialised as a Git repository on
 .BR main .
 Existing commits and unrelated tracked files are preserved; bare repositories
-are supported.  WIRE uses the local
+are supported.  GUI/TUI branch comparison (also shortcut
+.BR C )
+.B \-\-compare
+together with
+.B \-\-git
+lists branches, allows selecting two, and opens the highlighted snapshot diff
+overlay.  WIRE uses the local
 .B git
-executable and never pushes or fetches.  A detached HEAD is rejected, and a
-non-bare repository with staged changes is not modified.
+executable and never pushes or fetches.  A detached HEAD is rejected (unless an
+explicit target branch is given), and a non-bare repository with staged changes
+is not modified.
 .PP
 Use
 .BI "\-\-git\-exclude " LIST
@@ -645,8 +660,8 @@ warnings, sources, summary and a subsystem index.
 .TP
 .B subsystems/<group>.json
 one JSON object per non-empty subsystem (hardware, boot, services, processes,
-storage, network, tty, filesystem, audio, modules, naming) with its nodes and
-edges.  Each edge is stored once under its upstream node's group.
+storage, network, tty, filesystem, audio, modules, packages, naming) with its
+nodes and edges.  Each edge is stored once under its upstream node's group.
 .TP
 .B extras/manifest.json
 command metadata captured by

@@ -273,6 +273,7 @@ What is covered:
 | `internal/collect/processes_test.go` | Rooted `/proc` process tree parsing (status/comm/cmdline/cgroup), user lookup, state/cgroup helpers, process-tree edges and service -> root-process links via cgroup/ControlGroup/MainPID with `process_count` |
 | `internal/collect/filesystems_usage_test.go`, `internal/render/usage_test.go` | `statfs` mount disk/inode usage attrs, mounted-fs subtitle/attrs integration and text mounts usage columns |
 | `internal/collect/fds_test.go` | Rooted `/proc/<pid>/fd` open-file collection, sizes/types, deleted markers, mountpoint/filesystem/device attrs and process/mount/fs/device edges |
+| `internal/collect/packages_test.go`, `internal/render/packages_test.go`, `internal/packages/packages_test.go`, `internal/gui/package_test.go`, `internal/tui/package_test.go` | OS package parsers (dpkg/opkg control stanzas, apk installed DB, pacman desc/files, rpm query, snap list/yaml, desktop Exec AppImage metadata), rooted dpkg/apk/pacman/snap/AppImage and language-package (pip/cargo/npm/gem/composer) collection attrs/status/size/IDs, contents/dependency/provides/base-snap/language dependency edges, AppImage dedupe, hosting-mount resolution and clickable package contents/dependency inspector rows in GUI/TUI/Web + text section rendering |
 | `internal/modbridge/modbridge_test.go`, `internal/gui/modbridge_test.go` | Hidden-module bridge path building/activation, GUI display edges and inspector upstream hardware fallback when Modules is off; Web bridge asset wiring test |
 | `internal/tui/firstuse_test.go`, `internal/gui/firstuse_test.go`, Web asset test | Missing-settings first-use detection, reset behavior, TUI/GUI first-use help overlays and Web first-use modal wiring |
 | `internal/filter/filter_test.go` | Whitelist/blacklist matching, case-insensitive values, missing-field semantics, add/dedupe/remove/toggle/signature helpers |
@@ -283,9 +284,9 @@ What is covered:
 | `internal/fds/fds_test.go` | FD aggregation for process/service/container traversal and summary formatting |
 | `internal/collect/sockets_test.go` | Rooted `/proc/net/{tcp,tcp6,udp,raw,unix,netlink,packet}` parsing, address/state helpers, `/proc/<pid>/fd` socket-owner edges, systemd `.socket` unit matching and process attributes |
 | `internal/collect/virtualization_test.go` | Fake-helper libvirt `virsh` XML/state parsing, VM process/disk/netdev links, Docker/Podman/Incus/LXD/LXC JSON/table container parsing, cgroup process roots, runtime network links, `--no-commands` skipping and parser helpers |
-| `internal/gitstore/gitstore_test.go` | Encode/round-trip of manifest + subsystem JSON, cross-group edge ownership, git commit history and revision loading, worktree cleanliness, preservation of unrelated files, bare repos, staged-change rejection, invalid/non-WIRE commits; `extras_test.go` covers extras commit/load/removal; `exclude_test.go` covers `--git-exclude` aliases/errors, filtering/dropped edges, manifest excluded list, stale file removal and re-inclusion; `config_test.go` covers volatile defaults, include/exclude/defaults semantics, global config path and repo worktree/HEAD config loading |
+| `internal/gitstore/gitstore_test.go` | Encode/round-trip of manifest + subsystem JSON, cross-group edge ownership, git commit history and revision loading, worktree cleanliness, preservation of unrelated files, bare repos, staged-change rejection, invalid/non-WIRE commits; `extras_test.go` covers extras commit/load/removal; `exclude_test.go` covers `--git-exclude` aliases/errors, filtering/dropped edges, manifest excluded list, stale file removal and re-inclusion; `config_test.go` covers volatile defaults, include/exclude/defaults semantics, `git_dir`/`git_branch` fields, global config path and repo worktree/HEAD config loading; `branch_test.go` covers explicit branch commits/creation/checkout (non-bare/bare), HOSTNAME FQDN resolution, invalid branch rejection, branch switching and ListBranches |
 | `internal/diff/diff_test.go` | Node/edge added/removed/changed detection, attribute and multi-line fields, edge kind changes, rank ignored, group counts, nil/identical graphs |
-| `internal/extras/extras_test.go` | Command-list file/directory parsing, format detection (JSON/Markdown/YAML/TOML/text), shell execution/errors/timeouts/process-group kill, manifest build/validation |
+| `internal/extras/extras_test.go` | Command-list file/directory parsing, format detection (JSON/Markdown/YAML/TOML/text), command-name ID sanitising/uniqueness, shell execution/errors/timeouts/process-group kill, manifest build/validation |
 | `internal/logs/logs_test.go` | Service/socket target detection, syslog term derivation, fake journalctl output/args, syslog relevance filtering/headers/missing files |
 | `internal/tui/refs_test.go`, `internal/gui/refs_test.go` | Clickable attribute references in TUI detail pane and GUI inspector (systemd unit parent PID/unit and FD mountpoint/device/filesystem click-through, tooltips) |
 | `internal/tui/fds_test.go`, `internal/gui/fds_test.go`, `internal/web/fds_test.go` | Clickable open-FD sections/details in TUI detail pane, GUI inspector and Web assets/group metadata |
@@ -293,7 +294,8 @@ What is covered:
 | `internal/pager/pager_test.go` | Pager mode resolution (auto/TTY/PAGER/glow/less/more/always/never/custom), Markdown glow preference, direct fallback and explicit pager piping |
 | `internal/render/diff_test.go` | Diff text sections/multi-line values/colors, JSON schema, DOT/Mermaid classes/context and edge styles |
 | `cmd/wire/cmd_diff_test.go` | `wire diff` JSON/text/DOT/Mermaid end-to-end with a temp history repo, ranges, and error exit codes |
-| `cmd/wire/cmd_exclude_test.go`, `cmd/wire/cmd_config_test.go` | `--git-exclude` via `wire --format git` and `wire export --formats git`, default volatile exclusions, global/repo config precedence and preservation, empty override, invalid/non-git usage errors |
+| `cmd/wire/cmd_compare_test.go`, `internal/gui/compare_test.go`, `internal/tui/compare_test.go` | `--compare` validation, GUI/TUI branch picker filtering/base selection/two-branch diff overlay, branch labels/status and highlighted added/removed/changed snapshot differences |
+| `cmd/wire/cmd_exclude_test.go`, `cmd/wire/cmd_config_test.go` | `--git-exclude` via `wire --format git` and `wire export --formats git`, default volatile exclusions, global/repo config precedence and preservation, `git_dir` default/override with `~` expansion, `git_branch`/`--git-branch`/HOSTNAME and invalid branch errors, empty override, invalid/non-git usage errors |
 | `cmd/wire/cmd_pager_test.go` | `--pager` with `--output` bypass, `--format git` rejection, `--pager=false` acceptance |
 | `cmd/wire/cmd_web_test.go` | `--web[=PORT]` optional port parsing, usage text, incompatible-flag errors, `wire web` validation and missing Git repo errors |
 | `internal/web/web_test.go` | Random password format/uniqueness, password normalisation, login/session/logout and cookie flags, auth-protected `/api/*`, graph/meta/report/export responses, CSP/security headers, Host-header rejection, `--no-aliases`, random and fixed port binding, `WIRE_NO_BROWSER`/`BROWSER` handling |
@@ -826,7 +828,7 @@ Notes:
 - `WIRE_SNAPSHOT_GROUPS` also accepts `boot` (or `bios`/`firmware`), `svc`,
   `procs`/`pids`/`processes`, `mods` and `aliases`. The Boot group is on by
   default along with Hardware, Storage, Network, TTY, Filesystems and Audio;
-  Services, Processes, Modules and Aliases remain off by default.
+  Services, Processes, Modules, Packages and Aliases remain off by default.
 - `gui-boot.png` is generated on a non-root host so it shows the `limited` DMI
   status and sudo/root notice. On a root host dmidecode succeeds and the nodes
   show `active` with full fields instead; the Boot table/graph still matches.
@@ -903,14 +905,14 @@ from the official `AppImage/appimagetool` continuous release when no
 `APPIMAGETOOL=/path/to/appimagetool`.
 
 ```sh
-make packages VERSION=1.6.0 GOARCH=amd64
-make packages VERSION=1.6.0 GOARCH=arm64   # cross/native; package metadata uses
+make packages VERSION=1.7.0 GOARCH=amd64
+make packages VERSION=1.7.0 GOARCH=arm64   # cross/native; package metadata uses
                                             # arm64/aarch64/armhf mappings
-make deb VERSION=1.6.0
-make rpm VERSION=1.6.0
-make appimage VERSION=1.6.0
+make deb VERSION=1.7.0
+make rpm VERSION=1.7.0
+make appimage VERSION=1.7.0
 make checksums
-make smoke-packages VERSION=1.6.0 GOARCH=amd64   # build + smoke-test dist/
+make smoke-packages VERSION=1.7.0 GOARCH=amd64   # build + smoke-test dist/
 make clean-dist
 ```
 
@@ -926,7 +928,7 @@ directory, so the same script works locally.
 
 `make build` injects `Version` with
 `-ldflags "-X wire/internal/model.Version=$(VERSION)"`; the default `VERSION` is
-`1.6.0`. Outputs go to `dist/`:
+`1.7.0`. Outputs go to `dist/`:
 
 | Target | Output |
 |---|---|
@@ -980,8 +982,8 @@ RPM repositories under `rpm/x86_64/` and `rpm/aarch64/`. It also writes
 - **Local test** (needs `dpkg-dev`, `apt-utils` and `createrepo-c`):
 
   ```sh
-  make deb rpm VERSION=1.6.0 GOARCH=amd64 DIST=/tmp/wire-incoming
-  VERSION=1.6.0 GITHUB_REPOSITORY=phedders/WIRE \
+  make deb rpm VERSION=1.7.0 GOARCH=amd64 DIST=/tmp/wire-incoming
+  VERSION=1.7.0 GITHUB_REPOSITORY=phedders/WIRE \
     bash packaging/repo/build-package-repo.sh /tmp/wire-incoming /tmp/wire-site
   python3 -m http.server 8099 --directory /tmp/wire-site
   ```
@@ -1011,8 +1013,8 @@ license into `debian:bookworm-slim` with `ca-certificates`, `git`, `less`,
 `man-db` and system Git `safe.directory=*`. The image entrypoint is
 `/usr/bin/wire` with default `help`.
 
-Local build: `make container VERSION=1.6.0` (or
-`docker build --build-arg VERSION=1.6.0 -t wire:local .`). Test with
+Local build: `make container VERSION=1.7.0` (or
+`docker build --build-arg VERSION=1.7.0 -t wire:local .`). Test with
 `docker run --rm wire:local version` and
 `docker run --rm -v "$PWD/history:/history" wire:local --git /history version`.
 
@@ -1065,8 +1067,8 @@ To cut a release:
 
 ```sh
 go test -count=1 ./... && go vet ./...
-git add -A && git commit -m "release: v1.6.0"
-git tag -a v1.6.0 -m "WIRE 1.6.0"
+git add -A && git commit -m "release: v1.7.0"
+git tag -a v1.7.0 -m "WIRE 1.7.0"
 git push origin main --tags
 ```
 

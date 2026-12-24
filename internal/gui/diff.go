@@ -51,6 +51,10 @@ func (u *UI) openDiff(base, target string) {
 		u.status = "Diff: " + err.Error()
 		return
 	}
+	u.openDiffLoaded(fromLoaded, toLoaded)
+}
+
+func (u *UI) openDiffLoaded(fromLoaded, toLoaded *gitstore.Loaded) {
 	rep := diff.Compare(guiDiffSnapshotMeta(fromLoaded), guiDiffSnapshotMeta(toLoaded), fromLoaded.Graph, toLoaded.Graph)
 	u.diffReport = &rep
 	u.diffOpen = true
@@ -59,6 +63,7 @@ func (u *UI) openDiff(base, target string) {
 	u.diffVisible = 0
 	u.diffLines = nil
 	u.diffWidth = 0
+	u.compareOpen = false
 	u.historyOpen = false
 	u.historyDiffPick = false
 	u.extrasOpen = false

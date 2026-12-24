@@ -12,6 +12,7 @@ import (
 	"wire/internal/layout"
 	"wire/internal/logs"
 	"wire/internal/model"
+	"wire/internal/packages"
 	"wire/internal/refs"
 	"wire/internal/viewlimit"
 )
@@ -51,6 +52,9 @@ func (u *UI) Render() *image.RGBA {
 	}
 	if u.filterEditorOpen {
 		u.drawFilterEditor(c)
+	}
+	if u.compareOpen {
+		u.drawCompare(c)
 	}
 	if u.historyOpen {
 		u.drawHistory(c)
@@ -1098,6 +1102,7 @@ func (u *UI) drawToolbar(c *canvas) {
 		{"FS", model.GroupFilesystem},
 		{"Audio", model.GroupAudio},
 		{"Mods", model.GroupModules},
+		{"Pkgs", model.GroupPackages},
 		{"Aliases", model.GroupNaming},
 	}
 	const chipPx = 11
@@ -1667,6 +1672,8 @@ const (
 	inspHeading
 	inspNeighbor
 	inspOpenFD
+	inspPkgDep
+	inspPkgContent
 	inspNote
 	inspDivider
 )
@@ -2006,6 +2013,79 @@ func (u *UI) drawInspector(c *canvas) {
 			}
 			tip.body += "Click to explore size, location and filesystem/device dependencies."
 			u.addHit(hr, actJump, it.nodeID, 0, tip)
+		case inspPkgDep:
+			rowTop := math.Max(top, scrollTop)
+			rowBot := math.Min(top+it.height, scrollTop+viewH)
+			if rowBot-rowTop < 8 || it.node == nil {
+				continue
+			}
+			dep := it.node
+			rr := rect{x0 - 4, top + 1, w + 8, it.height - 3}
+			hov := u.hoveredHit(actJump, it.nodeID, 0) || u.hovered == it.nodeID
+			gcDep := groupColor(dep.Group)
+			if hov {
+				c.roundRect(rr.X, rr.Y, rr.W, rr.H, 7, pal.Card, 1)
+				c.roundRectStroke(rr.X, rr.Y, rr.W, rr.H, 7, 1.0, gcDep, 0.8)
+			}
+			ts := 22.0
+			tx, tyy := x0, top+8
+			c.roundRect(tx, tyy, ts, ts, 5, mix(pal.BgPanel, gcDep, 0.22), 1)
+			c.roundRectStroke(tx, tyy, ts, ts, 5, 1.0, mix(pal.BgPanel, gcDep, 0.8), 0.95)
+			cd := kindCode(dep.Kind)
+			cp := 7
+			if len(cd) >= 3 {
+				cp = 6
+			}
+			ccw := u.fonts.measure(fontBold, cp, cd)
+			c.text(fontBold, cp, cd, tx+(ts-float64(ccw))/2, tyy+ts/2+2.6, mix(gcDep, pal.White, 0.35), 1)
+			labelX := x0 + ts + 9
+			c.text(fontBold, 12, u.fonts.fit(fontBold, 12, dep.Label, int(x1-labelX-18)), labelX, top+19, pal.Text, 1)
+			c.text(fontRegular, 9, u.fonts.fit(fontRegular, 9, dep.Subtitle, int(x1-labelX-18)), labelX, top+32, pal.TextMuted, 0.95)
+			c.arrow(pt{x1 - 8, top + it.height/2 - 1}, 1, 0, 6, pal.TextDim, 0.9)
+			hr := rect{rr.X, rowTop, rr.W, rowBot - rowTop}
+			tip := u.nodeTooltip(dep)
+			if tip.body != "" {
+				tip.body += "\n"
+			}
+			tip.body += "Click to jump to dependency package."
+			u.addHit(hr, actJump, it.nodeID, 0, tip)
+		case inspPkgContent:
+			rowTop := math.Max(top, scrollTop)
+			rowBot := math.Min(top+it.height, scrollTop+viewH)
+			if rowBot-rowTop < 8 {
+				continue
+			}
+			rr := rect{x0 - 4, top, w + 8, it.height - 1}
+			hov := it.nodeID != "" && (u.hoveredHit(actJump, it.nodeID, 0) || u.hovered == it.nodeID)
+			if hov {
+				c.roundRect(rr.X, rr.Y, rr.W, rr.H, 6, pal.Card, 1)
+				c.roundRectStroke(rr.X, rr.Y, rr.W, rr.H, 6, 1.0, groupColor(model.GroupPackages), 0.8)
+			}
+			suffix := ""
+			tipBody := fmt.Sprintf("Package content path: %s", it.key)
+			if it.node != nil {
+				suffix = "  →  " + it.node.Label
+				tipBody += fmt.Sprintf("\nHosted on mount %s (%s) · click to inspect.", it.node.Label, it.node.ID)
+			}
+			pathCol := pal.TextMuted
+			if it.nodeID != "" {
+				pathCol = hex("#7dd3fc")
+			}
+			avail := int(x1 - x0 - 10 - float64(u.fonts.measure(fontRegular, 9, suffix)))
+			if avail < 20 {
+				avail = 20
+			}
+			c.text(fontRegular, 10, u.fonts.fit(fontRegular, 10, it.key, avail), x0+4, top+19, pathCol, 1)
+			if suffix != "" {
+				cw := u.fonts.measure(fontRegular, 9, suffix)
+				c.text(fontRegular, 9, suffix, x1-float64(cw), top+19, pal.TextDim, 1)
+			}
+			hr := rect{rr.X, rowTop, rr.W, rowBot - rowTop}
+			if it.nodeID != "" {
+				u.addHit(hr, actJump, it.nodeID, 0, tooltip{title: "Package content", body: tipBody})
+			} else {
+				u.addHit(hr, actNone, "", 0, tooltip{title: "Package content", body: tipBody})
+			}
 		}
 	}
 	// Scrollbar.
@@ -2209,6 +2289,9 @@ func (u *UI) buildInspectorItems(n *model.Node, w int) []inspItem {
 		if v == "" {
 			continue
 		}
+		if n.Kind == "package" && (k == "contents" || k == "depends") {
+			continue
+		}
 		var lines []string
 		if strings.Contains(v, "\n") {
 			for _, part := range strings.Split(v, "\n") {
@@ -2234,6 +2317,36 @@ func (u *UI) buildInspectorItems(n *model.Node, w int) []inspItem {
 			item.linkID = target.ID
 		}
 		items = append(items, item)
+	}
+	if n.Kind == "package" {
+		if deps := packages.Dependencies(u.g, n); len(deps) > 0 {
+			items = append(items, inspItem{typ: inspDivider, height: 10})
+			items = append(items, inspItem{typ: inspHeading, key: fmt.Sprintf("PACKAGE DEPENDENCIES (%d)", len(deps)), note: "click to inspect package", height: 32})
+			for _, dep := range deps {
+				items = append(items, inspItem{typ: inspPkgDep, node: dep, nodeID: dep.ID, height: 40})
+			}
+		}
+		if contents := packages.ContentsForNode(u.g, n); len(contents) > 0 {
+			total := packages.ContentsCount(n)
+			if total < len(contents) {
+				total = len(contents)
+			}
+			note := "click to inspect hosting mount"
+			if packages.ContentsTruncated(n) {
+				note = fmt.Sprintf("showing %d of %d · click to inspect hosting mount", len(contents), total)
+			}
+			items = append(items, inspItem{typ: inspDivider, height: 10})
+			items = append(items, inspItem{typ: inspHeading, key: fmt.Sprintf("PACKAGE CONTENTS (%d)", total), note: note, height: 32})
+			for _, c := range contents {
+				var target *model.Node
+				linkID := ""
+				if c.Target != nil {
+					target = c.Target
+					linkID = c.Target.ID
+				}
+				items = append(items, inspItem{typ: inspPkgContent, key: c.Path, value: c.Path, node: target, nodeID: linkID, height: 30})
+			}
+		}
 	}
 	if openFDs := fds.ForNode(u.g, n); len(openFDs) > 0 {
 		items = append(items, inspItem{typ: inspDivider, height: 10})
@@ -2637,7 +2750,7 @@ func (u *UI) drawHelp(c *canvas) {
 			"Solid lines = data / logical flows.   Dashed pink lines = informational alias flows (alias → target).",
 			"HW = PCI/USB/DRM/input/chardevs · Boot = BIOS/UEFI, system/board/chassis, EFI entries, GRUB/systemd-boot, kernels.",
 			"Storage = disks, partitions, LVM, DM, MD · Net = interfaces, IPs, routes · TTY = serial, consoles, PTYs.",
-			"FS = filesystems, mounts, swaps · Audio = ALSA, PipeWire, PulseAudio, JACK · Services = systemd units · Procs = running processes (PID tree, service links) · Mods = driver modules (PCI→MOD→ALSA) · Aliases = names (only visible targets, or all in Aliases-only view).",
+			"FS = filesystems, mounts, swaps · Audio = ALSA, PipeWire, PulseAudio, JACK · Services = systemd units · Procs = running processes (PID tree, service links) · Mods = driver modules (PCI→MOD→ALSA) · Pkgs = installed OS packages (dpkg/rpm/apk/pacman) · Aliases = names (only visible targets, or all in Aliases-only view).",
 		}},
 		{"TIPS", pal.Warning, []string{
 			"Drag the inspector ISOLATION slider: Off → Related (full closure) → Direct (direct links) → Deps (backing data chain: filesystem, devices, buses, modules — module links stay logical→driver→hardware even in MOD→HW; no parent mounts, submounts or aliases) → Only selected. i toggles Off ↔ last stop; Esc turns isolation off. Group chips pause while isolated.",
@@ -2651,6 +2764,7 @@ func (u *UI) drawHelp(c *canvas) {
 			"Journal / syslog: select a systemd service or socket and press J (or the Journal header button) to open its journalctl output, or S (Syslog button) to scan syslog for relevant lines in a scrollable pager (↑↓/PgUp/PgDn/Home/End, Esc closes; J/S switch source).",
 			"View selector: click the Views header button or press v to jump to a single group view (Storage, Net, HW, Sockets, FDs, Services, Procs, Virt, ...) or All; use ↑↓/j/k, Home/End, PgUp/PgDn, Enter, and Esc/v.",
 			"Dynamic node budget: large views automatically show a fair 120-object slice (selected, search matches and direct neighbours first). Press n or click +120 on the canvas banner to expand, N (or All) to show everything, and N/Auto to restore the automatic limit.",
+			"OS packages: enable the Packages chip/view or --sections packages to list installed dpkg/opkg, rpm, apk and pacman packages (name, version, arch, manager, installed size, description, maintainer/source).",
 			"Open file descriptors: process, service, scope and container inspectors list open file descriptors (regular files, directories, devices); click a row (or use TUI detail click) to explore its size, location, mountpoint, filesystem and backing device and their upstream dependencies.",
 			"Clickable attributes: attribute values that reference another object (parent PID, systemd unit, device/path/mountpoint, module, target, unit lists, ...) are highlighted and clickable in the GUI/Web/TUI info panes to jump to that object.",
 			"Field filters: right-click an attribute row and choose Whitelist or Blacklist; whitelist shows only objects whose field equals that value, blacklist hides matching objects. The Filters header button or F opens the filter editor (toggle mode, remove, clear all).",
@@ -2661,11 +2775,11 @@ func (u *UI) drawHelp(c *canvas) {
 	if u.helpFirstUse {
 		blocks = append([]block{{
 			"FIRST USE — NEW WAYS TO EXPLORE", pal.Warning, []string{
-				"Views (button or v): open the view selector and jump straight to one group view/system (Storage, Net, Audio, Sockets, FDs, Services, Procs, Virt, ...) or All with object counts; ↑↓/j/k, PgUp/PgDn, Home/End, Enter, Esc/v.",
+				"Views (button or v): open the view selector and jump straight to one group view/system (Storage, Net, Audio, Sockets, FDs, Packages, Services, Procs, Virt, ...) or All with object counts; ↑↓/j/k, PgUp/PgDn, Home/End, Enter, Esc/v.",
 				"Filters (button or F): right-click any inspector attribute row (or TUI list row) → Whitelist field = value (show only matches) or Blacklist field = value (hide matches). Filter editor toggles whitelist/blacklist, removes rows and has Clear all.",
 				"Clickable inspector: attributes that reference another object (Parent PID, Systemd unit, device/path/mount/module) jump to it; OPEN FILE DESCRIPTORS rows are clickable too; right-click objects for actions.",
 				"More shortcuts: / search · f flow lens · i isolate · l Linked · s subsystem tree · m driver priority · n/N expand or toggle the node limit · J journal · S syslog · x extra data · h history · D diff · r rescan · e/E export · ? this help · q quit.",
-				"New views/enrichment: Sockets and FDs tabs, Virt (libvirt VMs + Docker/Podman/Incus/LXD/LXC), systemd sockets/timers/etc, mount disk+inode usage, and hidden-module bridges when Modules is off.",
+				"New views/enrichment: Sockets, FDs and Packages tabs, Virt (libvirt VMs + Docker/Podman/Incus/LXD/LXC), systemd sockets/timers/etc, dpkg/rpm/apk/pacman package inventory, mount disk+inode usage, and hidden-module bridges when Modules is off.",
 			},
 		}}, blocks...)
 	}

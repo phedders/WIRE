@@ -58,7 +58,10 @@ COMMON FLAGS
                           $PAGER/less -R/more (only on a terminal); also glow,
                           less, more, always, never, or a custom command
                           (e.g. --pager="less -RFX"); not with --output FILE
-  --git-dir DIR           destination Git repo for --format git (or --output DIR)
+  --git-dir DIR           destination Git repo for --format git (or --output DIR;
+                          default git_dir from ~/.config/wire/git.json)
+  --git-branch BRANCH     branch to commit into (default current branch; use
+                          HOSTNAME for the system FQDN)
   --extra-commands PATH   file or directory of command-list files to run and
                           save with the git commit (one shell command per line;
                           blank lines and # comments ignored)
@@ -74,8 +77,8 @@ COMMON FLAGS
   --color MODE            auto | always | never             (default auto)
   --no-aliases            hide alias index and alias lines in text reports
   --sections LIST         comma-separated text sections: boot,storage,network,
-                          tty,audio,filesystems,dm,modules,services,processes,
-                          virtualization,sockets,openfiles,aliases
+                          tty,audio,filesystems,dm,modules,packages,services,
+                          processes,virtualization,sockets,openfiles,aliases
   --width N               wrap width for text reports (default 110)
   --root DIR              inspect an alternate filesystem root (testing)
   --no-commands           do not run optional helpers (pw-dump, pactl, ip, ...)
@@ -84,8 +87,10 @@ COMMON FLAGS
   --timeout SECONDS       timeout for optional helper commands (default 4)
 
 EXPORT FLAGS
-  --dir DIR               output directory (default wire-export); the Git repo
-                          directory when exporting only the git format
+  --dir DIR               output directory (default wire-export; git format
+                          uses configured git_dir when available)
+  --git-branch BRANCH     git format: branch to commit into (default current;
+                          HOSTNAME = system FQDN)
   --prefix NAME           file prefix (default wire)
   --formats LIST          text,json,dot,mermaid,git (default all four; git must
                           be selected alone)
@@ -294,6 +299,63 @@ func resolveGitExclusions(repo, cliValue string, cliSet bool) ([]string, error) 
 	return gitstore.ResolveExclusions(global, repoCfg)
 }
 
+// expandConfigPath expands a leading ~ or ~/ in a config path.
+func expandConfigPath(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	if path == "~" || strings.HasPrefix(path, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if path == "~" {
+				return home
+			}
+			return filepath.Join(home, path[2:])
+		}
+	}
+	return path
+}
+
+// configuredGitDir returns the optional global default history repository
+// path (git_dir in ~/.config/wire/git.json), expanded for a leading ~.
+func configuredGitDir() (string, error) {
+	cfg, _, err := gitstore.LoadGlobalConfig()
+	if err != nil {
+		return "", err
+	}
+	return expandConfigPath(cfg.GitDir), nil
+}
+
+// resolveGitBranch applies CLI > repo config > global config for the branch to
+// commit into. An empty result means use the repository's current branch.
+func resolveGitBranch(repo, cliValue string, cliSet bool) (string, error) {
+	if cliSet {
+		branch := strings.TrimSpace(cliValue)
+		if branch != "" && !strings.EqualFold(branch, "HOSTNAME") {
+			if err := gitstore.ValidateBranchName(branch); err != nil {
+				return "", err
+			}
+		}
+		return branch, nil
+	}
+	global, _, err := gitstore.LoadGlobalConfig()
+	if err != nil {
+		return "", err
+	}
+	repoCfg, _, err := gitstore.LoadRepoConfig(repo)
+	if err != nil {
+		return "", err
+	}
+	cfg := gitstore.MergeConfig(global, repoCfg)
+	branch := strings.TrimSpace(cfg.GitBranch)
+	if branch != "" && !strings.EqualFold(branch, "HOSTNAME") {
+		if err := gitstore.ValidateBranchName(branch); err != nil {
+			return "", err
+		}
+	}
+	return branch, nil
+}
+
 func gitWriteMessage(res gitstore.WriteResult) string {
 	msg := fmt.Sprintf("wrote git snapshot %s to %s (branch %s, %d files", res.Commit, res.Repo, res.Branch, res.Files)
 	if res.Extras > 0 {
@@ -419,7 +481,8 @@ func cmdReport(args []string) int {
 	fs.Var(pagerOpt, "pager", "page stdout with glow/less/$PAGER: --pager[=auto|glow|less|more|always|never|COMMAND]")
 	webOpt := &optionalPortFlag{}
 	fs.Var(webOpt, "web", "serve the web UI on 127.0.0.1:PORT and open a browser (bare --web picks a random port)")
-	gitDir := fs.String("git-dir", "", "destination git repository for --format git (or use --output)")
+	gitDir := fs.String("git-dir", "", "destination git repository for --format git (or use --output; default git_dir from config)")
+	gitBranch := fs.String("git-branch", "", "branch to commit into for --format git (default current branch; HOSTNAME uses the system FQDN)")
 	extraCommands := fs.String("extra-commands", "", "file or directory of shell command lists to run and save with --format git")
 	extraTimeout := fs.Int("extra-timeout", 30, "per-command timeout in seconds for --extra-commands")
 	gitExclude := fs.String("git-exclude", "", "comma-separated subsystems to omit from --format git snapshots (overrides config/defaults; e.g. processes,services)")
@@ -444,6 +507,7 @@ func cmdReport(args []string) int {
 		return 2
 	}
 	gitExcludeSet := flagWasSet(fs, "git-exclude")
+	gitBranchSet := flagWasSet(fs, "git-branch")
 	f := normalizeFormat(*format)
 	if f == "" {
 		fmt.Fprintf(os.Stderr, "wire: unknown format %q (want text, json, dot, mermaid or git)\n", *format)
@@ -474,6 +538,10 @@ func cmdReport(args []string) int {
 			fmt.Fprintln(os.Stderr, "wire: --git-dir is only used with --format git")
 			return 2
 		}
+		if strings.TrimSpace(*gitBranch) != "" {
+			fmt.Fprintln(os.Stderr, "wire: --git-branch is only used with --format git")
+			return 2
+		}
 		g, snap, err := loadWebGraph(*gitRepo, *gitCommit, *root, *noCommands, *flipModuleChain, *timeout)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "wire:", err)
@@ -487,11 +555,19 @@ func cmdReport(args []string) int {
 			return 2
 		}
 		dest := *gitDir
-		if dest == "" {
+		if dest == "" && *outPath != "" {
 			dest = *outPath
 		}
+		if dest == "" {
+			cfgDir, err := configuredGitDir()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "wire:", err)
+				return 2
+			}
+			dest = cfgDir
+		}
 		if dest == "" || dest == "-" {
-			fmt.Fprintln(os.Stderr, "wire: git format requires --git-dir DIR or --output DIR")
+			fmt.Fprintln(os.Stderr, "wire: git format requires --git-dir DIR, --output DIR or git_dir in ~/.config/wire/git.json")
 			return 2
 		}
 		g, err := loadGraph(*gitRepo, *gitCommit, *root, *noCommands, *flipModuleChain, *timeout)
@@ -504,12 +580,17 @@ func cmdReport(args []string) int {
 			fmt.Fprintln(os.Stderr, "wire:", err)
 			return 2
 		}
+		branch, err := resolveGitBranch(dest, *gitBranch, gitBranchSet)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "wire:", err)
+			return 2
+		}
 		extraData, err := collectExtraCommands(*extraCommands, *extraTimeout)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "wire:", err)
 			return 1
 		}
-		res, err := gitstore.WriteSnapshot(dest, g, gitstore.WriteOptions{Extras: extraData, ExcludeGroups: excludeGroups})
+		res, err := gitstore.WriteSnapshot(dest, g, gitstore.WriteOptions{Extras: extraData, ExcludeGroups: excludeGroups, Branch: branch})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "wire:", err)
 			return 1
@@ -523,6 +604,10 @@ func cmdReport(args []string) int {
 	}
 	if strings.TrimSpace(*gitExclude) != "" {
 		fmt.Fprintln(os.Stderr, "wire: --git-exclude is only used with --format git")
+		return 2
+	}
+	if strings.TrimSpace(*gitBranch) != "" {
+		fmt.Fprintln(os.Stderr, "wire: --git-branch is only used with --format git")
 		return 2
 	}
 	g, err := loadGraph(*gitRepo, *gitCommit, *root, *noCommands, *flipModuleChain, *timeout)
@@ -561,7 +646,8 @@ func cmdExport(args []string) int {
 		fmt.Fprintf(os.Stderr, "Usage: wire export [flags] [DIR]\n\nFlags:\n")
 		fs.PrintDefaults()
 	}
-	dir := fs.String("dir", "wire-export", "output directory")
+	dir := fs.String("dir", "wire-export", "output directory (git format defaults to configured git_dir when set)")
+	gitBranch := fs.String("git-branch", "", "branch to commit into for git format (default current branch; HOSTNAME uses system FQDN)")
 	prefix := fs.String("prefix", "wire", "output filename prefix")
 	formats := fs.String("formats", "text,json,dot,mermaid", "comma-separated formats to export (text,json,dot,mermaid,git)")
 	extraCommands := fs.String("extra-commands", "", "file or directory of shell command lists to run and save with the git format")
@@ -583,14 +669,17 @@ func cmdExport(args []string) int {
 		return 2
 	}
 	outDir := *dir
+	dirExplicit := flagWasSet(fs, "dir")
 	if fs.NArg() > 0 {
 		outDir = fs.Arg(0)
+		dirExplicit = true
 	}
 	if fs.NArg() > 1 {
 		fmt.Fprintln(os.Stderr, "wire export: too many arguments")
 		return 2
 	}
 	gitExcludeSet := flagWasSet(fs, "git-exclude")
+	gitBranchSet := flagWasSet(fs, "git-branch")
 	want := map[string]bool{}
 	for _, f := range strings.Split(*formats, ",") {
 		f = normalizeFormat(f)
@@ -610,7 +699,22 @@ func cmdExport(args []string) int {
 			fmt.Fprintln(os.Stderr, "wire export: git format must be exported alone")
 			return 2
 		}
+		if !dirExplicit {
+			cfgDir, err := configuredGitDir()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "wire export:", err)
+				return 2
+			}
+			if cfgDir != "" {
+				outDir = cfgDir
+			}
+		}
 		excludeGroups, err := resolveGitExclusions(outDir, *gitExclude, gitExcludeSet)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "wire export:", err)
+			return 2
+		}
+		branch, err := resolveGitBranch(outDir, *gitBranch, gitBranchSet)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "wire export:", err)
 			return 2
@@ -620,7 +724,7 @@ func cmdExport(args []string) int {
 			fmt.Fprintln(os.Stderr, "wire export:", err)
 			return 1
 		}
-		res, err := gitstore.WriteSnapshot(outDir, g, gitstore.WriteOptions{Extras: extraData, ExcludeGroups: excludeGroups})
+		res, err := gitstore.WriteSnapshot(outDir, g, gitstore.WriteOptions{Extras: extraData, ExcludeGroups: excludeGroups, Branch: branch})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "wire export:", err)
 			return 1
@@ -634,6 +738,10 @@ func cmdExport(args []string) int {
 	}
 	if strings.TrimSpace(*gitExclude) != "" {
 		fmt.Fprintln(os.Stderr, "wire export: --git-exclude is only used with the git format")
+		return 2
+	}
+	if strings.TrimSpace(*gitBranch) != "" {
+		fmt.Fprintln(os.Stderr, "wire export: --git-branch is only used with the git format")
 		return 2
 	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {

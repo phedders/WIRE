@@ -7,9 +7,11 @@ package gitstore
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,6 +77,12 @@ type Commit struct {
 	Subject string    `json:"subject"`
 }
 
+// Branch describes one local branch and its tip commit.
+type Branch struct {
+	Name   string
+	Commit Commit
+}
+
 // Loaded is a snapshot read from a Git commit.
 type Loaded struct {
 	Graph          *model.Graph
@@ -100,6 +108,9 @@ type WriteOptions struct {
 	// ExcludeGroups lists subsystem groups to omit from the commit (for example
 	// volatile processes/services lists).
 	ExcludeGroups []string
+	// Branch selects the branch to commit into (default: the current branch).
+	// The special value "HOSTNAME" (case-insensitive) uses the system FQDN.
+	Branch string
 }
 
 // WriteResult describes a successfully written snapshot commit.
@@ -248,6 +259,7 @@ var groupAliases = map[string]string{
 	"filesystem": "filesystem", "filesystems": "filesystem", "fs": "filesystem",
 	"audio":   "audio",
 	"modules": "modules", "module": "modules", "mods": "modules",
+	"packages": "packages", "package": "packages", "pkg": "packages", "pkgs": "packages", "dpkg": "packages", "rpm": "packages", "apk": "packages", "pacman": "packages", "opkg": "packages",
 	"naming": "naming", "aliases": "naming", "alias": "naming",
 }
 
@@ -277,7 +289,7 @@ func ParseExcludeGroups(spec string) ([]string, error) {
 		set[grp] = true
 	}
 	if len(bad) > 0 {
-		return nil, fmt.Errorf("unknown subsystem(s) %s (want hardware, boot, services, processes, openfiles, virtualization, storage, network, sockets, tty, filesystem, audio, modules or naming)", strings.Join(bad, ", "))
+		return nil, fmt.Errorf("unknown subsystem(s) %s (want hardware, boot, services, processes, openfiles, virtualization, storage, network, sockets, tty, filesystem, audio, modules, packages or naming)", strings.Join(bad, ", "))
 	}
 	return orderedGroups(set), nil
 }
@@ -652,6 +664,79 @@ func writeFileAtomic(path string, data []byte) error {
 	return nil
 }
 
+// hostFQDN resolves the canonical fully-qualified hostname for branch naming.
+// It prefers the supplied hostname when it already contains a domain, otherwise
+// tries DNS canonical-name/address lookups with a short timeout and falls back
+// to the original hostname.
+func hostFQDN(fallback string) string {
+	name := strings.TrimSuffix(strings.TrimSpace(fallback), ".")
+	if name == "" {
+		name, _ = os.Hostname()
+		name = strings.TrimSuffix(strings.TrimSpace(name), ".")
+	}
+	if name == "" {
+		return ""
+	}
+	if strings.Contains(name, ".") {
+		return name
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if cname, err := net.DefaultResolver.LookupCNAME(ctx, name); err == nil {
+		cname = strings.TrimSuffix(strings.TrimSpace(cname), ".")
+		if cname != "" && strings.Contains(cname, ".") {
+			return cname
+		}
+	}
+	if addrs, err := net.DefaultResolver.LookupHost(ctx, name); err == nil {
+		for _, ip := range addrs {
+			if names, err := net.DefaultResolver.LookupAddr(ctx, ip); err == nil {
+				for _, n := range names {
+					n = strings.TrimSuffix(strings.TrimSpace(n), ".")
+					if n != "" && strings.Contains(n, ".") {
+						return n
+					}
+				}
+			}
+		}
+	}
+	return name
+}
+
+// ValidateBranchName checks that branch is a valid Git branch name.
+func ValidateBranchName(branch string) error {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return fmt.Errorf("empty git branch name")
+	}
+	if _, err := runGit("", nil, "check-ref-format", "--branch", branch); err != nil {
+		return fmt.Errorf("invalid git branch %q", branch)
+	}
+	return nil
+}
+
+func resolveWriteBranch(repo, requested string, g *model.Graph) (string, string, error) {
+	current, curErr := gitTrim(repo, "symbolic-ref", "--quiet", "--short", "HEAD")
+	requested = strings.TrimSpace(requested)
+	if requested == "" {
+		if curErr != nil || current == "" {
+			return "", current, fmt.Errorf("cannot write snapshot: repository %s has a detached HEAD (check out a branch first)", repo)
+		}
+		return current, current, nil
+	}
+	branch := requested
+	if strings.EqualFold(branch, "HOSTNAME") {
+		branch = hostFQDN(g.Hostname)
+		if branch == "" {
+			return "", current, fmt.Errorf("cannot resolve HOSTNAME for git branch")
+		}
+	}
+	if err := ValidateBranchName(branch); err != nil {
+		return "", current, err
+	}
+	return branch, current, nil
+}
+
 // WriteSnapshot creates a new commit containing the graph's subsystem files in
 // repo and advances the current branch. A missing/empty directory is
 // initialised as a new Git repository on branch main. Non-bare repositories
@@ -682,13 +767,20 @@ func WriteSnapshot(repo string, g *model.Graph, opts WriteOptions) (WriteResult,
 	if err != nil {
 		return WriteResult{}, err
 	}
-	branch, err := gitTrim(absRepo, "symbolic-ref", "--quiet", "--short", "HEAD")
-	if err != nil || branch == "" {
-		return WriteResult{}, fmt.Errorf("cannot write snapshot: repository %s has a detached HEAD (check out a branch first)", absRepo)
+	branch, currentBranch, err := resolveWriteBranch(absRepo, opts.Branch, g)
+	if err != nil {
+		return WriteResult{}, err
 	}
 	parent := ""
+	branchExisted := false
 	if out, err := gitTrim(absRepo, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
 		parent = out
+		branchExisted = true
+	} else if branch != currentBranch {
+		// New target branch: fork from current HEAD if the repo already has commits.
+		if out, err := gitTrim(absRepo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err == nil {
+			parent = out
+		}
 	}
 	bareOut, err := gitTrim(absRepo, "rev-parse", "--is-bare-repository")
 	if err != nil {
@@ -764,6 +856,21 @@ func WriteSnapshot(repo string, g *model.Graph, opts WriteOptions) (WriteResult,
 
 	// Synchronise non-bare working tree snapshot files and the index.
 	if !bare {
+		if branch != currentBranch {
+			if branchExisted {
+				// Switching to an existing branch: check out its new tip so
+				// HEAD, index, unrelated tracked files and worktree agree.
+				if _, err := runGit(absRepo, nil, "checkout", "-q", "-f", branch); err != nil {
+					return WriteResult{}, err
+				}
+			} else {
+				// New branch forked from the current worktree/HEAD: simply
+				// point HEAD at it and update the snapshot files below.
+				if _, err := runGit(absRepo, nil, "symbolic-ref", "HEAD", "refs/heads/"+branch); err != nil {
+					return WriteResult{}, err
+				}
+			}
+		}
 		top, err := gitTrim(absRepo, "rev-parse", "--show-toplevel")
 		if err != nil || top == "" {
 			top = absRepo
@@ -813,6 +920,39 @@ func parseLogOutput(out []byte) []Commit {
 }
 
 const logFormat = "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%s%x1e"
+
+// ListBranches returns local branches with their tip commit metadata, newest
+// commit first and then by branch name.
+func ListBranches(repo string) ([]Branch, error) {
+	absRepo, err := requireRepo(repo)
+	if err != nil {
+		return nil, err
+	}
+	out, err := runGit(absRepo, nil, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+	if err != nil {
+		return nil, err
+	}
+	var branches []Branch
+	for _, line := range strings.Split(string(out), "\n") {
+		name := strings.TrimSpace(line)
+		if name == "" {
+			continue
+		}
+		c, err := commitByHash(absRepo, "refs/heads/"+name)
+		if err != nil {
+			return nil, err
+		}
+		branches = append(branches, Branch{Name: name, Commit: c})
+	}
+	sort.SliceStable(branches, func(i, j int) bool {
+		a, b := branches[i], branches[j]
+		if !a.Commit.Date.Equal(b.Commit.Date) {
+			return a.Commit.Date.After(b.Commit.Date)
+		}
+		return a.Name < b.Name
+	})
+	return branches, nil
+}
 
 // ListCommits returns the commits reachable from HEAD, newest first.
 func ListCommits(repo string) ([]Commit, error) {

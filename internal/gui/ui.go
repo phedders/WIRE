@@ -137,6 +137,10 @@ const (
 	actHistoryCommit
 	actHistoryBase
 	actHistoryDiff
+	actCompareOpen
+	actCompareClose
+	actCompareBranch
+	actCompareBase
 	actDiffClose
 	actExtrasOpen
 	actExtrasClose
@@ -231,6 +235,13 @@ type UI struct {
 	historyOffset   int
 	historyBase     string
 	historyDiffPick bool
+
+	compareOpen     bool
+	compareBranches []gitstore.Branch
+	compareQuery    string
+	compareSel      int
+	compareOffset   int
+	compareBase     string
 
 	diffOpen      bool
 	diffReport    *diff.Report
@@ -361,7 +372,7 @@ func NewUI(g *model.Graph, opts Options) (*UI, error) {
 			model.GroupHardware: true, model.GroupBoot: true, model.GroupStorage: true, model.GroupNetwork: true,
 			model.GroupTTY: true, model.GroupFilesystem: true, model.GroupAudio: true,
 			model.GroupModules: false, model.GroupServices: false, model.GroupProcesses: false,
-			model.GroupVirtualization: false, model.GroupSockets: false, model.GroupOpenFiles: false, model.GroupNaming: false,
+			model.GroupVirtualization: false, model.GroupSockets: false, model.GroupOpenFiles: false, model.GroupPackages: false, model.GroupNaming: false,
 		},
 		gitRepo:        opts.GitRepo,
 		gitCommit:      opts.gitCurrentCommit,
@@ -479,7 +490,9 @@ func NewUI(g *model.Graph, opts Options) (*UI, error) {
 		}
 	}
 	if u.gitRepo != "" {
-		if opts.GitCommit == "" && !u.snapshot {
+		if opts.Compare && !u.snapshot {
+			u.openCompare()
+		} else if opts.GitCommit == "" && !u.snapshot {
 			u.openHistory()
 		} else if c := u.currentHistoryCommit(); c != nil {
 			u.status = fmt.Sprintf("Snapshot %s — %s (%d objects, %d flows). Press h for history.", c.Short, c.Subject, len(u.g.Nodes), len(u.g.Edges))
@@ -532,6 +545,8 @@ func (u *UI) applyGroupSpec(spec string) {
 			u.groups[model.GroupSockets] = true
 		case "openfiles", "openfile", "fd", "fds":
 			u.groups[model.GroupOpenFiles] = true
+		case "packages", "package", "pkg", "pkgs", "dpkg", "rpm", "apk", "pacman", "opkg":
+			u.groups[model.GroupPackages] = true
 		case "aliases", "alias", "naming":
 			u.groups[model.GroupNaming] = true
 		}
@@ -1118,7 +1133,7 @@ func (u *UI) selectFirstVisibleNoRender() {
 	if u.lay == nil {
 		return
 	}
-	order := []string{model.GroupStorage, model.GroupFilesystem, model.GroupNetwork, model.GroupSockets, model.GroupTTY, model.GroupAudio, model.GroupHardware, model.GroupBoot, model.GroupVirtualization, model.GroupOpenFiles, model.GroupModules, model.GroupNaming}
+	order := []string{model.GroupStorage, model.GroupFilesystem, model.GroupNetwork, model.GroupSockets, model.GroupTTY, model.GroupAudio, model.GroupHardware, model.GroupBoot, model.GroupServices, model.GroupPackages, model.GroupVirtualization, model.GroupOpenFiles, model.GroupModules, model.GroupNaming}
 	focused := u.isolation > isolationOff || u.linked || u.subsystem != ""
 	for _, grp := range order {
 		if !focused && !u.groups[grp] {
@@ -1340,6 +1355,10 @@ func (u *UI) handleKey(ev Event) {
 		u.handleExtrasKey(ev)
 		return
 	}
+	if u.compareOpen {
+		u.handleCompareKey(ev)
+		return
+	}
 	if u.historyOpen {
 		u.handleHistoryKey(ev)
 		return
@@ -1483,6 +1502,8 @@ func (u *UI) handleKey(ev Event) {
 		u.openHistory()
 	case "D", "shift+d":
 		u.openHistoryForDiff()
+	case "C", "shift+c":
+		u.openCompare()
 	case "x":
 		u.openExtras()
 	case "J", "shift+j":
@@ -1752,7 +1773,7 @@ func (u *UI) defaultTooltip(h hitRegion) tooltip {
 		if all {
 			return tooltip{title: "All groups", body: "Every system/group is enabled. Click to disable all systems (hide every group)."}
 		}
-		return tooltip{title: "All groups", body: "Click to enable every system/group, including Services, Processes, VMs & Containers, Sockets, Open Files, Modules and Aliases."}
+		return tooltip{title: "All groups", body: "Click to enable every system/group, including Services, Processes, VMs & Containers, Sockets, Open Files, Modules, Packages and Aliases."}
 	case actFlow:
 		switch h.arg {
 		case model.FlowData:
@@ -1788,6 +1809,17 @@ func (u *UI) defaultTooltip(h hitRegion) tooltip {
 			return tooltip{title: "Reload snapshot", body: fmt.Sprintf("Reload snapshot %s from the history repository, keeping selection, lens, selectors and spacing where possible. Shortcut: r.", shortCommit(u.gitCommit))}
 		}
 		return tooltip{title: "Reload", body: "Rescan the live system and rebuild the map, keeping selection, lens, selectors and spacing where possible. Shortcut: r."}
+	case actCompareOpen:
+		if u.gitRepo != "" {
+			return tooltip{title: "Branch compare", body: fmt.Sprintf("Open the branch comparison picker for %s (%d branches). Select two branches to show and highlight their snapshot differences. Shortcut: C.", u.gitRepo, len(u.compareBranches))}
+		}
+		return tooltip{title: "Branch compare", body: "No Git history repository loaded. Start with --git DIR to compare branches."}
+	case actCompareClose:
+		return tooltip{title: "Close branch compare", body: "Close the branch comparison picker. Shortcut: Esc or C."}
+	case actCompareBranch:
+		return tooltip{title: "Compare branch", body: "Select this branch as the compare base, or compare it with the selected base branch."}
+	case actCompareBase:
+		return tooltip{title: "Set compare base", body: "Mark the highlighted branch as the compare base (also b)."}
 	case actHistoryOpen:
 		if u.gitRepo != "" {
 			return tooltip{title: "Snapshot history", body: fmt.Sprintf("Open the searchable commit picker for %s (%d commits). Type to filter by hash, date, author or subject; Enter loads the highlighted snapshot. Shortcut: h.", u.gitRepo, len(u.historyCommits))}
@@ -1971,7 +2003,7 @@ func (u *UI) handleDown(x, y float64) {
 	if u.searchFocused {
 		u.searchFocused = false
 	}
-	if u.helpOpen || u.viewMenuOpen || u.filterMenuOpen || u.filterEditorOpen || u.chooser != nil || u.historyOpen || u.extrasOpen || u.logOpen || u.diffOpen {
+	if u.helpOpen || u.viewMenuOpen || u.filterMenuOpen || u.filterEditorOpen || u.chooser != nil || u.compareOpen || u.historyOpen || u.extrasOpen || u.logOpen || u.diffOpen {
 		return
 	}
 	c := u.canvasRect()
@@ -2020,6 +2052,15 @@ func (u *UI) handleWheel(x, y, delta float64, shift, ctrl bool) {
 	}
 	if u.logOpen {
 		u.scrollLog(func() int {
+			if delta > 0 {
+				return -3
+			}
+			return 3
+		}())
+		return
+	}
+	if u.compareOpen {
+		u.moveCompareSel(func() int {
 			if delta > 0 {
 				return -3
 			}
@@ -2242,6 +2283,14 @@ func (u *UI) runAction(h hitRegion) {
 		u.removeFilter(h.idx)
 	case actFilterToggle:
 		u.toggleFilterMode(h.idx)
+	case actCompareOpen:
+		u.openCompare()
+	case actCompareClose:
+		u.closeCompare()
+	case actCompareBranch:
+		u.chooseCompareBranch(h.arg)
+	case actCompareBase:
+		u.markCompareBase()
 	case actHistoryOpen:
 		u.openHistory()
 	case actHistoryClose:
@@ -2929,7 +2978,7 @@ func (u *UI) toggleAllGroups() {
 	for _, grp := range model.GroupOrder {
 		u.groups[grp] = true
 	}
-	u.afterGroupsChanged("All systems enabled, including services, processes, VMs/containers, sockets, open files, modules and aliases.")
+	u.afterGroupsChanged("All systems enabled, including services, processes, VMs/containers, sockets, open files, modules, packages and aliases.")
 }
 
 func (u *UI) setNodeLimit(limit int) {

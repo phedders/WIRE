@@ -1039,7 +1039,7 @@
     const s = String(status || '').toLowerCase();
     if (!s) return '';
     if (/fail|error|down|inactive|dead|stop|offline|absent/.test(s)) return 'bad';
-    if (/active|up|running|ok|present|online|loaded/.test(s)) return 'good';
+    if (/active|up|running|ok|present|online|loaded|installed/.test(s)) return 'good';
     return '';
   }
 
@@ -1386,6 +1386,75 @@
     });
   }
 
+  function packageDependencies(n) {
+    if (!n || n.kind !== 'package') return [];
+    const seen = new Set();
+    const out = [];
+    for (const e of state.inAdj.get(n.id) || []) {
+      if (!e || e.kind !== 'package-dep') continue;
+      const dep = state.nodes.get(e.from);
+      if (!dep || dep.id === n.id || seen.has(dep.id)) continue;
+      seen.add(dep.id);
+      out.push(dep);
+    }
+    if (!out.length && n.attrs && n.attrs.depends) {
+      for (const raw of String(n.attrs.depends).split(',')) {
+        const name = raw.trim();
+        if (!name) continue;
+        const hits = [];
+        for (const t of state.nodes.values()) {
+          if (t.id === n.id || t.kind !== 'package' || t.label !== name) continue;
+          if (n.attrs.manager && t.attrs && t.attrs.manager !== n.attrs.manager) continue;
+          hits.push(t);
+        }
+        if (hits.length === 1 && !seen.has(hits[0].id)) {
+          seen.add(hits[0].id);
+          out.push(hits[0]);
+        }
+      }
+    }
+    out.sort((a, b) => {
+      const la = String(a.label || '').toLowerCase();
+      const lb = String(b.label || '').toLowerCase();
+      if (la !== lb) return la < lb ? -1 : 1;
+      return a.id < b.id ? -1 : 1;
+    });
+    return out;
+  }
+
+  function packageContentsForNode(n) {
+    if (!n || !n.attrs || !n.attrs.contents) return [];
+    const raw = String(n.attrs.contents);
+    const paths = [];
+    const seen = new Set();
+    for (const line of raw.split('\n')) {
+      const p = line.trim();
+      if (!p || seen.has(p)) continue;
+      seen.add(p);
+      paths.push(p);
+    }
+    const mounts = [];
+    for (const t of state.nodes.values()) {
+      if (!t || t.group !== 'filesystem' || t.kind !== 'mount') continue;
+      let mp = String((t.attrs && t.attrs.mountpoint) || t.label || '').trim();
+      if (!mp) continue;
+      if (mp !== '/') mp = mp.replace(/\/+$/, '');
+      mounts.push({ mp, node: t });
+    }
+    mounts.sort((a, b) => {
+      if (a.mp.length !== b.mp.length) return b.mp.length - a.mp.length;
+      return a.node.id < b.node.id ? -1 : 1;
+    });
+    const targetFor = (p) => {
+      for (const m of mounts) {
+        if (m.mp === '/') { if (p.startsWith('/')) return m.node; continue; }
+        if (p === m.mp || p.startsWith(m.mp + '/')) return m.node;
+      }
+      return null;
+    };
+    return paths.map((p) => ({ path: p, target: targetFor(p) }));
+  }
+
   function attrLinkTargetFor(n, key, value) {
     if (!n || value === undefined || value === null) return null;
     const raw = String(value).trim();
@@ -1612,7 +1681,7 @@
     const attrSection = el('section', 'insp-section');
     const attrHead = el('h3');
     attrHead.appendChild(el('span', '', 'Attributes'));
-    const keys = Object.keys(n.attrs || {}).sort();
+    const keys = Object.keys(n.attrs || {}).filter((k) => !(n.kind === 'package' && (k === 'contents' || k === 'depends'))).sort();
     attrHead.appendChild(el('span', 'n', String(keys.length)));
     attrSection.appendChild(attrHead);
     if (!keys.length) {
@@ -1653,6 +1722,64 @@
       attrSection.appendChild(table);
     }
     inspBody.appendChild(attrSection);
+
+    if (n.kind === 'package') {
+      const deps = packageDependencies(n);
+      if (deps.length) {
+        const depSection = el('section', 'insp-section');
+        const depHead = el('h3');
+        depHead.appendChild(el('span', '', 'Package dependencies'));
+        depHead.appendChild(el('span', 'n', `${deps.length} · click to inspect`));
+        depSection.appendChild(depHead);
+        const depList = el('div', 'flow-list');
+        for (const dep of deps) {
+          const btn = el('button', 'flow-item');
+          btn.type = 'button';
+          btn.title = `Jump to dependency package ${dep.label || dep.id}`;
+          const dot = el('span', 'flow-dot');
+          dot.style.background = groupColor(dep.group);
+          btn.appendChild(dot);
+          const main = el('span', 'flow-main');
+          main.appendChild(el('span', 'flow-label', dep.label || dep.id));
+          main.appendChild(el('span', 'flow-sub', `${dep.kind || 'package'} · ${dep.id}`));
+          btn.appendChild(main);
+          btn.addEventListener('click', () => selectNode(dep.id, { center: true }));
+          depList.appendChild(btn);
+        }
+        depSection.appendChild(depList);
+        inspBody.appendChild(depSection);
+      }
+      const contents = packageContentsForNode(n);
+      if (contents.length) {
+        const total = parseInt(String(n.attrs && n.attrs.contents_count || contents.length), 10) || contents.length;
+        const truncated = !!(n.attrs && n.attrs.contents_truncated === 'yes');
+        const contentSection = el('section', 'insp-section');
+        const contentHead = el('h3');
+        contentHead.appendChild(el('span', '', 'Package contents'));
+        const note = truncated ? `${contents.length} of ${total} · click to inspect mount` : `${total} · click to inspect mount`;
+        contentHead.appendChild(el('span', 'n', note));
+        contentSection.appendChild(contentHead);
+        const contentList = el('div', 'flow-list');
+        for (const c of contents) {
+          const row = el(c.target ? 'button' : 'div', 'flow-item');
+          if (c.target) row.type = 'button';
+          row.title = c.target
+            ? `${c.path} — hosted on mount ${c.target.label || c.target.id}; click to inspect mount`
+            : `${c.path} (no matching mount node)`;
+          const dot = el('span', 'flow-dot');
+          dot.style.background = groupColor(c.target ? c.target.group : 'packages');
+          row.appendChild(dot);
+          const main = el('span', 'flow-main');
+          main.appendChild(el('span', 'flow-label', c.path));
+          main.appendChild(el('span', 'flow-sub', c.target ? `mount ${c.target.label || c.target.id}` : 'no matching mount'));
+          row.appendChild(main);
+          if (c.target) row.addEventListener('click', () => selectNode(c.target.id, { center: true }));
+          contentList.appendChild(row);
+        }
+        contentSection.appendChild(contentList);
+        inspBody.appendChild(contentSection);
+      }
+    }
 
     const openFDs = openFDNodesForNode(n);
     if (openFDs.length) {

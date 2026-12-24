@@ -130,6 +130,7 @@ func (c *collector) run() {
 	c.collectTTY()
 	c.collectAudio()
 	c.collectSystemd()
+	c.collectPackages()
 	c.collectProcesses()
 	c.collectSockets()
 	c.collectOpenFiles()

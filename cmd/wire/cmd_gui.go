@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 
 	"wire/internal/gui"
 )
@@ -25,6 +26,7 @@ func cmdGUI(args []string) int {
 	snapshot := fs.String("snapshot", "", "render a PNG snapshot and exit instead of opening a window (debug)")
 	gitRepo := fs.String("git", "", "load snapshots from this git history repository instead of scanning the live system")
 	gitCommit := fs.String("commit", "", "commit or ref to load with --git (default: open the commit picker)")
+	compare := fs.Bool("compare", false, "with --git: open the branch comparison picker on startup")
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
@@ -40,7 +42,11 @@ func cmdGUI(args []string) int {
 			heightSet = true
 		}
 	})
-	if err := gui.Run(gui.Options{Root: *root, NoCommands: *noCommands, FlipModuleChain: *flipModuleChain, TimeoutSeconds: *timeout, Backend: *backend, Width: *width, Height: *height, WidthSet: widthSet, HeightSet: heightSet, InitialNoAliases: *noAliases, SnapshotPath: *snapshot, NoSettings: *noSettings, ResetSettings: *resetSettings, GitRepo: *gitRepo, GitCommit: *gitCommit}); err != nil {
+	if *compare && strings.TrimSpace(*gitRepo) == "" {
+		fmt.Fprintln(os.Stderr, "wire gui: --compare requires --git DIR")
+		return 2
+	}
+	if err := gui.Run(gui.Options{Root: *root, NoCommands: *noCommands, FlipModuleChain: *flipModuleChain, TimeoutSeconds: *timeout, Backend: *backend, Width: *width, Height: *height, WidthSet: widthSet, HeightSet: heightSet, InitialNoAliases: *noAliases, SnapshotPath: *snapshot, NoSettings: *noSettings, ResetSettings: *resetSettings, GitRepo: *gitRepo, GitCommit: *gitCommit, Compare: *compare}); err != nil {
 		fmt.Fprintln(os.Stderr, "wire gui:", err)
 		return 1
 	}

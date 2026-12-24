@@ -218,6 +218,7 @@ func buildMeta(g *model.Graph, opts Options) meta {
 		model.GroupVirtualization: false,
 		model.GroupSockets:        false,
 		model.GroupOpenFiles:      false,
+		model.GroupPackages:       false,
 		model.GroupNaming:         false,
 	}
 	return meta{

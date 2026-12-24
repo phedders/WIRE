@@ -114,8 +114,8 @@ docker run --rm --entrypoint man ghcr.io/phedders/wire:latest wire
 ```
 
 - **Tags:** `latest` (current main build or latest non-prerelease release),
-  `main`/`edge` and `sha-<short>` for `main` pushes; release tags `v1.6.0`
-  publish `1.6.0`, `1.3`, `1` and `latest` (prerelease tags only publish their
+  `main`/`edge` and `sha-<short>` for `main` pushes; release tags `v1.7.0`
+  publish `1.7.0`, `1.3`, `1` and `latest` (prerelease tags only publish their
   version). Every build also gets `sha-<short>`.
 - **Root/user:** the image runs as root by default and configures Git
   `safe.directory=*` system-wide so mounted repositories work. Use
@@ -126,7 +126,7 @@ docker run --rm --entrypoint man ghcr.io/phedders/wire:latest wire
   use the native packages/binary or run the container with appropriate host
   namespaces and mounts. `git` history and `--extra-commands` operations work
   normally inside the container.
-- Local builds: `make container VERSION=1.6.0` builds a local `wire:local`
+- Local builds: `make container VERSION=1.7.0` builds a local `wire:local`
   image for the host architecture; the workflow uses Buildx/QEMU to build both
   architectures.
 
@@ -156,10 +156,10 @@ CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/wire ./cmd/wire
 Package locally (needs `dpkg-deb`, `rpmbuild`; AppImage downloads `appimagetool`):
 
 ```sh
-make packages VERSION=1.6.0 GOARCH=amd64   # -> dist/wire-linux-amd64,
-                                           #    wire_1.6.0_amd64.deb,
-                                           #    wire-1.6.0-1.x86_64.rpm,
-                                           #    wire-1.6.0-x86_64.AppImage,
+make packages VERSION=1.7.0 GOARCH=amd64   # -> dist/wire-linux-amd64,
+                                           #    wire_1.7.0_amd64.deb,
+                                           #    wire-1.7.0-1.x86_64.rpm,
+                                           #    wire-1.7.0-x86_64.AppImage,
                                            #    checksums.txt
 ```
 
@@ -225,6 +225,7 @@ filtering:
 | **Filesystems** (`filesystem`) | `filesystems` / Filesystems | Filesystems, mounts, swaps |
 | **Audio** (`audio`) | `audio` / Audio | ALSA cards/PCMs, PipeWire devices/nodes, PulseAudio nodes/streams, JACK ports, Bluetooth audio |
 | **Modules** (`modules`) | `modules` / Modules | Loaded kernel modules |
+| **Packages** (`packages`) | `packages` (`pkg`/`pkgs` accepted) / Packages (Tab or `v` menu; GUI **Pkgs**) | Installed OS packages from dpkg (`/var/lib/dpkg/status` + `/var/lib/dpkg/info/*.list`), opkg (`/usr/lib/opkg/status`), apk (`/lib/apk/db/installed`), pacman (`/var/lib/pacman/local/*/desc` + `files`), rpm (`rpm -qa`), snaps (`snap list` / `/snap/*/current/meta/snap.yaml`), installed AppImages (`.AppImage` files in common app dirs plus `*.desktop` Exec entries), and language packages installed outside the OS package manager: pip metadata (`dist-info`/`egg-info`), cargo `~/.cargo/.crates2.json`/`.crates.toml`, npm global `node_modules`, Ruby gem specifications and PHP composer `installed.json`: name, version, arch, manager, installed size, description, maintainer/source/license/URL, install date/revision/channel/categories/language/location, dependency `requires` edges (including virtual Provides, snap base dependencies, pip Requires-Dist and npm/composer dependencies) and package contents (file lists, capped at 100 stored paths per package with full `contents_count`). Package inspectors show clickable **Package dependencies** (jump to dependency package nodes) and **Package contents** (click a path to jump to its hosting mount node) |
 | **Aliases** (`naming`) | `aliases` / Aliases | Symlinks, udev names, altnames, MAC aliases. In normal group/tab views aliases are shown when their target is visible; the Aliases-only view lists every alias |
 
 ### Edge classes and flow lenses
@@ -519,7 +520,8 @@ the current direction. The same setting can be chosen at startup with
 | `-f`, `--format FORMAT` | `text` | `text`, `json`, `dot`, `mermaid` or `git` (aliases: `txt`/`report`/`utf8`, `gv`/`graphviz`, `mmd`/`md`) |
 | `-o`, `--output FILE` | stdout | Write output to `FILE`; `-` means stdout. Parent directories are created. For `git`, the destination repo when `--git-dir` is unset |
 | `--web[=PORT]` | — | Serve the browser UI on `127.0.0.1:PORT` and open a local browser; bare `--web` or `--web=0` picks a random free port and prints a unique one-time password. Works with `--git`/`--commit`, `--root`, `--no-commands`, `--flip-module-chain`, `--timeout`, `--no-aliases`, `--sections` and `--width`; not with `--output`, `--pager`, non-text `--format`, `--git-dir`, `--extra-commands` or `--git-exclude` |
-| `--git-dir DIR` | — | Destination Git repository for `--format git` (overrides `--output`) |
+| `--git-dir DIR` | config `git_dir` or — | Destination Git repository for `--format git` (overrides `--output` and configured `git_dir`) |
+| `--git-branch BRANCH` | config `git_branch` or current branch | For `--format git`: commit into `BRANCH` (creates/switches branch); `HOSTNAME` uses the system FQDN |
 | `--extra-commands PATH` | — | For `--format git`: run commands listed in a file or a directory of command-list files and commit their output under `extras/` |
 | `--extra-timeout SECONDS` | `30` | Per-command timeout for `--extra-commands` |
 | `--git-exclude LIST` | — | For `--format git`: comma-separated subsystems to omit from the commit (overrides config/defaults; `--git-exclude ""` disables exclusions; e.g. `processes,services`; aliases such as `procs`, `svc`, `fs`, `hw` accepted) |
@@ -527,7 +529,7 @@ the current direction. The same setting can be chosen at startup with
 | `--commit REF` | `HEAD` for report/export/info | Commit or ref to load with `--git`; omitted in GUI/TUI opens the searchable commit picker |
 | `--color MODE` | `auto` | `auto`, `always`, `never` for text output. `auto` honours `NO_COLOR`, `TERM=dumb` and TTY detection |
 | `--no-aliases` | off | Hide alias lines and the alias index in text output |
-| `--sections LIST` | all | Comma-separated text sections: `boot,storage,network,sockets,tty,audio,filesystems,dm,modules,services,processes,openfiles,virtualization,aliases` |
+| `--sections LIST` | all | Comma-separated text sections: `boot,storage,network,sockets,tty,audio,filesystems,dm,modules,packages,services,processes,openfiles,virtualization,aliases` |
 | `--width N` | `110` | Wrap width for text reports |
 | `--root DIR` | `/` | Inspect an alternate filesystem root (testing/debugging) |
 | `--no-commands` | off | Never execute optional helper commands |
@@ -552,6 +554,7 @@ always printed):
 | `filesystems` | Filesystem instances **and** all mounts |
 | `dm` | Device-mapper mapping table |
 | `modules` | Module provides/requires table |
+| `packages` | Installed OS packages (dpkg/opkg/apk/pacman/rpm) with manager, version, arch, size, description (`pkg`, `pkgs`, `dpkg`, `rpm`, `apk`, `pacman` accepted) |
 | `services` | systemd units with active/enabled state, descriptions and process counts |
 | `processes` | PID process tree with user, state, command line and systemd unit |
 | `openfiles` | Open file descriptors with fd, path, type, size, mountpoint, filesystem and device (`fd`, `fds` accepted) |
@@ -654,7 +657,7 @@ schema (`format_version` is `1`):
 ```json
 {
   "format_version": 1,
-  "generator": "wire 1.6.0",
+  "generator": "wire 1.7.0",
   "generated_at": "2026-12-23T13:58:52Z",
   "hostname": "host",
   "kernel": "7.4-amd64",
@@ -746,12 +749,24 @@ it only affects text output.
 The `git` output format stores snapshots as subsystem objects in a repository;
 `--git` loads them back for reports, exports, `info`, the TUI and the GUI.
 
+For a history repo with one branch per system, `wire gui --git REPO --compare`
+or `wire tui --git REPO --compare` (shortcut `C` in either UI) opens a branch
+picker listing all local branches; select a base branch and a second branch to
+show the snapshot diff overlay with added/removed/changed objects and edges
+highlighted. `wire diff --git REPO BRANCH_A BRANCH_B` compares branches
+non-interactively too.
+
 `wire --format git --git-dir REPO` (or `--output REPO`) stores one snapshot as
-a new commit on the repository's current branch. A missing or empty directory
-is initialised as a repository on `main`; existing commits, branches and
-unrelated tracked files are preserved. Bare repositories are supported. WIRE
-uses the `git` executable with plumbing (`hash-object`/`mktree`/`commit-tree`/
-`update-ref`); it never pushes or fetches.
+a new commit on the repository's current branch, or on the branch selected by
+`--git-branch BRANCH` / config `git_branch`. The special value `HOSTNAME`
+(case-insensitive) uses the system FQDN as the branch name. A missing branch is
+created from the current `HEAD` commit and checked out; an existing branch is
+checked out, committed, and kept independent. A missing or empty directory is
+initialised as a repository on `main`; existing commits, branches and unrelated
+tracked files are preserved. Bare repositories are supported (the branch ref
+is updated without touching a worktree). WIRE uses the `git` executable with
+plumbing (`hash-object`/`mktree`/`commit-tree`/`update-ref`); it never pushes or
+fetches.
 
 Commit layout:
 
@@ -811,15 +826,20 @@ wire --format git --git-dir /srv/wire-history --extra-commands /etc/wire/checks.
   `duration_ms`, source file and line, `bytes`, detected `format` and output
   `file`. Timeouts are killed as a process group and reported with `error` and
   `exit_code: -1`.
-- Output IDs are derived from the command-list filename (without extension) and
-  sequence number, e.g. `checks-1`, `checks-2`; directory paths are joined (for
-  example `sub/checks.txt` → `sub-checks-1`). Extensions follow the detected or
-  declared format: `.txt`, `.md`, `.json`, `.yaml`, `.toml`.
+- Output IDs are derived from a sanitised/stripped version of the command
+  itself: lower-cased, quotes/backticks and control characters removed, spaces
+  as well as colons/semicolons and other punctuation converted to collapsed
+  `_`/`-` separators (for example
+  `printf '{"ok":true}\n'` → `printf_ok_true_n`). IDs are capped in length and
+  made unique with `-2`, `-3`, … suffixes when commands sanitise to the same
+  name or repeat. If the command is entirely punctuation the command-list
+  filename is used as fallback. Extensions follow the detected or declared
+  format: `.txt`, `.md`, `.json`, `.yaml`, `.toml`.
 - `extras/manifest.json` lists every command run (`id`, `source`, `line`,
   `command`, `exit_code`, `error`, `stderr`, `duration_ms`, `format`, `file`,
   `bytes`); each `extras/<id>.<ext>` contains the raw stdout bytes. Scripts can
   read them with `git show HEAD:extras/manifest.json` and
-  `git show HEAD:extras/checks-1.json`.
+  `git show HEAD:extras/<id>.<ext>`.
 - Format detection is conservative: valid JSON is detected as JSON, TOML uses
   key/section line patterns, YAML needs multi-key lines, Markdown needs
   headings/fences, otherwise text. The GUI viewer can override the format for
@@ -846,12 +866,22 @@ Default exclusions and configuration:
 
   ```json
   {
+    "git_dir": "~/wire-history",
+    "git_branch": "HOSTNAME",
     "exclude": ["services", "modules"],
     "include": [],
     "defaults": true
   }
   ```
 
+  - `git_dir`: optional default history-repository path for `wire --format git`
+    and `wire export --formats git` when `--git-dir`/`--output`/`--dir`/positional
+    `DIR` is omitted (global config only; a leading `~`/`~/` expands to the
+    user home directory). CLI destination flags always override it.
+  - `git_branch`: optional default branch to commit into (repo config overrides
+    global; CLI `--git-branch` overrides both). `HOSTNAME` (case-insensitive)
+    resolves to the system FQDN. Empty or omitted uses the repository's current
+    branch.
   - `exclude`: extra subsystem names/aliases to omit (always wins).
   - `include`: non-empty whitelist; only these subsystems are saved and it
     supersedes the automatic volatile defaults (so you can explicitly save
@@ -862,9 +892,9 @@ Default exclusions and configuration:
 - Examples:
 
   ```sh
-  # Global: also exclude services
+  # Global: default history repo and also exclude services
   mkdir -p ~/.config/wire
-  printf '{"exclude":["services"]}\n' > ~/.config/wire/git.json
+  printf '{"git_dir":"~/wire-history","git_branch":"HOSTNAME","exclude":["services"]}\n' > ~/.config/wire/git.json
 
   # History repo: save only storage, network and services
   cat >/srv/wire-history/wire-git.json <<'JSON'
@@ -1047,11 +1077,12 @@ Flags:
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--dir DIR` | `wire-export` | Output directory (a positional `DIR` overrides it) |
+| `--dir DIR` | `wire-export` (or config `git_dir` for git format) | Output directory (a positional `DIR` overrides it; for git format configured `git_dir` applies when no `--dir`/positional is given) |
 | `--prefix NAME` | `wire` | Filename prefix (`NAME.txt`, `NAME.json`, …) |
 | `--formats LIST` | `text,json,dot,mermaid` | Comma-separated subset; `git` must be selected alone and treats `DIR` as the history repository |
 | `--git DIR`, `--commit REF` | — | Read the snapshot from a Git history repo instead of collecting live data |
 | `--extra-commands PATH`, `--extra-timeout SECONDS` | — / `30` | With `git` format: run command-list file/directory and store outputs with the commit |
+| `--git-branch BRANCH` | config `git_branch` or current branch | With `git` format: commit into `BRANCH`; `HOSTNAME` uses the system FQDN |
 | `--git-exclude LIST` | — | With `git` format: comma-separated subsystems to omit (overrides config/defaults; empty disables exclusions) |
 | `--color MODE` | `never` | Colour for the text export |
 | `--no-aliases` | off | Hide aliases in the text export |
@@ -1247,16 +1278,17 @@ The web UI includes:
   Selecting a hidden object auto-enables its group.
 - **View selector (Views button / `v`):** modal list of All plus every group
   view (Storage, Network, TTY, Filesystems, Audio, Hardware, Modules, Aliases,
-  Boot & BIOS, Services, Processes, VMs & Containers, Sockets, Open Files) with
+  Boot & BIOS, Services, Processes, VMs & Containers, Sockets, Open Files,
+  Packages) with
   object counts and the current view marked. `↑`/`↓`/`j`/`k`/`PgUp`/`PgDn`/
   `Home`/`End` move, `Enter` or click selects, `Esc`/`v` closes. Selecting a
   view enables only that group (or all groups for All); chips remain available
   to customize afterward.
 - **Group chips:** an **All** toggle plus Hardware, Boot & BIOS, Services,
   Processes, Open Files, VMs & Containers, Storage, Network, Sockets, TTY &
-  Serial, Filesystems, Audio, Modules and Aliases; defaults match the GUI
-  (Services/Processes/VMs & Containers/Sockets/Open Files/Modules/Aliases off,
-  Aliases hidden with `--no-aliases`). The **All** toggle enables every
+  Serial, Filesystems, Audio, Modules, Packages and Aliases; defaults match the
+  GUI (Services/Processes/VMs & Containers/Sockets/Open Files/Modules/Packages/
+  Aliases off, Aliases hidden with `--no-aliases`). The **All** toggle enables every
   system/group when any is off and disables every system when all are on. Chips
   are suspended while isolation is active. With Modules off, hidden-module
   paths are bridged with a `via <module>` edge so visible hardware still links

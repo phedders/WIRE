@@ -21,6 +21,7 @@ type Options struct {
 	HeightSet        bool   // user explicitly passed --height (overrides saved size)
 	GitRepo          string // load snapshots from this git history repository instead of live collection
 	GitCommit        string // optional explicit commit/ref (empty = open commit picker on startup)
+	Compare          bool   // with GitRepo: open the branch comparison picker on startup
 
 	// Optional startup preference overrides (normally loaded from settings).
 	InitialFlow      string
