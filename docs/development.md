@@ -104,6 +104,8 @@ internal/render/          output formats
 
 internal/gitstore/        git history format and --git input
   gitstore.go             snapshot.json + subsystems/*.json encode/load, git plumbing, commit listing
+  config.go               git exclusion defaults + global/repo config loading and merge/resolve
+  config_test.go          default exclusions, include/exclude/defaults semantics, config merge and HEAD fallback
   gitstore_test.go        encode/round-trip, history/rev selection, bare/preserved files, staged-change safety
 
 internal/diff/            snapshot comparison model
@@ -276,21 +278,22 @@ What is covered:
 | `internal/filter/filter_test.go` | Whitelist/blacklist matching, case-insensitive values, missing-field semantics, add/dedupe/remove/toggle/signature helpers |
 | `internal/tui/filters_test.go`, `internal/gui/filters_test.go` | Right-click attr/list filter menus, whitelist/blacklist visibility effects, filter editor keyboard/click toggle, remove, clear and header/close buttons |
 | `internal/web/views_test.go` (`TestWebFilterAssets`) | Web filter button/modal/menu assets and JS/CSS wiring |
-| `internal/refs/refs_test.go` | Attribute reference resolution (ppid/systemd_unit/device/mount/module/target/ids, non-reference and ambiguous values) |
+| `internal/refs/refs_test.go` | Attribute reference resolution (ppid/systemd_unit/device/mount/FD mountpoint-device-filesystem, socket listen/path, module/target/ids, non-reference and ambiguous values) |
+| `internal/viewlimit/viewlimit_test.go`, `internal/gui/limit_test.go`, `internal/tui/limit_test.go`, `internal/web/views_test.go` (limit assets) | Dynamic 120-object budget: unlimited/small views, fair group allocation, priority/selected retention, GUI/TUI expander controls (`n`/`N`, banner/list title), hidden selection jump, Web banner/key wiring |
 | `internal/fds/fds_test.go` | FD aggregation for process/service/container traversal and summary formatting |
 | `internal/collect/sockets_test.go` | Rooted `/proc/net/{tcp,tcp6,udp,raw,unix,netlink,packet}` parsing, address/state helpers, `/proc/<pid>/fd` socket-owner edges, systemd `.socket` unit matching and process attributes |
 | `internal/collect/virtualization_test.go` | Fake-helper libvirt `virsh` XML/state parsing, VM process/disk/netdev links, Docker/Podman/Incus/LXD/LXC JSON/table container parsing, cgroup process roots, runtime network links, `--no-commands` skipping and parser helpers |
-| `internal/gitstore/gitstore_test.go` | Encode/round-trip of manifest + subsystem JSON, cross-group edge ownership, git commit history and revision loading, worktree cleanliness, preservation of unrelated files, bare repos, staged-change rejection, invalid/non-WIRE commits; `extras_test.go` covers extras commit/load/removal; `exclude_test.go` covers `--git-exclude` aliases/errors, filtering/dropped edges, manifest excluded list, stale file removal and re-inclusion |
+| `internal/gitstore/gitstore_test.go` | Encode/round-trip of manifest + subsystem JSON, cross-group edge ownership, git commit history and revision loading, worktree cleanliness, preservation of unrelated files, bare repos, staged-change rejection, invalid/non-WIRE commits; `extras_test.go` covers extras commit/load/removal; `exclude_test.go` covers `--git-exclude` aliases/errors, filtering/dropped edges, manifest excluded list, stale file removal and re-inclusion; `config_test.go` covers volatile defaults, include/exclude/defaults semantics, global config path and repo worktree/HEAD config loading |
 | `internal/diff/diff_test.go` | Node/edge added/removed/changed detection, attribute and multi-line fields, edge kind changes, rank ignored, group counts, nil/identical graphs |
 | `internal/extras/extras_test.go` | Command-list file/directory parsing, format detection (JSON/Markdown/YAML/TOML/text), shell execution/errors/timeouts/process-group kill, manifest build/validation |
 | `internal/logs/logs_test.go` | Service/socket target detection, syslog term derivation, fake journalctl output/args, syslog relevance filtering/headers/missing files |
-| `internal/tui/refs_test.go`, `internal/gui/refs_test.go` | Clickable attribute references in TUI detail pane and GUI inspector (systemd unit parent PID/unit click-through and tooltips) |
+| `internal/tui/refs_test.go`, `internal/gui/refs_test.go` | Clickable attribute references in TUI detail pane and GUI inspector (systemd unit parent PID/unit and FD mountpoint/device/filesystem click-through, tooltips) |
 | `internal/tui/fds_test.go`, `internal/gui/fds_test.go`, `internal/web/fds_test.go` | Clickable open-FD sections/details in TUI detail pane, GUI inspector and Web assets/group metadata |
 | `internal/tui/logs_test.go`, `internal/gui/logs_test.go`, `internal/web/logs_test.go` | J/S pager flows, scrolling/close/switch source, non-unit rejection, GUI modal hit/keys, web `/api/logs` success/auth/validation and asset wiring |
 | `internal/pager/pager_test.go` | Pager mode resolution (auto/TTY/PAGER/glow/less/more/always/never/custom), Markdown glow preference, direct fallback and explicit pager piping |
 | `internal/render/diff_test.go` | Diff text sections/multi-line values/colors, JSON schema, DOT/Mermaid classes/context and edge styles |
 | `cmd/wire/cmd_diff_test.go` | `wire diff` JSON/text/DOT/Mermaid end-to-end with a temp history repo, ranges, and error exit codes |
-| `cmd/wire/cmd_exclude_test.go` | `--git-exclude` via `wire --format git` and `wire export --formats git`, manifest/loaded graph checks, invalid/non-git usage errors |
+| `cmd/wire/cmd_exclude_test.go`, `cmd/wire/cmd_config_test.go` | `--git-exclude` via `wire --format git` and `wire export --formats git`, default volatile exclusions, global/repo config precedence and preservation, empty override, invalid/non-git usage errors |
 | `cmd/wire/cmd_pager_test.go` | `--pager` with `--output` bypass, `--format git` rejection, `--pager=false` acceptance |
 | `cmd/wire/cmd_web_test.go` | `--web[=PORT]` optional port parsing, usage text, incompatible-flag errors, `wire web` validation and missing Git repo errors |
 | `internal/web/web_test.go` | Random password format/uniqueness, password normalisation, login/session/logout and cookie flags, auth-protected `/api/*`, graph/meta/report/export responses, CSP/security headers, Host-header rejection, `--no-aliases`, random and fixed port binding, `WIRE_NO_BROWSER`/`BROWSER` handling |
@@ -301,7 +304,7 @@ What is covered:
 | `internal/gui/isolate_test.go` | Isolation slider stops (Related/Direct/Dependencies/Only), mount-dependency example (no parent mount/submount/alias), Linked additive closure, slider hit/drag and pill exit, flow-lens recomputation |
 | `internal/gui/alias_test.go` | Alias target-visibility pruning with Hardware off/on and clicking visible char/block aliases selects the correct alias |
 | `internal/gui/spacing_test.go` | Default `1.60×`, range clamp, snapping, selected-node anchoring, slider hit mapping, adaptive dense-tier tooltip/status reporting |
-| `internal/gui/wheel_test.go` | Wayland vertical/horizontal wheel normalisation; pane scroll, zoom, chooser highlight directions |
+| `internal/gui/wheel_test.go` | Wayland vertical/horizontal wheel normalisation; canvas vertical scroll, Shift horizontal scroll, Ctrl+wheel zoom, inspector scroll, chooser highlight directions |
 | `internal/gui/tooltip_test.go` | Every hit region exposes a tooltip, node/control tooltip content, slider-drag/help-overlay suppression, mouse-leave hiding |
 | `internal/gui/deselect_test.go` | Clicking the selected card/breadcrumb again deselects it, reselect/select-other, deselection with Isolation (turns off), Linked/subsystem zoom retained |
 | `internal/gui/search_test.go` | Search results dropdown: multi-match rows/tooltips, keyboard ↑↓/Home/End/PgUp/PgDn/Enter, click selection, single/no-match/no-dropdown, reopen with Enter, wheel scrolling and Esc clear |
@@ -900,14 +903,14 @@ from the official `AppImage/appimagetool` continuous release when no
 `APPIMAGETOOL=/path/to/appimagetool`.
 
 ```sh
-make packages VERSION=1.5.0 GOARCH=amd64
-make packages VERSION=1.5.0 GOARCH=arm64   # cross/native; package metadata uses
+make packages VERSION=1.6.0 GOARCH=amd64
+make packages VERSION=1.6.0 GOARCH=arm64   # cross/native; package metadata uses
                                             # arm64/aarch64/armhf mappings
-make deb VERSION=1.5.0
-make rpm VERSION=1.5.0
-make appimage VERSION=1.5.0
+make deb VERSION=1.6.0
+make rpm VERSION=1.6.0
+make appimage VERSION=1.6.0
 make checksums
-make smoke-packages VERSION=1.5.0 GOARCH=amd64   # build + smoke-test dist/
+make smoke-packages VERSION=1.6.0 GOARCH=amd64   # build + smoke-test dist/
 make clean-dist
 ```
 
@@ -923,7 +926,7 @@ directory, so the same script works locally.
 
 `make build` injects `Version` with
 `-ldflags "-X wire/internal/model.Version=$(VERSION)"`; the default `VERSION` is
-`1.5.0`. Outputs go to `dist/`:
+`1.6.0`. Outputs go to `dist/`:
 
 | Target | Output |
 |---|---|
@@ -977,8 +980,8 @@ RPM repositories under `rpm/x86_64/` and `rpm/aarch64/`. It also writes
 - **Local test** (needs `dpkg-dev`, `apt-utils` and `createrepo-c`):
 
   ```sh
-  make deb rpm VERSION=1.5.0 GOARCH=amd64 DIST=/tmp/wire-incoming
-  VERSION=1.5.0 GITHUB_REPOSITORY=phedders/WIRE \
+  make deb rpm VERSION=1.6.0 GOARCH=amd64 DIST=/tmp/wire-incoming
+  VERSION=1.6.0 GITHUB_REPOSITORY=phedders/WIRE \
     bash packaging/repo/build-package-repo.sh /tmp/wire-incoming /tmp/wire-site
   python3 -m http.server 8099 --directory /tmp/wire-site
   ```
@@ -1008,8 +1011,8 @@ license into `debian:bookworm-slim` with `ca-certificates`, `git`, `less`,
 `man-db` and system Git `safe.directory=*`. The image entrypoint is
 `/usr/bin/wire` with default `help`.
 
-Local build: `make container VERSION=1.5.0` (or
-`docker build --build-arg VERSION=1.5.0 -t wire:local .`). Test with
+Local build: `make container VERSION=1.6.0` (or
+`docker build --build-arg VERSION=1.6.0 -t wire:local .`). Test with
 `docker run --rm wire:local version` and
 `docker run --rm -v "$PWD/history:/history" wire:local --git /history version`.
 
@@ -1062,8 +1065,8 @@ To cut a release:
 
 ```sh
 go test -count=1 ./... && go vet ./...
-git add -A && git commit -m "release: v1.5.0"
-git tag -a v1.5.0 -m "WIRE 1.5.0"
+git add -A && git commit -m "release: v1.6.0"
+git tag -a v1.6.0 -m "WIRE 1.6.0"
 git push origin main --tags
 ```
 

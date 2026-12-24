@@ -114,8 +114,8 @@ docker run --rm --entrypoint man ghcr.io/phedders/wire:latest wire
 ```
 
 - **Tags:** `latest` (current main build or latest non-prerelease release),
-  `main`/`edge` and `sha-<short>` for `main` pushes; release tags `v1.5.0`
-  publish `1.5.0`, `1.3`, `1` and `latest` (prerelease tags only publish their
+  `main`/`edge` and `sha-<short>` for `main` pushes; release tags `v1.6.0`
+  publish `1.6.0`, `1.3`, `1` and `latest` (prerelease tags only publish their
   version). Every build also gets `sha-<short>`.
 - **Root/user:** the image runs as root by default and configures Git
   `safe.directory=*` system-wide so mounted repositories work. Use
@@ -126,7 +126,7 @@ docker run --rm --entrypoint man ghcr.io/phedders/wire:latest wire
   use the native packages/binary or run the container with appropriate host
   namespaces and mounts. `git` history and `--extra-commands` operations work
   normally inside the container.
-- Local builds: `make container VERSION=1.5.0` builds a local `wire:local`
+- Local builds: `make container VERSION=1.6.0` builds a local `wire:local`
   image for the host architecture; the workflow uses Buildx/QEMU to build both
   architectures.
 
@@ -156,10 +156,10 @@ CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/wire ./cmd/wire
 Package locally (needs `dpkg-deb`, `rpmbuild`; AppImage downloads `appimagetool`):
 
 ```sh
-make packages VERSION=1.5.0 GOARCH=amd64   # -> dist/wire-linux-amd64,
-                                           #    wire_1.5.0_amd64.deb,
-                                           #    wire-1.5.0-1.x86_64.rpm,
-                                           #    wire-1.5.0-x86_64.AppImage,
+make packages VERSION=1.6.0 GOARCH=amd64   # -> dist/wire-linux-amd64,
+                                           #    wire_1.6.0_amd64.deb,
+                                           #    wire-1.6.0-1.x86_64.rpm,
+                                           #    wire-1.6.0-x86_64.AppImage,
                                            #    checksums.txt
 ```
 
@@ -522,7 +522,7 @@ the current direction. The same setting can be chosen at startup with
 | `--git-dir DIR` | — | Destination Git repository for `--format git` (overrides `--output`) |
 | `--extra-commands PATH` | — | For `--format git`: run commands listed in a file or a directory of command-list files and commit their output under `extras/` |
 | `--extra-timeout SECONDS` | `30` | Per-command timeout for `--extra-commands` |
-| `--git-exclude LIST` | — | For `--format git`: comma-separated subsystems to omit from the commit (e.g. `processes,services`; aliases such as `procs`, `svc`, `fs`, `hw` accepted) |
+| `--git-exclude LIST` | — | For `--format git`: comma-separated subsystems to omit from the commit (overrides config/defaults; `--git-exclude ""` disables exclusions; e.g. `processes,services`; aliases such as `procs`, `svc`, `fs`, `hw` accepted) |
 | `--git DIR` | — | Load a snapshot from this Git history repository instead of scanning the live system |
 | `--commit REF` | `HEAD` for report/export/info | Commit or ref to load with `--git`; omitted in GUI/TUI opens the searchable commit picker |
 | `--color MODE` | `auto` | `auto`, `always`, `never` for text output. `auto` honours `NO_COLOR`, `TERM=dumb` and TTY detection |
@@ -654,7 +654,7 @@ schema (`format_version` is `1`):
 ```json
 {
   "format_version": 1,
-  "generator": "wire 1.5.0",
+  "generator": "wire 1.6.0",
   "generated_at": "2026-12-23T13:58:52Z",
   "hostname": "host",
   "kernel": "7.4-amd64",
@@ -780,7 +780,8 @@ subsystems/tty.json
 - `snapshot.json` mirrors the graph metadata (`generator`, `generated_at`,
   `hostname`, `kernel`, `os`, `uid`, `is_root`), `warnings`, `sources`,
   `summary` and a `subsystems` list with group/title/file/node/edge counts.
-  When `--git-exclude` is used it also records `excluded_subsystems`.
+  Excluded subsystems (from defaults, config or `--git-exclude`) are recorded
+  in `excluded_subsystems`.
 - Nodes and edges are sorted deterministically and JSON keys are stable, so Git
   deltas and diffs stay meaningful across snapshots. Commit messages default to
   `wire snapshot: <hostname> <UTC timestamp>`.
@@ -828,13 +829,58 @@ wire --format git --git-dir /srv/wire-history --extra-commands /etc/wire/checks.
   a new commit without it removes stale `extras/` files from that commit and the
   worktree, while older commits keep their own data.
 
-Excluding volatile subsystems (`--git-exclude LIST`):
+Default exclusions and configuration:
 
-```sh
-# Skip processes and services so every commit only changes with real hardware,
-# storage, network, boot, module or alias changes
-wire --format git --git-dir /srv/wire-history --git-exclude processes,services
-```
+- By default `wire --format git` and `wire export --formats git` omit volatile
+  runtime subsystems that change constantly: **`processes`**, **`openfiles`**
+  (FDs) and **`sockets`**. Static inventory (hardware, storage, filesystems,
+  network, boot, modules, services, aliases, …) is saved.
+- Two optional JSON policy files are supported:
+  - global: `$XDG_CONFIG_HOME/wire/git.json` (normally
+    `~/.config/wire/git.json`);
+  - repository: `wire-git.json` at the history repository root (commit it so
+    clones share the policy; bare repositories read it from `HEAD`).
+  Repository fields override matching global fields; missing files are fine and
+  malformed JSON or unknown groups fail with exit 2.
+- Schema:
+
+  ```json
+  {
+    "exclude": ["services", "modules"],
+    "include": [],
+    "defaults": true
+  }
+  ```
+
+  - `exclude`: extra subsystem names/aliases to omit (always wins).
+  - `include`: non-empty whitelist; only these subsystems are saved and it
+    supersedes the automatic volatile defaults (so you can explicitly save
+    `processes`). Empty or omitted means no whitelist.
+  - `defaults`: when `include` is empty, `true` (or omitted) applies the
+    built-in exclusions (`processes`, `openfiles`, `sockets`); set `false` to
+    save every subsystem except `exclude`.
+- Examples:
+
+  ```sh
+  # Global: also exclude services
+  mkdir -p ~/.config/wire
+  printf '{"exclude":["services"]}\n' > ~/.config/wire/git.json
+
+  # History repo: save only storage, network and services
+  cat >/srv/wire-history/wire-git.json <<'JSON'
+  {"include":["storage","network","services"]}
+  JSON
+  ```
+
+- `--git-exclude LIST` (available on `wire --format git` and
+  `wire export --formats git`) overrides both config files and the built-in
+  defaults completely; `--git-exclude ""` disables exclusions and saves every
+  subsystem:
+
+  ```sh
+  # Explicit list (save processes too, but omit services)
+  wire --format git --git-dir /srv/wire-history --git-exclude services,openfiles,sockets
+  ```
 
 - `LIST` is comma-separated subsystem names or aliases: `hardware`/`hw`,
   `boot`/`bios`/`firmware`, `services`/`service`/`svc`/`units`/`systemd`, `sockets`/`sock`, `openfiles`/`fd`/`fds`,
@@ -855,9 +901,9 @@ wire --format git --git-dir /srv/wire-history --git-exclude processes,services
   `excluded_subsystems` when nothing is excluded.
 - Snapshots written with exclusions load normally with `wire --git`, reports,
   `info`, `diff`, TUI and GUI; excluded group chips simply have no objects.
-- Common choices: `processes` (PIDs/memory/command lines change constantly),
-  `services` (runtime counters/process counts), `naming` (alias churn) or
-  `modules` (refcounts).
+- Other common choices: `services` (runtime counters/process counts),
+  `naming` (alias churn) or `modules` (refcounts). `processes` (PIDs/memory/
+  command lines) changes constantly and is excluded by default.
 
 Viewing captured data: load a snapshot containing extras with
 `wire gui --git /srv/wire-history [--commit REF]` or
@@ -902,7 +948,7 @@ Automation with cron or a systemd timer:
 ```cron
 # Every 15 minutes, append a snapshot commit to a dedicated history repo
 */15 * * * * /usr/bin/wire --format git --git-dir /srv/wire-history \
-  --git-exclude processes,services >>/var/log/wire-history.log 2>&1
+  >>/var/log/wire-history.log 2>&1
 ```
 
 ```sh
@@ -1006,7 +1052,7 @@ Flags:
 | `--formats LIST` | `text,json,dot,mermaid` | Comma-separated subset; `git` must be selected alone and treats `DIR` as the history repository |
 | `--git DIR`, `--commit REF` | — | Read the snapshot from a Git history repo instead of collecting live data |
 | `--extra-commands PATH`, `--extra-timeout SECONDS` | — / `30` | With `git` format: run command-list file/directory and store outputs with the commit |
-| `--git-exclude LIST` | — | With `git` format: comma-separated subsystems to omit from the snapshot |
+| `--git-exclude LIST` | — | With `git` format: comma-separated subsystems to omit (overrides config/defaults; empty disables exclusions) |
 | `--color MODE` | `never` | Colour for the text export |
 | `--no-aliases` | off | Hide aliases in the text export |
 | `--width N` | `110` | Text wrap width |
@@ -1186,10 +1232,16 @@ The web UI includes:
   right-click attribute rows), clickable inspector references/FDs and
   shortcuts; **Start exploring**, the backdrop or `Esc` dismisses it and stores
   the marker.
-- **Flow map canvas:** pan by dragging the background, zoom with the mouse
-  wheel or **+**/**−**/**Fit**, click an object to inspect it, double-click to
-  center it, and hover for a tooltip. **Spacing** (0.40×–2.50×) relayouts the
-  map with adaptive dense-tier expansion.
+- **Flow map canvas:** pan by dragging the background or scrolling the wheel
+  (pans vertically; `Shift`+wheel pans horizontally), zoom with `Ctrl`+wheel
+  (or `⌘`+wheel on macOS) or **+**/**−**/**Fit**, click an object to inspect
+  it, double-click to center it, and hover for a tooltip. **Spacing**
+  (0.40×–2.50×) relayouts the map with adaptive dense-tier expansion.
+- **Dynamic node budget:** large views default to a fair **120-object** slice
+  (selected object, search matches and direct neighbours first) and show a
+  canvas banner with **+120**, **All** and **Auto** (or **Auto limit**) buttons;
+  `n` expands one step and `N` toggles show-all ↔ automatic limit. Jumping to a
+  hidden object from search or a reference includes it automatically.
 - **Search (`/`):** multi-match dropdown over labels, IDs, titles, attributes
   and kinds; `↑`/`↓` move through results, `Enter` selects, `Esc` clears.
   Selecting a hidden object auto-enables its group.

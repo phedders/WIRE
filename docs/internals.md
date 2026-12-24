@@ -55,6 +55,9 @@ Design rules:
 - **Collect once, view many:** collectors build a single `model.Graph`; every
   front-end consumes it. `layout.AssignRanks` is called after collection by the
   CLI, GUI and TUI entry points so ranks live on `Node.Rank` and are shared.
+- **Shared view budget:** `internal/viewlimit` applies the automatic 120-object
+  slice (selected/priority first, fair round-robin across groups) used by the
+  GUI, TUI and Web UIs.
 - **No global state:** the collector is a struct created per run; the GUI/TUI
   hold their own state around the graph.
 - **CGO-free:** the production binary uses only pure-Go dependencies and
@@ -68,7 +71,7 @@ Package `wire/internal/model` (`model.go`).
 
 ### Constants
 
-- `Version = "1.5.0"` (var; overridden at build time by `-ldflags -X wire/internal/model.Version=<version>`) — binary/report generator version.
+- `Version = "1.6.0"` (var; overridden at build time by `-ldflags -X wire/internal/model.Version=<version>`) — binary/report generator version.
 - `FormatVersion = 1` — JSON schema version.
 - Groups: `hardware`, `boot`, `services`, `processes`, `openfiles`,
   `virtualization`, `storage`, `network`, `sockets`, `tty`, `filesystem`,
@@ -682,17 +685,52 @@ operations.
 ### Clickable attribute references (`internal/refs`)
 
 `refs.ResolveAttr(g, n, key, value)` resolves a single attribute value to a
-referenced graph node: direct IDs, process parent/child PID fields
-(`ppid`/`parent_pid`/`pid`/`main_pid` → `proc:<pid>`), systemd unit references
-(`systemd_unit`/`activates`/triggers/service/unit → `unit:<name>`), module/driver
-names, network peer/netns, VG names, exact device/path/sysfs/mountpoint/where/
-what/fragment/backing/uuid fields, and unique exact node label matches. Literal
-multi-value/comma/newline attributes return nil, keeping non-reference values
-plain text. TUI detail rows, GUI inspector attribute items and Web attr-table
-rows use it to make attribute rows clickable (`actJump`/selected-node links);
-the GUI/Web/TUI neighbor/upstream/downstream rows already use the same jump
+referenced graph node. It is key-aware and prefers direct IDs, FD ownership
+edges (`fd-mount`/`fd-fs`/`fd-device`), process PID fields, systemd unit
+references (including dependency/relation fields), module/driver names,
+network peer/master/netns, VG names, socket listen/path pairs, storage
+`/dev/*` paths, device major/minor nodes, and mountpoints. Generic exact
+matching over canonical identity/path attrs skips derived `fd`/`alias` nodes so
+shared denormalized values (for example `/` or `/dev/dm-3` on thousands of FDs)
+do not make a reference look ambiguous. Literal multi-value/comma/newline
+attributes still return nil, keeping non-reference values plain text. TUI detail
+rows, GUI inspector attribute items and Web attr-table rows use the same logic
+to make attribute rows clickable (`actJump`/selected-node links); the
+GUI/Web/TUI neighbor/upstream/downstream rows already use the same jump
 behavior. Tests live in `internal/refs/refs_test.go` plus the TUI/GUI reference
 click tests.
+
+### Dynamic object budget (`internal/viewlimit`)
+
+`viewlimit.Apply(nodes, limit, selected, priority)` keeps large views readable:
+an effective limit (negative = unlimited, `0` = `DefaultLimit` 120, positive =
+explicit cap; `NextLimit` adds `Step` 120 and returns `-1` once the total is
+covered) selects a subset of the visible candidates. The selected object is
+always kept, priority nodes (search matches and direct neighbours) are placed
+first inside their group bucket, and remaining slots are filled round-robin
+across groups in canonical order so huge groups such as Open Files or Sockets
+cannot crowd out others. `Result` reports `Total`/`Shown`/`Hidden`/`Limit` and
+the allowed-ID mask.
+
+- **GUI:** `UI.nodeLimit` (0 auto, <0 all, >0 explicit) plus `limitTotal`,
+  `limitShown`, `limitHidden` and `limitEffective`. `rebuildLayout` builds the
+  scoped candidate list (groups, Linked, isolation, subsystem, filters),
+  applies `viewlimit.Apply` with search matches/`directSet` as priority and
+  intersects the allowed mask with the existing filter mask through the layout
+  `extraAllow` argument. `layoutKey` includes `|limit:<nodeLimit>`;
+  `setNodeLimit` invalidates/recomputes layout and `selectNode`/`goBack`/
+  `chooseSearchMatch` force a layout when the selected node was hidden.
+  `drawLimitBanner` draws the canvas **Limited / +120 / All / Auto** controls
+  (`actLimitMore`/`actLimitAll`/`actLimitAuto`), mirrored by `n`/`N`.
+- **TUI:** `tuiModel.nodeLimit` and the same `limit*` stats; `rebuildList`
+  sorts candidates then applies `viewlimit.Apply` before assigning
+  `m.visible`; `n`/`N` call `expandNodeLimit`/`toggleNodeLimitAll` and the list
+  title shows `limit shown/total (n more)` or `all total (limit off, N auto)`.
+- **Web:** `state.nodeLimit`/`state.limitInfo`; `computeVisible` wraps its
+  isolation/linked/group/filter result in `applyNodeLimit`, a JS mirror of the
+  shared resolver (selected kept, search/direct priority, group round-robin).
+  `relayout` updates `#limit-banner` (`+120`, `All`, `Auto`) and global `n`/`N`
+  keys call `expandNodeLimit`/`toggleNodeLimitAll`.
 
 ### Open file descriptors (`fds.go` + `internal/fds`)
 
@@ -1033,6 +1071,23 @@ optional `extras/` files supplied via `WriteOptions.Extras`):
   subsystem files are removed from new commits/worktrees like other snapshot
   paths.
 
+### Exclusion policy (`config.go`)
+
+`DefaultExcludeGroups` omits volatile runtime groups (`processes`, `openfiles`,
+`sockets`). `GlobalConfigPath()` resolves `$XDG_CONFIG_HOME/wire/git.json` via
+`os.UserConfigDir`; `LoadGlobalConfig`/`LoadRepoConfig` read JSON optional
+fields `include`, `exclude`, `defaults` (unknown fields are rejected).
+`LoadRepoConfig` reads `<repo>/wire-git.json` from the worktree, falling back to
+`git show HEAD:wire-git.json` for bare repos; the config file is an unrelated
+tracked file so `WriteSnapshot` preserves it across commits. `MergeConfig`
+layers repository fields over global fields (explicit empty arrays clear an
+inherited list). `ResolveExclusions` canonicalises names/aliases: a non-empty
+`include` is a whitelist that supersedes the built-in defaults; otherwise all
+groups minus defaults (unless `defaults:false`) minus `exclude`; `exclude`
+always wins. In `cmd/wire`, `resolveGitExclusions` applies precedence CLI
+`--git-exclude` (including explicit empty to disable) > repo config > global
+config > defaults before `WriteSnapshot`.
+
 `WriteSnapshot(repo, g, opts)`:
 
 1. creates or validates the repository (missing/empty directories are
@@ -1297,7 +1352,8 @@ Package `wire/internal/gui`.
   `""` = off); `sysMenuOpen`, `sysCursor`, `sysExpanded`, `sysOffset` (subsystem
   tree selector state);
   `spacing` (default `spacingDefault = 1.60`, range `spacingMin=0.40` ..
-  `spacingMax=2.50`, snap `0.05`);
+  `spacingMax=2.50`, snap `0.05`); `nodeLimit`/`limitTotal`/`limitShown`/
+  `limitHidden`/`limitEffective` for the dynamic object budget;
 - `selected`, `noSelection` (explicit deselection persists across relayouts),
   hover fields; search query/focus/matches/selection/dropdown offset/rect;
   right-click `contextNode`/`contextX,Y`/`contextBox`; 30-entry history;
@@ -1323,7 +1379,7 @@ size/scale, then layouts.
 ### Layout keys and filter modes
 
 `layoutKey()` = enabled group key + spacing + `|flip:<flipModules>` +
-`|sub:<subsystem>`, plus:
+`|sub:<subsystem>` + `|filters:<signature>` + `|limit:<nodeLimit>`, plus:
 
 - if `isolation > isolationOff`: `|isolate:<level>:<selected>` + `:linked`
   when linked + `|flow:<flow>`;
@@ -1702,9 +1758,10 @@ the subsystem zoom selector and `internal/gitstore` for history input.
   `extras`/`extrasSel`/`extrasFormat`/`extrasScroll`/`extrasListOffset`/
   `extrasLayoutKey`/`extrasLines`/`extrasVisible` (`extras.go`); diff viewer
   `diffReport`/`diffScroll`/`diffVisible`/`diffLines`/`diffWidth` (`diff.go`);
-  `selected`; `visible []*model.Node`; list/detail scroll offsets and detail
-  max; chooser title/items/index; subsystem `sysExpanded`/`sysCursor`/
-  `sysOffset`; 30-entry history; status.
+  `selected`; `visible []*model.Node`; `nodeLimit`/`limitTotal`/`limitShown`/
+  `limitHidden`/`limitEffective`; list/detail scroll offsets and detail max;
+  chooser title/items/index; subsystem `sysExpanded`/`sysCursor`/`sysOffset`;
+  30-entry history; status.
 - `loadTUIInput` returns loaded git extras as well as graph/commits/current
   commit; history load and refresh update `extras` and clear viewer state.
   `x`/`openExtras` uses `extras.go`: left-pane list + right-pane renderer with
@@ -1917,7 +1974,7 @@ When changing code, preserve these:
       through filesystem nodes.
 - [ ] Snapshot environment overrides are applied in documented order and only
       with `--snapshot`.
-- [ ] Wheel delta sign is positive = wheel up / zoom in / scroll up for both
+- [ ] Wheel delta sign is positive = wheel up / scroll up (Ctrl+wheel zooms in) for both
       backends.
 - [ ] UI help text, README, guides, snapshot captions and tests match the
       behaviour.

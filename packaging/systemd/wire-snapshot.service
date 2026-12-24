@@ -7,7 +7,7 @@ After=local-fs.target
 Type=oneshot
 # Adjust the history repository path (and add e.g. --no-commands/--timeout).
 # Optional: add --extra-commands /etc/wire/commands.d to capture command outputs.
-# Tip: add --git-exclude processes,services if volatile lists should not churn history.
+# Defaults omit processes/openfiles/sockets; customize in ~/.config/wire/git.json or repo wire-git.json.
 ExecStart=/usr/bin/wire --format git --git-dir /var/lib/wire/history
 Nice=10
 IOSchedulingClass=idle

@@ -7,6 +7,8 @@
   const GAP_Y = 16;
   const MARGIN = 40;
   const SPACING_DEFAULT = 1.6;
+  const DEFAULT_NODE_LIMIT = 120;
+  const NODE_LIMIT_STEP = 120;
 
   const $ = (id) => document.getElementById(id);
 
@@ -33,6 +35,8 @@
   const filterList = $('filter-list');
   const filterMenu = $('filter-menu');
   const firstUseModal = $('firstuse-modal');
+  const limitBanner = $('limit-banner');
+  const limitText = $('limit-text');
   const logModal = $('log-modal');
   const logTitle = $('log-title');
   const logSubtitle = $('log-subtitle');
@@ -58,6 +62,8 @@
     isolation: 'off',
     lastIsolation: 'direct',
     spacing: SPACING_DEFAULT,
+    nodeLimit: 0,
+    limitInfo: { total: 0, shown: 0, hidden: 0, limit: 0 },
     selected: null,
     hover: null,
     search: '',
@@ -358,6 +364,91 @@
     return set;
   }
 
+  function effectiveNodeLimit(limit) {
+    if (limit < 0) return 0;
+    if (limit === 0) return DEFAULT_NODE_LIMIT;
+    return limit;
+  }
+
+  function nextNodeLimit(current, total) {
+    if (current < 0) return -1;
+    const eff = effectiveNodeLimit(current) + NODE_LIMIT_STEP;
+    if (total > 0 && eff >= total) return -1;
+    return eff;
+  }
+
+  function applyNodeLimit(set) {
+    const eff = effectiveNodeLimit(state.nodeLimit);
+    const total = set.size;
+    if (eff === 0 || total <= eff) {
+      state.limitInfo = { total, shown: total, hidden: 0, limit: eff };
+      return set;
+    }
+    const selected = state.selected && set.has(state.selected) ? state.selected : null;
+    const priority = new Set();
+    const q = state.search.trim().toLowerCase();
+    if (q) {
+      for (const id of set) {
+        if ((state.haystack.get(id) || '').includes(q)) priority.add(id);
+      }
+    }
+    if (state.selected) {
+      const direct = directSet(state.selected);
+      if (direct) {
+        for (const id of direct) {
+          if (id !== state.selected) priority.add(id);
+        }
+      }
+    }
+    const buckets = new Map();
+    for (const id of set) {
+      if (id === selected) continue;
+      const n = state.nodes.get(id);
+      if (!n) continue;
+      const grp = n.group || '';
+      if (!buckets.has(grp)) buckets.set(grp, []);
+      buckets.get(grp).push(n);
+    }
+    if (priority.size) {
+      for (const [grp, list] of buckets) {
+        if (list.length < 2) continue;
+        const hi = [];
+        const lo = [];
+        for (const n of list) {
+          if (priority.has(n.id)) hi.push(n);
+          else lo.push(n);
+        }
+        buckets.set(grp, hi.concat(lo));
+      }
+    }
+    const groupKeys = [];
+    for (const grp of state.groupOrder) {
+      if (buckets.has(grp) && buckets.get(grp).length) groupKeys.push(grp);
+    }
+    for (const grp of [...buckets.keys()].sort()) {
+      if (!state.groupOrder.includes(grp)) groupKeys.push(grp);
+    }
+    const allowed = new Set();
+    if (selected) allowed.add(selected);
+    let shown = allowed.size;
+    for (let round = 0; shown < eff; round++) {
+      let added = false;
+      for (const grp of groupKeys) {
+        const list = buckets.get(grp);
+        if (!list || round >= list.length) continue;
+        const n = list[round];
+        if (!n || allowed.has(n.id)) continue;
+        allowed.add(n.id);
+        shown++;
+        added = true;
+        if (shown >= eff) break;
+      }
+      if (!added) break;
+    }
+    state.limitInfo = { total, shown: allowed.size, hidden: total - allowed.size, limit: eff };
+    return allowed;
+  }
+
   function computeVisible() {
     if (state.isolation !== 'off' && state.selected) {
       const eff = effectiveIsolation(state.isolation);
@@ -368,7 +459,7 @@
             if (n && n.group === 'naming') eff.delete(id);
           }
         }
-        return applyFilters(eff);
+        return applyNodeLimit(applyFilters(eff));
       }
     }
     const base = groupsAllowedSet();
@@ -383,7 +474,7 @@
         }
       }
     }
-    return applyFilters(base);
+    return applyNodeLimit(applyFilters(base));
   }
 
   // ---------- hidden-module bridges ----------
@@ -1153,9 +1244,23 @@
 
   function onWheel(ev) {
     ev.preventDefault();
-    const pt = eventPos(ev);
-    const factor = Math.exp(-ev.deltaY * 0.0014);
-    zoomAt(pt.x, pt.y, factor);
+    if (ev.ctrlKey || ev.metaKey) {
+      const pt = eventPos(ev);
+      const factor = Math.exp(-ev.deltaY * 0.0014);
+      zoomAt(pt.x, pt.y, factor);
+    } else {
+      // Default wheel scrolls the canvas pane; Shift+wheel/axis scrolls
+      // horizontally. The camera moves opposite to the scroll direction.
+      let dx = ev.deltaX || 0;
+      let dy = ev.deltaY || 0;
+      if (ev.shiftKey && dx === 0) {
+        dx = dy;
+        dy = 0;
+      }
+      state.camera.tx -= dx;
+      state.camera.ty -= dy;
+      requestDraw();
+    }
     tooltip.hidden = true;
   }
 
@@ -1284,57 +1389,135 @@
   function attrLinkTargetFor(n, key, value) {
     if (!n || value === undefined || value === null) return null;
     const raw = String(value).trim();
-    if (!raw || raw === '-' || /[\n\r]/.test(raw)) return null;
-    const direct = state.nodes.get(raw);
-    if (direct && direct.id !== n.id) return direct;
-    const k = String(key || '').toLowerCase();
-    const get = (id) => {
+    if (!raw || raw === '-' || raw.toLowerCase() === 'n/a' || raw.toLowerCase() === 'none' || /[\n\r]/.test(raw)) return null;
+    const byId = (id) => {
       const t = state.nodes.get(id);
       return t && t.id !== n.id ? t : null;
     };
-    const digits = /^\d+$/.test(raw);
-    if (['ppid', 'parent_pid', 'pid', 'owner_pid', 'main_pid'].includes(k) && digits) {
-      const t = get('proc:' + raw);
-      if (t) return t;
-    }
-    if (['systemd_unit', 'unit_name', 'activates', 'triggered_by', 'triggers'].includes(k) && !/[\s,]/.test(raw)) {
-      const t = get('unit:' + raw);
-      if (t) return t;
-    }
-    if (k === 'service' && /\.service$/.test(raw)) {
-      const t = get('unit:' + raw);
-      if (t) return t;
-    }
-    if (k === 'unit' && /\.(service|socket|timer|target|mount|path|slice|scope|swap|automount|device)$/.test(raw)) {
-      const t = get('unit:' + raw);
-      if (t) return t;
-    }
-    if (k === 'target' || k === 'vg') {
-      const t = get(k === 'vg' ? 'vg:' + raw : raw);
-      if (t) return t;
-    }
-    if (k === 'module' || k === 'driver') {
-      const hits = [];
+    const direct = byId(raw);
+    if (direct) return direct;
+    const k = String(key || '').toLowerCase();
+    const unique = (filter) => {
+      let found = null;
       for (const t of state.nodes.values()) {
-        if (t.id !== n.id && t.kind === 'module' && (t.label === raw || (t.attrs && t.attrs.module === raw))) hits.push(t);
+        if (!t || t.id === n.id || !filter(t)) continue;
+        if (found && found.id !== t.id) return null;
+        found = t;
       }
-      return hits.length === 1 ? hits[0] : null;
-    }
-    if ((!/[\s,]/.test(raw) || raw.startsWith('/'))) {
-      const fields = ['dev', 'device', 'path', 'sysfs', 'mountpoint', 'where', 'what', 'unit', 'fragment_path', 'backing_file', 'uuid', 'partuuid', 'wwid'];
-      const hits = [];
-      for (const t of state.nodes.values()) {
-        if (t.id === n.id) continue;
-        if (t.id === raw || t.label === raw) {
-          hits.push(t);
-          continue;
-        }
-        const attrs = t.attrs || {};
-        if (fields.some((f) => attrs[f] !== undefined && attrs[f] === raw)) hits.push(t);
+      return found;
+    };
+    const isDerived = (t) => t.kind === 'fd' || t.kind === 'alias';
+    const attrMatch = (t, keys) => {
+      const a = t.attrs || {};
+      return keys.some((f) => a[f] !== undefined && a[f] !== null && a[f] !== '' && String(a[f]) === raw);
+    };
+    const singleToken = !/[\s,]/.test(raw);
+    const unitRef = () => (singleToken ? byId('unit:' + raw) : null);
+    const edgeTarget = (kind) => {
+      let found = null;
+      for (const e of state.edges || []) {
+        if (!e || e.kind !== kind) continue;
+        let other = null;
+        if (e.from === n.id) other = e.to;
+        else if (e.to === n.id) other = e.from;
+        else continue;
+        const t = byId(other);
+        if (!t) continue;
+        if (found && found.id !== t.id) return null;
+        found = t;
       }
-      if (hits.length === 1) return hits[0];
+      return found;
+    };
+    const mounting = () => {
+      if (raw.includes(',')) return null;
+      return unique((t) => t.kind === 'mount' && ((t.attrs && t.attrs.mountpoint === raw) || t.label === raw));
+    };
+    const devicePath = () => {
+      if (!raw.startsWith('/')) return null;
+      return unique((t) => {
+        if (isDerived(t)) return false;
+        if (!['storage', 'hardware', 'tty', 'virtualization', 'audio'].includes(t.group)) return false;
+        return (t.attrs && t.attrs.dev === raw) || t.label === raw;
+      });
+    };
+    const moduleRef = () => {
+      if (!singleToken) return null;
+      return unique((t) => t.kind === 'module' && (t.label === raw || (t.attrs && t.attrs.module === raw)));
+    };
+    const listeningUnit = () => unique((t) => t.group === 'services' && t.kind === 'socket' &&
+      attrMatch(t, ['listen', 'listen_stream', 'listen_datagram', 'listen_fifo', 'listen_netlink', 'listen_special']));
+    const socketPath = () => unique((t) => t.kind === 'netsocket' && t.attrs && t.attrs.path === raw);
+    const storageName = () => unique((t) => {
+      if (isDerived(t) || t.group !== 'storage') return false;
+      if (t.label === raw || (t.attrs && (t.attrs.kernel === raw || t.attrs.dev_name === raw))) return true;
+      return !!(t.attrs && t.attrs.dev && String(t.attrs.dev).replace(/^\/dev\//, '') === raw);
+    });
+
+    // Open-file descriptors carry denormalized mount/filesystem/device values.
+    // Their owning graph edges are authoritative and avoid ambiguity with other
+    // descriptors sharing the same mountpoint or backing device.
+    if (n.kind === 'fd') {
+      if (k === 'mountpoint') { const t = edgeTarget('fd-mount'); if (t) return t; }
+      if (k === 'filesystem') { const t = edgeTarget('fd-fs'); if (t) return t; }
+      if (k === 'device') { const t = edgeTarget('fd-device'); if (t) return t; }
     }
-    return null;
+
+    if (['ppid', 'parent_pid', 'pid', 'owner_pid', 'main_pid', 'netlink_pid'].includes(k)) {
+      return /^\d+$/.test(raw) ? byId('proc:' + raw) : null;
+    }
+    if (['systemd_unit', 'unit_name', 'activates', 'triggered_by', 'triggers',
+      'service', 'unit', 'after', 'before', 'wants', 'requires', 'wanted_by',
+      'required_by', 'binds_to', 'conflicts', 'also', 'part_of', 'on_failure', 'on_success'].includes(k)) {
+      return unitRef();
+    }
+    if (k === 'target') return byId(raw) || unitRef();
+    if (k === 'vg') return byId('vg:' + raw) || unique((x) => x.kind === 'lvm-vg' && (x.label === raw || (x.attrs && x.attrs.vg === raw)));
+    if (['module', 'driver', 'depends', 'modules', 'used_by'].includes(k)) return moduleRef();
+    if (k === 'peer') return unique((x) => x.group === 'network' && (x.label === raw || (x.attrs && x.attrs.peer === raw)));
+    if (k === 'master') return unique((x) => x.kind === 'netdev' && (x.label === raw || x.id === 'net:' + raw));
+    if (k === 'netns') return unique((x) => x.kind === 'netns' && (x.label === raw || (x.attrs && x.attrs.dev === raw)));
+    if (k === 'device' || k === 'dev') {
+      const t = devicePath();
+      if (t) return t;
+      if (k === 'dev' && raw.includes(':')) {
+        return unique((x) => x.group === 'filesystem' && x.kind === 'fs' && x.attrs && x.attrs.dev === raw);
+      }
+      return null;
+    }
+    if (k === 'device_node') return unique((x) => x.kind === 'chardev' && x.attrs && x.attrs.major_minor === raw);
+    if (k === 'filesystem') return unique((x) => x.kind === 'fs' && (x.label === raw || (x.attrs && x.attrs.fstype === raw)));
+    if (['mountpoint', 'mountpoints', 'where', 'automount_where'].includes(k)) return mounting();
+    if (k === 'listen') return socketPath() || listeningUnit();
+    if (k === 'path') {
+      const t = listeningUnit() || socketPath();
+      if (t) return t;
+    }
+    if (['source', 'filename', 'what', 'root'].includes(k)) {
+      if (!raw.startsWith('/')) return null;
+      return mounting() || devicePath();
+    }
+    if (['slaves', 'pvs', 'holders', 'lvs', 'members', 'devices'].includes(k)) return storageName();
+
+    // Generic exact reference matching across canonical identity/path attrs.
+    // Skip derived nodes (FD rows and alias entries) because they repeat
+    // denormalized values such as mountpoint/device and would make almost every
+    // shared reference look ambiguous.
+    if (!singleToken && !raw.startsWith('/')) return null;
+    if (/^\d+$/.test(raw)) return null;
+    const identityAttrs = [
+      'dev', 'device', 'path', 'sysfs', 'mountpoint', 'where', 'what',
+      'unit', 'fragment_path', 'backing_file', 'uuid', 'partuuid', 'wwid',
+      'kernel', 'dev_name', 'dm_name', 'dm_uuid', 'usb_name', 'platform_name',
+      'major_minor', 'address', 'listen', 'listen_stream', 'listen_datagram',
+      'listen_fifo', 'listen_netlink', 'listen_special', 'target', 'module', 'alias',
+    ];
+    return unique((x) => {
+      if (isDerived(x)) return false;
+      if (raw.startsWith('/')) {
+        return x.id === raw || x.label === raw || attrMatch(x, ['path', 'mountpoint', 'where', 'what', 'source', 'listen', 'listen_stream', 'listen_datagram', 'listen_fifo', 'listen_special', 'fragment_path', 'backing_file', 'dev']);
+      }
+      return x.id === raw || x.label === raw || attrMatch(x, identityAttrs);
+    });
   }
 
   function renderInspector() {
@@ -1666,14 +1849,93 @@
     }, 4000);
   }
 
+  function nodeLimitSummary() {
+    const info = state.limitInfo || { total: 0, shown: 0, hidden: 0, limit: 0 };
+    if (info.hidden > 0) {
+      return `${info.shown} of ${info.total} objects shown (${info.hidden} hidden by limit)`;
+    }
+    if (state.nodeLimit < 0) {
+      return `all ${info.total} objects shown (limit off)`;
+    }
+    return `${info.shown} of ${info.total} objects shown (limit ${info.limit})`;
+  }
+
+  function setNodeLimit(limit) {
+    state.nodeLimit = limit;
+    relayout('fit');
+  }
+
+  function expandNodeLimit() {
+    if (state.nodeLimit < 0) {
+      flashStatus('Already showing all objects in this view (limit is off).');
+      return;
+    }
+    if (state.limitInfo.hidden <= 0) {
+      flashStatus('All objects in this view are already shown.');
+      return;
+    }
+    const next = nextNodeLimit(state.nodeLimit, state.limitInfo.total);
+    setNodeLimit(next);
+    if (state.limitInfo.hidden > 0) {
+      flashStatus(`Node limit expanded — ${nodeLimitSummary()}. Press n for more, N for all.`);
+    } else {
+      flashStatus(`Node limit expanded — ${nodeLimitSummary()}. Press N to return to the automatic limit.`);
+    }
+  }
+
+  function toggleNodeLimitAll() {
+    if (state.nodeLimit < 0) {
+      setNodeLimit(0);
+      flashStatus(`Automatic node limit restored — ${nodeLimitSummary()}. Press n to expand, N to show all.`);
+      return;
+    }
+    setNodeLimit(-1);
+    flashStatus(`Node limit off — ${nodeLimitSummary()}. Press N to return to the automatic limit.`);
+  }
+
+  function syncLimitBanner() {
+    if (!limitBanner) return;
+    const info = state.limitInfo || { total: 0, shown: 0, hidden: 0, limit: 0 };
+    if (!info.total || (state.nodeLimit === 0 && info.hidden === 0 && info.total <= DEFAULT_NODE_LIMIT)) {
+      limitBanner.hidden = true;
+      return;
+    }
+    const more = $('btn-limit-more');
+    const all = $('btn-limit-all');
+    const auto = $('btn-limit-auto');
+    let text = '';
+    if (info.hidden > 0) {
+      text = `Limited · ${info.shown} of ${info.total} objects`;
+      more.hidden = false;
+      all.hidden = false;
+      more.textContent = `+${NODE_LIMIT_STEP}`;
+      auto.hidden = state.nodeLimit === 0;
+    } else if (state.nodeLimit < 0) {
+      text = `Showing all ${info.total} objects · limit off`;
+      more.hidden = true;
+      all.hidden = true;
+      auto.hidden = false;
+      auto.textContent = 'Auto limit';
+    } else {
+      text = `Node limit ${info.limit} · ${info.shown} of ${info.total} shown`;
+      more.hidden = false;
+      all.hidden = false;
+      auto.hidden = false;
+    }
+    limitText.textContent = text;
+    limitBanner.hidden = false;
+  }
+
   function updateStatus() {
     if (!state.meta) return;
+    syncLimitBanner();
     if (statusFlash) {
       $('status').textContent = statusFlash;
       return;
     }
     const parts = [];
     parts.push(`${state.visible.size} shown / ${state.nodes.size} objects`);
+    if (state.limitInfo.hidden > 0) parts.push(`Limit: ${state.limitInfo.hidden} hidden (n expands, N all)`);
     parts.push(plural(state.visibleEdges.length, 'flow'));
     parts.push(`Flow: ${flowTitle(state.flow)}`);
     if (state.linked) parts.push('Linked');
@@ -2126,6 +2388,9 @@
     $('btn-fit').addEventListener('click', fitView);
     $('btn-zin').addEventListener('click', () => zoomCenter(1.2));
     $('btn-zout').addEventListener('click', () => zoomCenter(1 / 1.2));
+    $('btn-limit-more').addEventListener('click', expandNodeLimit);
+    $('btn-limit-all').addEventListener('click', toggleNodeLimitAll);
+    $('btn-limit-auto').addEventListener('click', () => setNodeLimit(0));
 
     const closeFirstUse = () => {
       state.firstUseOpen = false;
@@ -2378,6 +2643,14 @@
         case 'V':
           ev.preventDefault();
           openViewMenu();
+          break;
+        case 'n':
+          ev.preventDefault();
+          expandNodeLimit();
+          break;
+        case 'N':
+          ev.preventDefault();
+          toggleNodeLimitAll();
           break;
         case 'F':
         case 'Shift+F':

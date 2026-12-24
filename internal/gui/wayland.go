@@ -637,7 +637,7 @@ func (w *wlConn) handlePointer(opcode uint32, a *wlArgs) error {
 		val := a.fixed()
 		delta, horizontal := waylandWheelStep(axis, val)
 		if w.ui != nil {
-			w.ui.HandleEvent(Event{Type: EvWheel, X: w.ptrX, Y: w.ptrY, Delta: delta, Shift: horizontal || w.shiftDown})
+			w.ui.HandleEvent(Event{Type: EvWheel, X: w.ptrX, Y: w.ptrY, Delta: delta, Shift: horizontal || w.shiftDown, Ctrl: w.ctrlDown})
 		}
 	case 5: // frame
 	case 6, 7, 8: // axis_source, axis_stop, axis_discrete
@@ -651,7 +651,7 @@ func (w *wlConn) handlePointer(opcode uint32, a *wlArgs) error {
 
 // waylandWheelStep converts a wl_pointer.axis value to the UI's canonical
 // wheel convention: positive Delta means wheel up / away from the user (which
-// scrolls panes up and zooms in), negative means wheel down.
+// scrolls panes/canvas up; with Ctrl it zooms in), negative means wheel down.
 //
 // Wayland's vertical axis is positive when scrolling down, so its sign is
 // flipped here. The horizontal axis is positive when scrolling right; it is

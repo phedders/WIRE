@@ -24,6 +24,7 @@ import (
 	"wire/internal/refs"
 	"wire/internal/render"
 	"wire/internal/subsystem"
+	"wire/internal/viewlimit"
 )
 
 var tabs = []struct {
@@ -106,22 +107,27 @@ type tuiModel struct {
 	height  int
 	initDur time.Duration
 
-	tabIndex      int
-	showAliases   bool
-	flow          string
-	linked        bool
-	isolation     int // tuiIsoOff .. tuiIsoOnly
-	isolationLast int // last non-off stop restored by i
-	flipModules   bool
-	subsystemID   string // active /sys-modeled subsystem zoom ID, "" = off
-	query         string
-	mode          string // normal, search, choose, sys, help
-	selected      string
-	visible       []*model.Node
-	detailLinks   []detailLink
-	listOffset    int
-	detailOffset  int
-	detailMax     int
+	tabIndex       int
+	showAliases    bool
+	flow           string
+	linked         bool
+	isolation      int // tuiIsoOff .. tuiIsoOnly
+	isolationLast  int // last non-off stop restored by i
+	flipModules    bool
+	subsystemID    string // active /sys-modeled subsystem zoom ID, "" = off
+	query          string
+	mode           string // normal, search, choose, sys, help
+	selected       string
+	visible        []*model.Node
+	nodeLimit      int // 0 auto (viewlimit.DefaultLimit), <0 unlimited, >0 explicit cap
+	limitTotal     int
+	limitShown     int
+	limitHidden    int
+	limitEffective int
+	detailLinks    []detailLink
+	listOffset     int
+	detailOffset   int
+	detailMax      int
 
 	chooseTitle string
 	chooseItems []model.Neighbor
@@ -646,6 +652,28 @@ func (m *tuiModel) rebuildList() {
 		}
 		return a.ID < b.ID
 	})
+	priority := map[string]bool{}
+	if m.selected != "" {
+		for id := range m.directSet() {
+			if id != m.selected {
+				priority[id] = true
+			}
+		}
+	}
+	limitRes := viewlimit.Apply(vis, m.nodeLimit, m.selected, priority)
+	m.limitTotal = limitRes.Total
+	m.limitShown = limitRes.Shown
+	m.limitHidden = limitRes.Hidden
+	m.limitEffective = limitRes.Limit
+	if limitRes.Hidden > 0 {
+		limited := make([]*model.Node, 0, limitRes.Shown)
+		for _, n := range vis {
+			if limitRes.Allowed[n.ID] {
+				limited = append(limited, n)
+			}
+		}
+		vis = limited
+	}
 	m.visible = vis
 	if m.selected != "" && m.indexOfSelected() < 0 {
 		if len(vis) > 0 {
@@ -659,6 +687,50 @@ func (m *tuiModel) rebuildList() {
 	}
 	m.detailOffset = 0
 	m.ensureListVisible()
+}
+
+func (m *tuiModel) limitSummary() string {
+	if m.limitHidden > 0 {
+		return fmt.Sprintf("%d of %d objects shown (%d hidden by limit)", m.limitShown, m.limitTotal, m.limitHidden)
+	}
+	if m.nodeLimit < 0 {
+		return fmt.Sprintf("all %d objects shown (limit off)", m.limitTotal)
+	}
+	return fmt.Sprintf("%d of %d objects shown (limit %d)", m.limitShown, m.limitTotal, m.limitEffective)
+}
+
+func (m *tuiModel) setNodeLimit(limit int) {
+	m.nodeLimit = limit
+	m.rebuildList()
+	m.ensureListVisible()
+}
+
+func (m *tuiModel) expandNodeLimit() {
+	if m.nodeLimit < 0 {
+		m.status = "Already showing all objects in this view (limit is off)."
+		return
+	}
+	if m.limitHidden <= 0 {
+		m.status = "All objects in this view are already shown."
+		return
+	}
+	next := viewlimit.NextLimit(m.nodeLimit, m.limitTotal)
+	m.setNodeLimit(next)
+	if m.limitHidden > 0 {
+		m.status = "Node limit expanded — " + m.limitSummary() + ". Press n for more, N for all."
+	} else {
+		m.status = "Node limit expanded — " + m.limitSummary() + ". Press N to return to the automatic limit."
+	}
+}
+
+func (m *tuiModel) toggleNodeLimitAll() {
+	if m.nodeLimit < 0 {
+		m.setNodeLimit(0)
+		m.status = "Automatic node limit restored — " + m.limitSummary() + ". Press n to expand, N to show all."
+		return
+	}
+	m.setNodeLimit(-1)
+	m.status = "Node limit off — " + m.limitSummary() + ". Press N to return to the automatic limit."
 }
 
 func (m *tuiModel) indexOfSelected() int {
@@ -1116,6 +1188,10 @@ func (m *tuiModel) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.cycleTab(-1)
 	case "v":
 		m.openViewMenu()
+	case "n":
+		m.expandNodeLimit()
+	case "N", "shift+n":
+		m.toggleNodeLimitAll()
 	case "1", "2", "3", "4", "5", "6", "7", "8", "9", "0":
 		key := msg.String()
 		for i, t := range tabs {
@@ -1516,7 +1592,11 @@ func (m *tuiModel) updateSearch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.selected = m.visible[idx].ID
 			m.ensureListVisible()
 			m.detailOffset = 0
-			m.status = fmt.Sprintf("%d match(es) for %q; filter stays active until Esc.", len(m.visible), m.query)
+			matches := m.limitTotal
+			if matches == 0 {
+				matches = len(m.visible)
+			}
+			m.status = fmt.Sprintf("%d match(es) for %q; filter stays active until Esc.", matches, m.query)
 		} else {
 			m.status = "No objects match " + fmt.Sprintf("%q", m.query)
 		}
@@ -2010,6 +2090,11 @@ func (m *tuiModel) View() string {
 		} else if m.query != "" {
 			listTitle = fmt.Sprintf(" Objects · %s · filter %q · %d shown ", tabs[m.tabIndex].label, m.query, len(m.visible))
 		}
+		if m.limitHidden > 0 {
+			listTitle = strings.TrimSuffix(listTitle, " ") + fmt.Sprintf(" · limit %d/%d (n more) ", m.limitShown, m.limitTotal)
+		} else if m.nodeLimit < 0 && m.limitTotal > 0 {
+			listTitle = strings.TrimSuffix(listTitle, " ") + fmt.Sprintf(" · all %d (limit off, N auto) ", m.limitTotal)
+		}
 		leftLines = append(leftLines, lipgloss.NewStyle().Bold(true).Foreground(accent).Render(ansi.Truncate(listTitle, leftW, "…")))
 		m.ensureListVisible()
 		if len(m.visible) == 0 {
@@ -2077,7 +2162,7 @@ func (m *tuiModel) View() string {
 	body := lipgloss.JoinHorizontal(lipgloss.Top, leftBox, rightBox)
 
 	// Footer.
-	hints := "↑↓ · PgUp/Dn · Shift/Ctrl+↑↓ detail · u/d · i iso · I stop · l link · f flow · F filters · m prio · s sys · v views · h hist · x data · D diff · J journal · S syslog · Tab · / find · a · Bksp · r · e export · ?/q"
+	hints := "↑↓ · PgUp/Dn · Shift/Ctrl+↑↓ detail · u/d · i iso · I stop · l link · f flow · F filters · m prio · s sys · v views · n/N limit · h hist · x data · D diff · J journal · S syslog · Tab · / find · a · Bksp · r · e export · ?/q"
 	footer1 := lipgloss.NewStyle().Foreground(muted).Render(ansi.Truncate(hints, m.width, "…"))
 	line2 := ""
 	if m.mode == "help" {
@@ -2409,6 +2494,7 @@ func (m *tuiModel) helpLines(w int) []string {
 		"  Tab / Shift+Tab   cycle views (All, Storage, Net, TTY, Filesystems,",
 		"  or 1…9, 0         Audio, HW, Modules, Aliases, Boot & BIOS, Services, Procs, Virt, Sockets, FDs)",
 		"  v                 view menu: jump to any view/system (↑↓ Enter; Esc closes)",
+		"  n / N             expand the node budget (+120) / toggle show-all ↔ automatic limit",
 		"  /                 search/filter id, label, attrs, IP, UUID, mountpoint",
 		"                    Enter keeps the filter; Esc clears it",
 		"",

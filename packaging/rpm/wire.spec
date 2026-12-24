@@ -1,4 +1,4 @@
-%{!?wire_version:%global wire_version 1.5.0}
+%{!?wire_version:%global wire_version 1.6.0}
 %{!?wire_release:%global wire_release 1}
 %{!?wire_buildarch:%global wire_buildarch x86_64}
 

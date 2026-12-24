@@ -356,10 +356,10 @@ foundVisual:
 				ui.HandleEvent(Event{Type: EvDown, X: x, Y: y, Right: true, Shift: e.State&xproto.ModMaskShift != 0})
 				dirty = true
 			case 4:
-				ui.HandleEvent(Event{Type: EvWheel, X: x, Y: y, Delta: 1, Shift: e.State&xproto.ModMaskShift != 0})
+				ui.HandleEvent(Event{Type: EvWheel, X: x, Y: y, Delta: 1, Shift: e.State&xproto.ModMaskShift != 0, Ctrl: e.State&xproto.ModMaskControl != 0})
 				dirty = true
 			case 5:
-				ui.HandleEvent(Event{Type: EvWheel, X: x, Y: y, Delta: -1, Shift: e.State&xproto.ModMaskShift != 0})
+				ui.HandleEvent(Event{Type: EvWheel, X: x, Y: y, Delta: -1, Shift: e.State&xproto.ModMaskShift != 0, Ctrl: e.State&xproto.ModMaskControl != 0})
 				dirty = true
 			}
 		case xproto.ButtonReleaseEvent:

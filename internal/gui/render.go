@@ -13,6 +13,7 @@ import (
 	"wire/internal/logs"
 	"wire/internal/model"
 	"wire/internal/refs"
+	"wire/internal/viewlimit"
 )
 
 // Render rasterizes the complete UI into an RGBA image at the current window
@@ -24,6 +25,7 @@ func (u *UI) Render() *image.RGBA {
 	u.hits = u.hits[:0]
 	u.trailRects = u.trailRects[:0]
 	u.drawCanvas(c)
+	u.drawLimitBanner(c)
 	u.drawInspector(c)
 	u.drawToolbar(c)
 	u.drawHeader(c)
@@ -1445,6 +1447,99 @@ func (u *UI) drawToolbar(c *canvas) {
 	}
 }
 
+// drawLimitBanner shows the current soft object budget over the canvas and
+// provides clickable expander controls. It is only drawn when the active view
+// has enough objects to be limited (or an explicit/all setting is active).
+func (u *UI) drawLimitBanner(c *canvas) {
+	if u.limitTotal == 0 {
+		return
+	}
+	if u.nodeLimit == 0 && u.limitHidden == 0 && u.limitTotal <= viewlimit.DefaultLimit {
+		return
+	}
+	cr := u.canvasRect()
+	if cr.W < 340 || cr.H < 130 {
+		return
+	}
+	type btn struct {
+		label string
+		act   action
+	}
+	var label string
+	var btns []btn
+	switch {
+	case u.limitHidden > 0:
+		label = fmt.Sprintf("Limited · %d of %d objects", u.limitShown, u.limitTotal)
+		btns = append(btns, btn{fmt.Sprintf("+%d", viewlimit.Step), actLimitMore}, btn{"All", actLimitAll})
+		if u.nodeLimit != 0 {
+			btns = append(btns, btn{"Auto", actLimitAuto})
+		}
+	case u.nodeLimit < 0:
+		label = fmt.Sprintf("Showing all %d objects · limit off", u.limitTotal)
+		btns = append(btns, btn{"Auto limit", actLimitAuto})
+	default:
+		label = fmt.Sprintf("Node limit %d · %d of %d shown", u.limitEffective, u.limitShown, u.limitTotal)
+		btns = append(btns, btn{"All", actLimitAll}, btn{"Auto", actLimitAuto})
+	}
+	const pad = 12.0
+	const gap = 8.0
+	const bh = 24.0
+	labelW := float64(u.fonts.measure(fontRegular, 10, label))
+	btnWidths := make([]float64, len(btns))
+	totalBtn := 0.0
+	for i, b := range btns {
+		btnWidths[i] = float64(u.fonts.measure(fontBold, 10, b.label)) + 20
+		totalBtn += btnWidths[i]
+		if i > 0 {
+			totalBtn += 4
+		}
+	}
+	maxLabel := cr.W - 2*pad - 34 - gap - totalBtn - 16
+	if maxLabel < 80 {
+		maxLabel = 80
+	}
+	label = u.fonts.fit(fontRegular, 10, label, int(maxLabel))
+	labelW = float64(u.fonts.measure(fontRegular, 10, label))
+	w := pad + 10 + labelW + gap + totalBtn + pad
+	if w > cr.W-16 {
+		w = cr.W - 16
+	}
+	h := 36.0
+	x := cr.X + 14
+	y := cr.Y + cr.H - h - 14
+	hov := u.hoveredHit(actLimitMore, "", 0) || u.hoveredHit(actLimitAll, "", 0) || u.hoveredHit(actLimitAuto, "", 0)
+	bg := hex("#0d1830")
+	bd := pal.BorderStrong
+	if hov {
+		bd = pal.Accent
+	}
+	c.roundRect(x+3, y+4, w, h, 10, pal.Black, 0.35)
+	c.roundRect(x, y, w, h, 10, bg, 0.96)
+	c.roundRectStroke(x, y, w, h, 10, 1.1, bd, 0.95)
+	c.circle(x+pad+3, y+h/2, 3.2, pal.Accent, 1)
+	c.text(fontRegular, 10, label, x+pad+13, y+h/2+3.5, pal.Text, 1)
+	bx := x + w - pad - totalBtn
+	for i, b := range btns {
+		bw := btnWidths[i]
+		by := y + (h-bh)/2
+		bhov := u.hoveredHit(b.act, "", 0)
+		bbg := hex("#152342")
+		bbd := pal.Border
+		tc := pal.Text
+		if bhov {
+			bbg = pal.CardHover
+			bbd = pal.Accent
+			tc = pal.White
+		}
+		c.roundRect(bx, by, bw, bh, 7, bbg, 1)
+		c.roundRectStroke(bx, by, bw, bh, 7, 1.0, bbd, 1)
+		tw := u.fonts.measure(fontBold, 10, b.label)
+		c.text(fontBold, 10, b.label, bx+(bw-float64(tw))/2, by+16, tc, 1)
+		u.addHit(rect{bx, by, bw, bh}, b.act, "", 0)
+		bx += bw + 4
+	}
+}
+
 func plural(n int) string {
 	if n == 1 {
 		return ""
@@ -1474,7 +1569,7 @@ type footerLayout struct {
 func (u *UI) footerGeometry(W float64) footerLayout {
 	fl := footerLayout{
 		y:        float64(u.height) - footerH,
-		hints:    "click object · u/d walk · i isolate · l linked · m driver · s systems · J/S logs · scroll zoom · drag pan · ? help",
+		hints:    "click object · u/d walk · i isolate · l linked · m driver · s systems · n/N limit · J/S logs · scroll zoom · ? help",
 		trackW:   112.0,
 		valueW:   44.0,
 		baseline: float64(u.height) - footerH + 21.5,
@@ -2525,7 +2620,7 @@ func (u *UI) drawHelp(c *canvas) {
 			"Hover any card, chip, button, slider, attribute, breadcrumb segment or status line for a tooltip.",
 			"u / d   walk upstream / downstream. One neighbour jumps directly; several open a chooser (↑↓ + Enter).",
 			"Backspace / ‹ Back   history.   /   search: type to highlight; multiple matches open a dropdown (↑↓/PgUp PgDn, Enter or click selects one; Esc clears).",
-			"Drag the canvas to pan. Scroll to zoom at the pointer. + / − zoom, 0 or Fit = whole-map overview.",
+			"Drag or wheel-scroll the canvas to pan. Ctrl+wheel zooms at the pointer; + / − zoom, 0 or Fit = whole-map overview.",
 			"Drag Spacing to tighten/spread (0.40×–2.50× base, default 1.60×; dense tiers auto-expand); [ / ] step, \\ resets.",
 			"f cycle flow lens (All → Data → Info)   ·   i toggle isolation (Off ↔ last stop)   ·   l Linked selector   ·   a aliases   ·   r rescan   ·   e export   ·   h history   ·   ? help   ·   q quit.",
 			"s open the subsystem zoom tree (/sys-modeled /sys/bus, /sys/class, /sys/block, /sys/fs, /sys/firmware, /sys/module, /dev). ↑↓ move, ←→ expand/collapse, Enter zooms, Esc/click the pill exits.",
@@ -2555,6 +2650,7 @@ func (u *UI) drawHelp(c *canvas) {
 			"Select / (root mount) and press d to follow storage downstream, or u to climb back to the physical port.",
 			"Journal / syslog: select a systemd service or socket and press J (or the Journal header button) to open its journalctl output, or S (Syslog button) to scan syslog for relevant lines in a scrollable pager (↑↓/PgUp/PgDn/Home/End, Esc closes; J/S switch source).",
 			"View selector: click the Views header button or press v to jump to a single group view (Storage, Net, HW, Sockets, FDs, Services, Procs, Virt, ...) or All; use ↑↓/j/k, Home/End, PgUp/PgDn, Enter, and Esc/v.",
+			"Dynamic node budget: large views automatically show a fair 120-object slice (selected, search matches and direct neighbours first). Press n or click +120 on the canvas banner to expand, N (or All) to show everything, and N/Auto to restore the automatic limit.",
 			"Open file descriptors: process, service, scope and container inspectors list open file descriptors (regular files, directories, devices); click a row (or use TUI detail click) to explore its size, location, mountpoint, filesystem and backing device and their upstream dependencies.",
 			"Clickable attributes: attribute values that reference another object (parent PID, systemd unit, device/path/mountpoint, module, target, unit lists, ...) are highlighted and clickable in the GUI/Web/TUI info panes to jump to that object.",
 			"Field filters: right-click an attribute row and choose Whitelist or Blacklist; whitelist shows only objects whose field equals that value, blacklist hides matching objects. The Filters header button or F opens the filter editor (toggle mode, remove, clear all).",
@@ -2568,7 +2664,7 @@ func (u *UI) drawHelp(c *canvas) {
 				"Views (button or v): open the view selector and jump straight to one group view/system (Storage, Net, Audio, Sockets, FDs, Services, Procs, Virt, ...) or All with object counts; ↑↓/j/k, PgUp/PgDn, Home/End, Enter, Esc/v.",
 				"Filters (button or F): right-click any inspector attribute row (or TUI list row) → Whitelist field = value (show only matches) or Blacklist field = value (hide matches). Filter editor toggles whitelist/blacklist, removes rows and has Clear all.",
 				"Clickable inspector: attributes that reference another object (Parent PID, Systemd unit, device/path/mount/module) jump to it; OPEN FILE DESCRIPTORS rows are clickable too; right-click objects for actions.",
-				"More shortcuts: / search · f flow lens · i isolate · l Linked · s subsystem tree · m driver priority · J journal · S syslog · x extra data · h history · D diff · r rescan · e/E export · ? this help · q quit.",
+				"More shortcuts: / search · f flow lens · i isolate · l Linked · s subsystem tree · m driver priority · n/N expand or toggle the node limit · J journal · S syslog · x extra data · h history · D diff · r rescan · e/E export · ? this help · q quit.",
 				"New views/enrichment: Sockets and FDs tabs, Virt (libvirt VMs + Docker/Podman/Incus/LXD/LXC), systemd sockets/timers/etc, mount disk+inode usage, and hidden-module bridges when Modules is off.",
 			},
 		}}, blocks...)

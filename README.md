@@ -201,6 +201,12 @@ On the first launch with no saved GUI/TUI settings file, a **first-use help
 page** opens with a quick tour of the view selector, filters and shortcuts; the
 Web UI shows the same first-use guide on first visit.
 
+Large views use a **dynamic node budget** (120 objects by default) so thousands
+of sockets/FDs/processes do not swamp the map: the selected object, search
+matches and direct neighbours are kept first, remaining slots are shared fairly
+across groups, and the canvas/TUI/Web controls can expand by `+120`, show
+**All** (`n`/`N`) or return to the automatic limit.
+
 The TUI gives you the same upstream/downstream walk, flow lenses, search, views,
 Linked and isolation modes (all four stops), history, mouse clicks/wheel,
 live driver-priority toggle (`m`), view selector menu (`v`, also in the GUI and Web UI), libvirt/container view
@@ -261,8 +267,9 @@ wire tui --git /srv/wire-history
 # Capture outputs of commands listed in a file or directory with the commit
 wire --format git --git-dir /srv/wire-history --extra-commands /etc/wire/checks.d
 
-# Skip volatile subsystems (e.g. processes/services) to keep history small
-wire --format git --git-dir /srv/wire-history --git-exclude processes,services
+# Volatile processes/openfiles/sockets are excluded by default; override with
+# ~/.config/wire/git.json, a repo wire-git.json, or --git-exclude
+wire --format git --git-dir /srv/wire-history --git-exclude processes,openfiles,sockets,services
 
 # Compare two snapshots (text, JSON, DOT or Mermaid)
 wire diff --git /srv/wire-history HEAD~1 HEAD
@@ -273,6 +280,12 @@ wire diff --git /srv/wire-history --format dot HEAD~10 HEAD | dot -Tsvg -o diff.
 git -C /srv/wire-history show HEAD:subsystems/storage.json | \
   jq -r '.nodes[] | select(.kind=="disk") | .label'
 ```
+
+Volatile runtime subsystems (`processes`, `openfiles`/FDs and `sockets`) are
+excluded by default. Configure different include/exclude rules in
+`~/.config/wire/git.json` and/or a repository-root `wire-git.json` (committed
+with the history repo), or override everything for one run with
+`--git-exclude LIST` (`--git-exclude ""` saves every group).
 
 Each commit contains `snapshot.json` (host, kernel, generator, timestamp,
 warnings, sources, summary and subsystem index) and
@@ -336,14 +349,14 @@ chmod +x wire-linux-amd64
 mv wire-linux-amd64 ~/.local/bin/wire && wire version
 
 # Debian / Ubuntu
-sudo apt install ./wire_1.5.0_amd64.deb
+sudo apt install ./wire_1.6.0_amd64.deb
 
 # Fedora / RHEL-family
-sudo dnf install ./wire-1.5.0-1.x86_64.rpm
+sudo dnf install ./wire-1.6.0-1.x86_64.rpm
 
 # AppImage (no install)
-chmod +x wire-1.5.0-x86_64.AppImage
-./wire-1.5.0-x86_64.AppImage gui
+chmod +x wire-1.6.0-x86_64.AppImage
+./wire-1.6.0-x86_64.AppImage gui
 
 # Verify downloads
 sha256sum -c checksums.txt
@@ -352,7 +365,7 @@ sha256sum -c checksums.txt
 Releases are self-contained static binaries; there is no runtime, C library or
 desktop toolkit dependency. Packages include the `wire(1)` manual page
 (`man wire`). Package maintainers can build the same artifacts
-locally with `make packages VERSION=1.5.0` (see the
+locally with `make packages VERSION=1.6.0` (see the
 [development guide](docs/development.md#packaging-and-releases)).
 
 ### APT and RPM package repositories
@@ -435,7 +448,7 @@ docker run --rm ghcr.io/phedders/wire:latest version
 docker run --rm ghcr.io/phedders/wire:latest --no-commands --format json > snapshot.json
 docker run --rm -it ghcr.io/phedders/wire:latest tui
 docker run --rm -v /srv/wire-history:/history \
-  ghcr.io/phedders/wire:latest --format git --git-dir /history --git-exclude processes,services
+  ghcr.io/phedders/wire:latest --format git --git-dir /history
 ```
 
 | Tag | Source |
@@ -453,7 +466,7 @@ uses `git config --system --add safe.directory '*'` so mounted history repos
 work; use `--user $(id -u):$(id -g)` for host-owned writable volumes. The
 container sees its own `/proc`, `/sys` and `/dev`; use host namespaces/mounts
 or the native packages when you need full host visibility. Build locally with
-`make container VERSION=1.5.0` (amd64 for the host architecture) or
+`make container VERSION=1.6.0` (amd64 for the host architecture) or
 `docker buildx build --platform linux/amd64,linux/arm64 -t wire:local .`.
 
 ### `go install`
@@ -470,7 +483,7 @@ go install github.com/phedders/wire/cmd/wire@latest
 git clone https://github.com/phedders/wire.git
 cd wire
 make build                         # -> bin/wire (static, stripped)
-make packages VERSION=1.5.0        # -> dist/ static binary, deb, rpm, AppImage, checksums
+make packages VERSION=1.6.0        # -> dist/ static binary, deb, rpm, AppImage, checksums
 ./bin/wire version
 ```
 
@@ -493,7 +506,7 @@ wire --format dot > map.dot             # dot -Tsvg map.dot -o map.svg
 wire --format mermaid > map.mmd         # paste into a Mermaid renderer
 wire --format git --git-dir ./history   # commit snapshot as subsystem objects
 wire --format git --git-dir ./history --extra-commands ./checks.d   # + command outputs
-wire --format git --git-dir ./history --git-exclude processes,services  # omit volatile groups
+wire --format git --git-dir ./history   # default excludes processes, openfiles, sockets
 wire diff --git ./history HEAD~1 HEAD   # added/removed/changed nodes + edges
 wire --git ./history --format json      # read a historical snapshot back
 wire diff --git ./history HEAD~1 HEAD   # compare two snapshot commits
@@ -524,7 +537,7 @@ wire web --no-commands                  # same web UI as a subcommand
 
 ```sh
 $ wire version
-wire 1.5.0 (format 1)
+wire 1.6.0 (format 1)
 ```
 
 ## Selectors at a glance

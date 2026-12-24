@@ -54,3 +54,39 @@ func TestGUIClickableAttributeReferences(t *testing.T) {
 		}
 	}
 }
+
+func TestGUIClickableFDReferences(t *testing.T) {
+	g := model.New()
+	g.Hostname = "fd-refs-test"
+	proc := g.AddNode(&model.Node{ID: "proc:100", Kind: "process", Group: model.GroupProcesses, Label: "worker",
+		Attrs: map[string]string{"pid": "100"}})
+	blk := g.AddNode(&model.Node{ID: "blk:dm-3", Kind: "lv", Group: model.GroupStorage, Label: "root",
+		Attrs: map[string]string{"dev": "/dev/dm-3"}})
+	mnt := g.AddNode(&model.Node{ID: "mnt:root", Kind: "mount", Group: model.GroupFilesystem, Label: "/",
+		Attrs: map[string]string{"mountpoint": "/", "source": "/dev/dm-3"}})
+	fsNode := g.AddNode(&model.Node{ID: "fs:bcachefs:test", Kind: "fs", Group: model.GroupFilesystem, Label: "bcachefs",
+		Attrs: map[string]string{"fstype": "bcachefs", "mountpoints": "/"}})
+	fd := g.AddNode(&model.Node{ID: "fd:100:5", Kind: "fd", Group: model.GroupOpenFiles, Label: "fd 5 /dev/null",
+		Attrs: map[string]string{"fd": "5", "pid": "100", "path": "/dev/null", "mountpoint": "/", "device": "/dev/dm-3", "filesystem": "bcachefs"}})
+	g.AddEdge(proc.ID, fd.ID, "holds open", model.ClassData, "process-fd")
+	g.AddEdge(mnt.ID, fd.ID, "hosts open file", model.ClassData, "fd-mount")
+	g.AddEdge(fsNode.ID, fd.ID, "filesystem", model.ClassData, "fd-fs")
+	g.AddEdge(blk.ID, fd.ID, "device", model.ClassData, "fd-device")
+	g.Finalize()
+	layout.AssignRanks(g)
+	u, err := NewUI(g, Options{Width: 1440, Height: 900})
+	if err != nil {
+		t.Fatalf("NewUI: %v", err)
+	}
+	for _, want := range []string{mnt.ID, blk.ID, fsNode.ID, proc.ID} {
+		if !u.selectNode(fd.ID, false, false) {
+			t.Fatal("select fd failed")
+		}
+		u.Render()
+		hit := contextHit(t, u, actJump, want)
+		clickRect(u, hit.r)
+		if u.selected != want {
+			t.Fatalf("clicking fd reference selected %q, want %q", u.selected, want)
+		}
+	}
+}

@@ -81,6 +81,13 @@ after `--reset-settings` without `--no-settings`), the TUI opens a dedicated
 filters, J/S logs, views and other shortcuts; closing it returns to the normal
 view and `?` reopens the regular full help.
 
+Large views apply the same **dynamic node budget** as the GUI: the left list
+shows a fair 120-object slice by default (selected object, search matches and
+direct neighbours first), with the title showing `limit 120/total (n more)`.
+Press `n` to expand by 120 objects, or `N` to toggle between showing every object
+and the automatic limit. Jumping to a hidden object (search, upstream/downstream
+walk, reference click) pulls it into the visible list automatically.
+
 ## Mouse support
 
 Mouse reporting is enabled (click + wheel + drag-motion tracking, no hover

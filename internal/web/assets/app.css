@@ -415,6 +415,40 @@ kbd {
   font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
+.limit-banner {
+  position: absolute;
+  right: 12px; bottom: 10px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px 5px 10px;
+  border-radius: 9px;
+  background: rgba(13, 24, 48, .96);
+  border: 1px solid #2b4166;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .32);
+  color: var(--text);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.limit-banner .limit-dot {
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: 0 0 auto;
+}
+.limit-banner .limit-text { color: var(--muted); }
+.limit-btn {
+  appearance: none;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #152342;
+  color: var(--text);
+  font: 650 10.5px Inter, system-ui, sans-serif;
+  padding: 4px 7px;
+  cursor: pointer;
+}
+.limit-btn:hover { border-color: var(--accent); background: var(--panel-3); color: #fff; }
 
 /* ---------- Inspector ---------- */
 .inspector {

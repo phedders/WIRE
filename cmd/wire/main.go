@@ -264,6 +264,36 @@ func normalizeFormat(f string) string {
 	return ""
 }
 
+// flagWasSet reports whether name appeared on the command line (even with an
+// empty value), allowing --git-exclude "" to override configured exclusions.
+func flagWasSet(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			set = true
+		}
+	})
+	return set
+}
+
+// resolveGitExclusions applies CLI > repository config > user config >
+// built-in volatile defaults precedence. A missing config file is fine; a
+// malformed config or unknown subsystem is returned as an error.
+func resolveGitExclusions(repo, cliValue string, cliSet bool) ([]string, error) {
+	if cliSet {
+		return gitstore.ParseExcludeGroups(cliValue)
+	}
+	global, _, err := gitstore.LoadGlobalConfig()
+	if err != nil {
+		return nil, err
+	}
+	repoCfg, _, err := gitstore.LoadRepoConfig(repo)
+	if err != nil {
+		return nil, err
+	}
+	return gitstore.ResolveExclusions(global, repoCfg)
+}
+
 func gitWriteMessage(res gitstore.WriteResult) string {
 	msg := fmt.Sprintf("wrote git snapshot %s to %s (branch %s, %d files", res.Commit, res.Repo, res.Branch, res.Files)
 	if res.Extras > 0 {
@@ -392,7 +422,7 @@ func cmdReport(args []string) int {
 	gitDir := fs.String("git-dir", "", "destination git repository for --format git (or use --output)")
 	extraCommands := fs.String("extra-commands", "", "file or directory of shell command lists to run and save with --format git")
 	extraTimeout := fs.Int("extra-timeout", 30, "per-command timeout in seconds for --extra-commands")
-	gitExclude := fs.String("git-exclude", "", "comma-separated subsystems to omit from --format git snapshots (e.g. processes,services)")
+	gitExclude := fs.String("git-exclude", "", "comma-separated subsystems to omit from --format git snapshots (overrides config/defaults; e.g. processes,services)")
 	gitRepo := fs.String("git", "", "load a snapshot from this git history repository instead of scanning the live system")
 	gitCommit := fs.String("commit", "", "commit or ref to load with --git (default HEAD)")
 	colorMode := fs.String("color", "auto", "colorize output: auto, always, never")
@@ -413,6 +443,7 @@ func cmdReport(args []string) int {
 		fmt.Fprintf(os.Stderr, "wire: unexpected argument %q\n", fs.Arg(0))
 		return 2
 	}
+	gitExcludeSet := flagWasSet(fs, "git-exclude")
 	f := normalizeFormat(*format)
 	if f == "" {
 		fmt.Fprintf(os.Stderr, "wire: unknown format %q (want text, json, dot, mermaid or git)\n", *format)
@@ -468,7 +499,7 @@ func cmdReport(args []string) int {
 			fmt.Fprintln(os.Stderr, "wire:", err)
 			return 1
 		}
-		excludeGroups, err := gitstore.ParseExcludeGroups(*gitExclude)
+		excludeGroups, err := resolveGitExclusions(dest, *gitExclude, gitExcludeSet)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "wire:", err)
 			return 2
@@ -535,7 +566,7 @@ func cmdExport(args []string) int {
 	formats := fs.String("formats", "text,json,dot,mermaid", "comma-separated formats to export (text,json,dot,mermaid,git)")
 	extraCommands := fs.String("extra-commands", "", "file or directory of shell command lists to run and save with the git format")
 	extraTimeout := fs.Int("extra-timeout", 30, "per-command timeout in seconds for --extra-commands")
-	gitExclude := fs.String("git-exclude", "", "comma-separated subsystems to omit from git snapshots (e.g. processes,services)")
+	gitExclude := fs.String("git-exclude", "", "comma-separated subsystems to omit from git snapshots (overrides config/defaults; e.g. processes,services)")
 	gitRepo := fs.String("git", "", "load a snapshot from this git history repository instead of scanning the live system")
 	gitCommit := fs.String("commit", "", "commit or ref to load with --git (default HEAD)")
 	colorMode := fs.String("color", "never", "colorize text export: auto, always, never")
@@ -559,6 +590,7 @@ func cmdExport(args []string) int {
 		fmt.Fprintln(os.Stderr, "wire export: too many arguments")
 		return 2
 	}
+	gitExcludeSet := flagWasSet(fs, "git-exclude")
 	want := map[string]bool{}
 	for _, f := range strings.Split(*formats, ",") {
 		f = normalizeFormat(f)
@@ -578,7 +610,7 @@ func cmdExport(args []string) int {
 			fmt.Fprintln(os.Stderr, "wire export: git format must be exported alone")
 			return 2
 		}
-		excludeGroups, err := gitstore.ParseExcludeGroups(*gitExclude)
+		excludeGroups, err := resolveGitExclusions(outDir, *gitExclude, gitExcludeSet)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "wire export:", err)
 			return 2

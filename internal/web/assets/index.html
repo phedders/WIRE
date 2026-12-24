@@ -85,6 +85,13 @@
         <div id="tooltip" class="tooltip" hidden></div>
         <div id="empty-note" class="empty-note" hidden>No objects are visible in this scope.<br><span>Enable a group chip or turn isolation off.</span></div>
         <div id="zoom-label" class="zoom-label"></div>
+        <div id="limit-banner" class="limit-banner" hidden>
+          <span class="limit-dot" aria-hidden="true"></span>
+          <span id="limit-text" class="limit-text"></span>
+          <button id="btn-limit-more" class="limit-btn" type="button" title="Show 120 more objects in this view (n)">+120</button>
+          <button id="btn-limit-all" class="limit-btn" type="button" title="Show all objects in this view (N)">All</button>
+          <button id="btn-limit-auto" class="limit-btn" type="button" title="Restore the automatic 120-object limit (N)">Auto</button>
+        </div>
       </div>
       <aside id="inspector" class="inspector" aria-label="Object inspector">
         <div id="insp-empty" class="insp-empty">
@@ -97,7 +104,7 @@
 
     <footer class="statusbar">
       <span id="status" class="status-text"></span>
-      <span class="hints">Drag to pan · wheel to zoom · click to inspect · <kbd>/</kbd> search · <kbd>F</kbd> filters · <kbd>J</kbd>/<kbd>S</kbd> logs · <kbd>Esc</kbd> clear</span>
+      <span class="hints">Drag to pan · wheel scrolls · <kbd>Ctrl</kbd>+wheel zooms · <kbd>/</kbd> search · <kbd>F</kbd> filters · <kbd>n</kbd>/<kbd>N</kbd> limit · <kbd>Esc</kbd> clear</span>
     </footer>
   </div>
 
@@ -121,7 +128,7 @@
         <section>
           <h3>Clickable inspector and shortcuts</h3>
           <p>Clickable attributes that reference another object (Parent PID, Systemd unit, device/path/mount/module) jump straight to it. <strong>Open file descriptors</strong> rows are clickable, and clicking table rows/zoom controls inspects the map.</p>
-          <p><kbd>/</kbd> search · <kbd>f</kbd> flow lens All → Data → Info · <kbd>i</kbd> isolate on/off · <kbd>l</kbd> Linked · <kbd>v</kbd> view selector · <kbd>F</kbd> filter editor · <kbd>J</kbd> journal · <kbd>S</kbd> syslog (systemd service/socket, also the Journal/Syslog top-bar and inspector buttons) · <kbd>Esc</kbd> clear/close · <kbd>0</kbd>/<kbd>Home</kbd> fit view.</p>
+          <p><kbd>/</kbd> search · <kbd>f</kbd> flow lens All → Data → Info · <kbd>i</kbd> isolate on/off · <kbd>l</kbd> Linked · <kbd>v</kbd> view selector · <kbd>F</kbd> filter editor · <kbd>n</kbd>/<kbd>N</kbd> expand/toggle the dynamic object limit · mouse wheel scrolls the canvas and <kbd>Ctrl</kbd>+wheel zooms · <kbd>J</kbd> journal · <kbd>S</kbd> syslog (systemd service/socket, also the Journal/Syslog top-bar and inspector buttons) · <kbd>Esc</kbd> clear/close · <kbd>0</kbd>/<kbd>Home</kbd> fit view.</p>
           <p>Explore the <strong>Sockets</strong>, <strong>FDs</strong> and <strong>Virt</strong> tabs via Views, filter systemd service/socket logs with J/S, and use right-click filters to narrow large maps.</p>
         </section>
       </div>

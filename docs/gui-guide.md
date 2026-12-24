@@ -86,6 +86,24 @@ click closes it; pressing `?` later opens the regular contextual help (which
 contains the same first-use highlights only on first launch). Snapshots and
 `--no-settings` never trigger the first-use overlay.
 
+## Dynamic node budget
+
+Large views are automatically limited to **120 objects** so cluttered graphs
+stay readable and responsive. A small **Limited · shown of total objects**
+banner appears at the bottom-left of the canvas with clickable controls:
+
+- **+120** expands the budget by 120 objects (or shows the remainder);
+- **All** removes the limit for the current view;
+- **Auto** / **Auto limit** restores the automatic 120-object default.
+
+Keyboard shortcuts mirror the banner: `n` expands one step and `N` toggles
+between show-all and the automatic limit. The selected object is always kept,
+search matches and direct neighbours are prioritised, and remaining slots are
+picked round-robin across groups so a huge group (for example Open Files or
+Sockets) cannot crowd out Storage, Services or the rest of the map. Picking a
+hidden search result or following a reference into a hidden object brings it
+into the limited layout automatically.
+
 ## View selector
 
 Click the header **Views** button or press `v` to open the **View selector**
@@ -208,10 +226,10 @@ serials and UUIDs.
 | Walk upstream / downstream | click `▲ Upstream` / `▼ Downstream` or a neighbour row | `u` / `d` |
 | Choose among several neighbours | click a chooser row; click outside closes | `↑`/`↓`, `j`/`k`, `Home`/`End`, `Enter`; `Esc` closes |
 | Back in history | `‹ Back` button | `Backspace` |
-| Pan canvas | drag empty canvas | arrow keys |
-| Zoom | wheel up = zoom in at pointer; wheel down = zoom out at pointer; `−`/`+`/`Fit` buttons | `+`/`=`, `-`, `0` or `Home` (fit) |
+| Pan canvas | drag empty canvas or wheel-scroll the canvas vertically | arrow keys |
+| Zoom | `Ctrl`+wheel over canvas (up = zoom in at pointer, down = zoom out); `−`/`+`/`Fit` buttons | `+`/`=`, `-`, `0` or `Home` (fit) |
 | Tooltip | hover any card, chip, button, slider, breadcrumb, row, attribute, status or host info | — |
-| Horizontal scroll | Shift+wheel over canvas | arrow keys |
+| Horizontal scroll | `Shift`+wheel over canvas | arrow keys |
 | Scroll inspector | wheel over inspector | — |
 | Scroll a list/chooser | wheel moves the chooser highlight | — |
 | Focus search | click search field | `/` |
@@ -219,6 +237,7 @@ serials and UUIDs.
 | Clear search | click `×` in the search field | `Esc` in search; `Esc` when a query is active |
 | Toggle group chip | click chip or **All** | — |
 | View selector | click **Views** header button, then click a view | `v` opens; `↑`/`↓`/`j`/`k`, `PgUp`/`PgDn`, `Home`/`End`, `Enter` selects; `Esc`/`q`/`v` closes |
+| Dynamic node limit | click **+120** / **All** / **Auto** on the canvas limit banner | `n` expands by 120; `N` toggles show-all ↔ automatic limit |
 | Field filters | right-click inspector attribute; **Filters** button opens editor; click rows/×/Clear all | `F` editor; `w`/space toggle; `d`/Del remove; `c` clear; `Esc` close |
 | Show/hide aliases | `Aliases` chip | `a` |
 | Flow lens | click `All` / `Data` / `Info` | `f` cycles All → Data → Info |
@@ -307,7 +326,7 @@ What every tooltip covers:
   focused search box is active.
 - **Flow lenses:** All/Data/Info explanation and the `f` cycle.
 - **Search:** field purpose and the clear button.
-- **Zoom controls:** zoom in/out at the centre, wheel-at-pointer note and Fit.
+- **Zoom controls:** zoom in/out at the centre, `Ctrl`+wheel-at-pointer note and Fit; plain wheel scrolls the canvas pane.
 - **Isolation slider:** current stop, object count and the full
   Off → Related → Direct → Dependencies → Only scale.
 - **Isolated-view pill:** current mode/scope and click-to-exit behaviour.
@@ -881,9 +900,10 @@ Implemented directly against the wire protocol (no libwayland, no cgo):
   virtual keyboards work;
 - HiDPI buffers use the compositor buffer scale.
 
-Wayland pointer axis is normalised so **wheel up = positive / zoom in / scroll
-up** and **wheel down = negative / zoom out / scroll down**. Horizontal axis
-scrolls/pans horizontally.
+Wayland pointer axis is normalised so **wheel up = positive / scroll up** and
+**wheel down = negative / scroll down**; plain wheel pans the canvas pane
+vertically, `Ctrl`+wheel zooms at the pointer, and `Shift`+wheel/horizontal axis
+pans horizontally.
 
 ### X11
 

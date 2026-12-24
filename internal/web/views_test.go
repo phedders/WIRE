@@ -92,3 +92,39 @@ func TestWebLogButtonsAssets(t *testing.T) {
 		}
 	}
 }
+
+func TestWebNodeLimitAssets(t *testing.T) {
+	html := string(indexHTML)
+	for _, want := range []string{`id="limit-banner"`, `id="btn-limit-more"`, `id="btn-limit-all"`, `id="btn-limit-auto"`, `id="limit-text"`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("index.html missing %q", want)
+		}
+	}
+	js := string(appJS)
+	for _, want := range []string{"DEFAULT_NODE_LIMIT = 120", "function applyNodeLimit", "function expandNodeLimit", "function toggleNodeLimitAll", "function syncLimitBanner", "case 'n':", "case 'N':", "btn-limit-more"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js missing %q", want)
+		}
+	}
+	css := string(appCSS)
+	for _, want := range []string{".limit-banner", ".limit-btn"} {
+		if !strings.Contains(css, want) {
+			t.Errorf("app.css missing %q", want)
+		}
+	}
+}
+
+func TestWebWheelModifierAssets(t *testing.T) {
+	html := string(indexHTML)
+	for _, want := range []string{"Ctrl</kbd>+wheel zooms"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("index.html missing wheel hint %q", want)
+		}
+	}
+	js := string(appJS)
+	for _, want := range []string{"ev.ctrlKey", "ev.metaKey", "state.camera.tx -= dx", "state.camera.ty -= dy"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js missing wheel behavior %q", want)
+		}
+	}
+}

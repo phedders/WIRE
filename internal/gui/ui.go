@@ -19,6 +19,7 @@ import (
 	"wire/internal/logs"
 	"wire/internal/model"
 	"wire/internal/render"
+	"wire/internal/viewlimit"
 )
 
 const (
@@ -69,8 +70,9 @@ const (
 type Event struct {
 	Type    EventType
 	X, Y    float64
-	Delta   float64 // wheel steps (+ = up / zoom in)
+	Delta   float64 // wheel steps (+ = wheel up / away from user)
 	Shift   bool
+	Ctrl    bool
 	Right   bool // right mouse button (EvDown)
 	Key     string
 	Runes   string
@@ -119,6 +121,9 @@ const (
 	actHelpClose
 	actViewOpen
 	actViewClose
+	actLimitMore
+	actLimitAll
+	actLimitAuto
 	actViewSelect
 	actFilterOpen
 	actFilterMenuClose
@@ -204,6 +209,12 @@ type UI struct {
 	flipModules   bool // driver priority: logical -> module -> hardware when true
 	linked        bool
 	spacing       float64
+	nodeLimit     int // 0 auto (viewlimit.DefaultLimit), <0 unlimited, >0 explicit cap
+
+	limitTotal     int
+	limitShown     int
+	limitHidden    int
+	limitEffective int
 
 	subsystem   string          // active subsystem zoom ID ("" = none)
 	sysMenuOpen bool            // subsystem tree selector overlay open
@@ -904,7 +915,7 @@ func (u *UI) relevantCount() int {
 }
 
 func (u *UI) layoutKey() string {
-	key := fmt.Sprintf("%s|spacing:%.3f|flip:%v|sub:%s|filters:%s", u.groupKey(), u.spacing, u.flipModules, u.subsystem, filter.Signature(u.filters))
+	key := fmt.Sprintf("%s|spacing:%.3f|flip:%v|sub:%s|filters:%s|limit:%d", u.groupKey(), u.spacing, u.flipModules, u.subsystem, filter.Signature(u.filters), u.nodeLimit)
 	if u.isolation > isolationOff {
 		// The isolated scope depends on the slider stop, the selected object,
 		// whether Linked adds the closure, and the active flow lens.
@@ -933,6 +944,93 @@ func (u *UI) rebuildLayout(resetView bool) {
 		includeAliases := u.groups[model.GroupNaming]
 		subAllow := u.subsystemSet()
 		filterAllow := filter.AllowedSet(u.g, u.filters)
+		// Build the ordered candidate list for the active scope and apply the
+		// soft node budget before layout. The layout call below intersects this
+		// with its existing groups/allow/filter masks, so all modes share the
+		// same limiter while keeping the selected object visible.
+		var scoped func(*model.Node) bool
+		if u.isolation > isolationOff {
+			allow := u.effectiveIsolationSet(u.isolation)
+			if subAllow != nil {
+				allow = intersectSets(allow, subAllow)
+			}
+			scoped = func(n *model.Node) bool { return allow[n.ID] }
+		} else if u.linked {
+			allow := map[string]bool{}
+			if subAllow != nil {
+				if cs := u.closureSet(); len(cs) > 0 {
+					allow = intersectSets(cs, subAllow)
+				} else {
+					allow = subAllow
+				}
+			} else {
+				for _, n := range u.g.Nodes {
+					if n.Group == model.GroupNaming {
+						if includeAliases {
+							allow[n.ID] = true
+						}
+					} else if groups[n.Group] {
+						allow[n.ID] = true
+					}
+				}
+				for id := range u.relevantSet() {
+					allow[id] = true
+				}
+			}
+			scoped = func(n *model.Node) bool { return allow[n.ID] }
+		} else if subAllow != nil {
+			scoped = func(n *model.Node) bool { return subAllow[n.ID] }
+		} else {
+			scoped = func(n *model.Node) bool {
+				if n.Group == model.GroupNaming {
+					return includeAliases
+				}
+				return groups[n.Group]
+			}
+		}
+		priority := map[string]bool{}
+		for _, m := range u.searchMatches {
+			if m != nil {
+				priority[m.ID] = true
+			}
+		}
+		if u.selected != "" {
+			for id := range u.directSet() {
+				if id != u.selected {
+					priority[id] = true
+				}
+			}
+		}
+		var candidates []*model.Node
+		for _, n := range u.g.Nodes {
+			if !filter.Allowed(u.filters, n) || !scoped(n) {
+				continue
+			}
+			candidates = append(candidates, n)
+		}
+		limitRes := viewlimit.Apply(candidates, u.nodeLimit, u.selected, priority)
+		u.limitTotal = limitRes.Total
+		u.limitShown = limitRes.Shown
+		u.limitHidden = limitRes.Hidden
+		u.limitEffective = limitRes.Limit
+		var limitAllow map[string]bool
+		if limitRes.Hidden > 0 {
+			limitAllow = limitRes.Allowed
+		}
+		extraAllow := filterAllow
+		if limitAllow != nil {
+			if extraAllow == nil {
+				extraAllow = limitAllow
+			} else {
+				merged := make(map[string]bool, len(extraAllow))
+				for id := range extraAllow {
+					if limitAllow[id] {
+						merged[id] = true
+					}
+				}
+				extraAllow = merged
+			}
+		}
 		if u.isolation > isolationOff {
 			// Isolation shows only the scope selected by the slider, with
 			// group chips suspended. The Linked selector is additive and unions
@@ -943,7 +1041,7 @@ func (u *UI) rebuildLayout(resetView bool) {
 			if subAllow != nil {
 				allow = intersectSets(allow, subAllow)
 			}
-			u.lay = layout.ComputeFilteredSpacingWithFilter(u.g, groups, includeAliases, allow, filterAllow, u.spacing)
+			u.lay = layout.ComputeFilteredSpacingWithFilter(u.g, groups, includeAliases, allow, extraAllow, u.spacing)
 		} else if u.linked {
 			// Linked selector: keep everything allowed by the group chips and
 			// add the selected object's full relevant closure, even when those
@@ -973,13 +1071,13 @@ func (u *UI) rebuildLayout(resetView bool) {
 					allow[id] = true
 				}
 			}
-			u.lay = layout.ComputeFilteredSpacingWithFilter(u.g, nil, true, allow, filterAllow, u.spacing)
+			u.lay = layout.ComputeFilteredSpacingWithFilter(u.g, nil, true, allow, extraAllow, u.spacing)
 		} else if subAllow != nil {
 			// Subsystem zoom: only objects in the selected /sys-modeled
 			// subsystem; group chips are suspended.
-			u.lay = layout.ComputeFilteredSpacingWithFilter(u.g, nil, true, subAllow, filterAllow, u.spacing)
+			u.lay = layout.ComputeFilteredSpacingWithFilter(u.g, nil, true, subAllow, extraAllow, u.spacing)
 		} else {
-			u.lay = layout.ComputeFilteredSpacingWithFilter(u.g, groups, includeAliases, nil, filterAllow, u.spacing)
+			u.lay = layout.ComputeFilteredSpacingWithFilter(u.g, groups, includeAliases, nil, extraAllow, u.spacing)
 		}
 		u.layKey = key
 	}
@@ -1186,7 +1284,7 @@ func (u *UI) HandleEvent(ev Event) {
 	case EvMotion:
 		u.handleMotion(ev.X, ev.Y)
 	case EvWheel:
-		u.handleWheel(ev.X, ev.Y, ev.Delta, ev.Shift)
+		u.handleWheel(ev.X, ev.Y, ev.Delta, ev.Shift, ev.Ctrl)
 	case EvEnter:
 		u.handleMotion(ev.X, ev.Y)
 	case EvLeave:
@@ -1375,6 +1473,10 @@ func (u *UI) handleKey(ev Event) {
 		u.openSysMenu()
 	case "v":
 		u.openViewMenu()
+	case "n":
+		u.expandNodeLimit()
+	case "N", "shift+n":
+		u.toggleNodeLimitAll()
 	case "F", "shift+f":
 		u.openFilterEditor()
 	case "h":
@@ -1397,7 +1499,7 @@ func (u *UI) handleKey(ev Event) {
 		u.setSpacing(spacingDefault)
 	case "0":
 		u.fitView()
-		u.status = "Fit: whole visible map. Use + / − or scroll to zoom in."
+		u.status = "Fit: whole visible map. Use + / − or Ctrl+wheel to zoom in; wheel scrolls the canvas."
 	case "+", "=", "plus":
 		u.zoomCenter(1.22)
 	case "-", "minus":
@@ -1674,9 +1776,9 @@ func (u *UI) defaultTooltip(h hitRegion) tooltip {
 		}
 		return tooltip{title: "Search result", body: "Click to select this search match."}
 	case actZoomIn:
-		return tooltip{title: "Zoom in", body: "Zoom in around the canvas centre. Shortcut: + or =. Wheel up over the canvas zooms at the pointer."}
+		return tooltip{title: "Zoom in", body: "Zoom in around the canvas centre. Shortcuts: + or =. Ctrl+wheel up over the canvas zooms at the pointer."}
 	case actZoomOut:
-		return tooltip{title: "Zoom out", body: "Zoom out around the canvas centre. Shortcut: −. Wheel down over the canvas zooms at the pointer."}
+		return tooltip{title: "Zoom out", body: "Zoom out around the canvas centre. Shortcuts: −. Ctrl+wheel down over the canvas zooms at the pointer."}
 	case actFit:
 		return tooltip{title: "Fit map", body: "Fit the whole visible map (or isolated scope) into the canvas. Shortcuts: 0 or Home."}
 	case actBack:
@@ -1699,6 +1801,17 @@ func (u *UI) defaultTooltip(h hitRegion) tooltip {
 		return tooltip{title: "Close menu", body: "Click outside the context menu or press Esc to close it."}
 	case actContextAction:
 		return tooltip{title: "Menu action", body: "Click to run this action."}
+	case actLimitMore:
+		next := viewlimit.NextLimit(u.nodeLimit, u.limitTotal)
+		more := fmt.Sprintf("+%d", viewlimit.Step)
+		if next < 0 {
+			more = "show every remaining object"
+		}
+		return tooltip{title: "Expand object limit", body: fmt.Sprintf("Show %s more of the %d objects in this view (currently %d shown, %d hidden). Shortcut: n.", more, u.limitTotal, u.limitShown, u.limitHidden)}
+	case actLimitAll:
+		return tooltip{title: "Show all objects", body: fmt.Sprintf("Remove the node limit and show all %d objects in this view. Shortcut: N (toggles all/auto).", u.limitTotal)}
+	case actLimitAuto:
+		return tooltip{title: "Auto limit", body: fmt.Sprintf("Return to the automatic %d-object view budget. Shortcut: N (toggles all/auto).", viewlimit.DefaultLimit)}
 	case actHelp:
 		return tooltip{title: "Help & flow model", body: "Open the key reference and flow-model overlay. Shortcut: ?."}
 	case actHelpClose:
@@ -1869,7 +1982,7 @@ func (u *UI) handleDown(x, y float64) {
 	}
 }
 
-func (u *UI) handleWheel(x, y, delta float64, shift bool) {
+func (u *UI) handleWheel(x, y, delta float64, shift, ctrl bool) {
 	if delta == 0 {
 		return
 	}
@@ -1984,11 +2097,17 @@ func (u *UI) handleWheel(x, y, delta float64, shift bool) {
 	if !c.contains(x, y) {
 		return
 	}
+	if ctrl {
+		u.zoomAt(x, y, math.Pow(1.13, delta))
+		return
+	}
 	if shift {
 		u.pan(-delta*54, 0)
 		return
 	}
-	u.zoomAt(x, y, math.Pow(1.13, delta))
+	// Default wheel scrolls the canvas pane vertically (wheel up reveals
+	// content above; wheel down reveals content below).
+	u.pan(0, delta*54)
 }
 
 func (u *UI) runAction(h hitRegion) {
@@ -2087,6 +2206,16 @@ func (u *UI) runAction(h hitRegion) {
 		u.closeContextMenu()
 	case actContextAction:
 		u.runContextAction(h.arg)
+	case actLimitMore:
+		u.expandNodeLimit()
+	case actLimitAll:
+		if u.nodeLimit < 0 {
+			u.resetNodeLimit()
+		} else {
+			u.setNodeLimit(-1)
+		}
+	case actLimitAuto:
+		u.resetNodeLimit()
 	case actHelp:
 		u.helpOpen = true
 		u.helpFirstUse = false
@@ -2324,6 +2453,14 @@ func (u *UI) deselectNode() {
 	u.updateHover(u.lastMouseX, u.lastMouseY)
 }
 
+func (u *UI) nodeHiddenFromLayout(id string) bool {
+	if u.lay == nil {
+		return true
+	}
+	_, ok := u.lay.Pos[id]
+	return !ok
+}
+
 func (u *UI) selectNode(id string, pushHistory, center bool) bool {
 	n := u.g.Node(id)
 	if n == nil {
@@ -2353,7 +2490,7 @@ func (u *UI) selectNode(id string, pushHistory, center bool) bool {
 	u.helpOpen = false
 	u.inspScroll = 0
 	u.searchFocused = false
-	if needLayout || clearedSub || u.isolation > isolationOff || u.linked || u.subsystem != "" {
+	if needLayout || clearedSub || u.nodeHiddenFromLayout(id) || u.isolation > isolationOff || u.linked || u.subsystem != "" {
 		u.lay = nil
 		u.layKey = ""
 		u.rebuildLayout(false)
@@ -2405,7 +2542,7 @@ func (u *UI) goBack() {
 	u.noSelection = false
 	u.chooser = nil
 	u.inspScroll = 0
-	if needLayout || clearedSub || u.isolation > isolationOff || u.linked || u.subsystem != "" {
+	if needLayout || clearedSub || u.nodeHiddenFromLayout(id) || u.isolation > isolationOff || u.linked || u.subsystem != "" {
 		u.lay = nil
 		u.layKey = ""
 		u.rebuildLayout(false)
@@ -2795,6 +2932,61 @@ func (u *UI) toggleAllGroups() {
 	u.afterGroupsChanged("All systems enabled, including services, processes, VMs/containers, sockets, open files, modules and aliases.")
 }
 
+func (u *UI) setNodeLimit(limit int) {
+	u.nodeLimit = limit
+	u.lay = nil
+	u.layKey = ""
+	u.rebuildLayout(false)
+	if u.selected != "" {
+		u.focusSelection(0.80)
+	} else {
+		u.fitView()
+	}
+}
+
+func (u *UI) limitSummary() string {
+	if u.limitHidden > 0 {
+		return fmt.Sprintf("%d of %d objects shown (%d hidden by limit)", u.limitShown, u.limitTotal, u.limitHidden)
+	}
+	if u.nodeLimit < 0 {
+		return fmt.Sprintf("all %d objects shown (limit off)", u.limitTotal)
+	}
+	return fmt.Sprintf("%d of %d objects shown (limit %d)", u.limitShown, u.limitTotal, u.limitEffective)
+}
+
+func (u *UI) expandNodeLimit() {
+	if u.nodeLimit < 0 {
+		u.status = "Already showing all objects in this view (limit is off)."
+		return
+	}
+	if u.limitHidden <= 0 {
+		u.status = "All objects in this view are already shown."
+		return
+	}
+	next := viewlimit.NextLimit(u.nodeLimit, u.limitTotal)
+	u.setNodeLimit(next)
+	if u.limitHidden > 0 {
+		u.status = "Node limit expanded — " + u.limitSummary() + ". Press n for more, N for all."
+	} else {
+		u.status = "Node limit expanded — " + u.limitSummary() + ". Press N to return to the automatic limit."
+	}
+}
+
+func (u *UI) toggleNodeLimitAll() {
+	if u.nodeLimit < 0 {
+		u.setNodeLimit(0)
+		u.status = "Automatic node limit restored — " + u.limitSummary() + ". Press n to expand, N to show all."
+		return
+	}
+	u.setNodeLimit(-1)
+	u.status = "Node limit off — " + u.limitSummary() + ". Press N to return to the automatic limit."
+}
+
+func (u *UI) resetNodeLimit() {
+	u.setNodeLimit(0)
+	u.status = "Automatic node limit — " + u.limitSummary() + ". Press n to expand, N to show all."
+}
+
 func (u *UI) afterGroupsChanged(msg string) {
 	u.rebuildLayout(false)
 	if u.selected == "" && !u.noSelection && len(u.lay.Pos) > 0 {
@@ -2989,7 +3181,7 @@ func (u *UI) chooseSearchMatch(idx int) {
 	u.selected = n.ID
 	u.noSelection = false
 	u.inspScroll = 0
-	if needLayout || clearedSub || u.isolation > isolationOff || u.linked || u.subsystem != "" {
+	if needLayout || clearedSub || u.nodeHiddenFromLayout(n.ID) || u.isolation > isolationOff || u.linked || u.subsystem != "" {
 		u.lay = nil
 		u.layKey = ""
 		u.rebuildLayout(false)
