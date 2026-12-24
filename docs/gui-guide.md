@@ -75,7 +75,18 @@ Minimum size and responsive behaviour:
 - In very narrow windows the footer key hints collapse first so the Spacing
   slider stays usable.
 
-### View selector
+### First-use help
+
+When no saved `gui.json` exists (first launch, or `--reset-settings` without
+`--no-settings`), the GUI opens a **first-use help** overlay on startup with a
+compact tour of the new view selector (`Views`/`v`), whitelist/blacklist
+filters (`Filters`/`F` and right-click attribute rows), clickable inspector
+attributes/FDs, J/S logs and other shortcuts. `Esc`/`Enter`/`?`/`q` or any
+click closes it; pressing `?` later opens the regular contextual help (which
+contains the same first-use highlights only on first launch). Snapshots and
+`--no-settings` never trigger the first-use overlay.
+
+## View selector
 
 Click the header **Views** button or press `v` to open the **View selector**
 modal. It lists **All** and every group view in canonical tab order (Storage,
@@ -224,7 +235,7 @@ serials and UUIDs.
 | Git commit picker | **History** button (git mode) or type/click rows when open; **Set base** / **Diff** buttons | `h` opens; type to filter; `↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End`; `Enter` or click loads; `Ctrl+B` set base; `Ctrl+D` diff; `D` opens diff-pick; `Esc` closes |
 | Snapshot diff overlay | wheel scrolls content | `↑`/`↓`/`j`/`k`, `PgUp`/`PgDn`, `Home`/`End` scroll; `h` history; `Esc`/`q`/`D` closes |
 | Extra data viewer | **Data** button (when snapshot has extras); click command rows and format chips | `x` opens; `↑`/`↓` choose output; `t` cycles format; `PgUp`/`PgDn`/`Home`/`End`/wheel scroll; `Esc` closes |
-| Journal / syslog pager | select a systemd service/socket, click **Journal (J)** or **Syslog (S)** in the inspector | `J` journal, `S` syslog (service/socket only); `↑`/`↓`/`j`/`k`, `PgUp`/`PgDn`, `Home`/`End` scroll; `Esc` closes; `J`/`S` switches source |
+| Journal / syslog pager | select a systemd service/socket, click **Journal** or **Syslog** in the header, inspector, or right-click menu | `J` journal, `S` syslog (service/socket only); `↑`/`↓`/`j`/`k`, `PgUp`/`PgDn`, `Home`/`End` scroll; `Esc` closes; `J`/`S` switches source |
 | Help overlay | `?` button | `?`; `Esc`, `Enter`, `?`, `q` or any click closes |
 | Quit | `×` | `q`, `Ctrl+Q`, `Ctrl+C` |
 
@@ -793,9 +804,11 @@ filesystem and storage/hardware device nodes. Generic pseudo-descriptors
 
 ## Journal and syslog pager
 
-Select a systemd **service** or **socket** object. The inspector actions show
-**Journal (J)** and **Syslog (S)** buttons, and the same uppercase key
-shortcuts work from the keyboard:
+Select a systemd **service** or **socket** object. The **Journal** and **Syslog**
+buttons are always available in the header, and the inspector actions and
+right-click menu also show **Journal (J)** / **Syslog (S)** buttons for a
+selected service/socket unit. The same uppercase key shortcuts work from the
+keyboard:
 
 - **`J`** opens a modal pager with the recent `journalctl --no-pager --unit
   <unit> --lines 500` output.

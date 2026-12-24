@@ -218,6 +218,8 @@ func (m *tuiModel) handleMouse(msg tea.MouseMsg) {
 	if m.mode == "help" {
 		if leftClick {
 			m.mode = "normal"
+			m.firstUseHelp = false
+			m.helpOffset = 0
 		}
 		return
 	}

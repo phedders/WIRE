@@ -591,6 +591,14 @@ kbd {
   background: #0a1220;
 }
 
+/* ---------- First-use help ---------- */
+.firstuse-card { height: auto; max-height: min(86vh, 780px); }
+.firstuse-body { padding: 16px 22px 20px; overflow: auto; display: flex; flex-direction: column; gap: 14px; }
+.firstuse-body section { border: 1px solid var(--line-soft); border-radius: 10px; padding: 12px 14px; background: var(--panel-2); }
+.firstuse-body h3 { margin: 0 0 6px; font-size: 12px; letter-spacing: .04em; text-transform: uppercase; color: var(--accent); }
+.firstuse-body p { margin: 6px 0 0; font-size: 12.5px; color: var(--muted); line-height: 1.55; }
+.firstuse-body p strong { color: var(--text); }
+
 /* ---------- View selector ---------- */
 .view-card { height: auto; max-height: min(86vh, 760px); }
 .view-list {

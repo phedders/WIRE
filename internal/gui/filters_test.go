@@ -167,3 +167,30 @@ func TestGUIFilterEditorEmptyAndHeaderButton(t *testing.T) {
 		t.Errorf("Close button did not close filter editor")
 	}
 }
+
+func TestGUIShiftFRunesOpensFilterEditor(t *testing.T) {
+	g := guiFilterGraph()
+	u, err := NewUI(g, Options{Width: 1440, Height: 900})
+	if err != nil {
+		t.Fatalf("NewUI: %v", err)
+	}
+	// Wayland/X11 backends report shifted letters as lowercase Key + uppercase Runes.
+	u.HandleEvent(Event{Type: EvKey, Key: "f", Runes: "F"})
+	if !u.filterEditorOpen {
+		t.Fatal("Shift+F (Key=f, Runes=F) did not open filter editor")
+	}
+	// Shift+F closes the editor again (same as F/Esc).
+	u.HandleEvent(Event{Type: EvKey, Key: "f", Runes: "F"})
+	if u.filterEditorOpen {
+		t.Fatal("Shift+F inside filter editor did not close it")
+	}
+	// Plain f still cycles the flow lens rather than opening the editor.
+	before := u.flow
+	u.HandleEvent(Event{Type: EvKey, Key: "f", Runes: "f"})
+	if u.filterEditorOpen {
+		t.Fatal("plain f should not open filter editor")
+	}
+	if u.flow == before {
+		t.Fatal("plain f should still cycle flow lens")
+	}
+}

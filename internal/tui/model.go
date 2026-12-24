@@ -178,6 +178,7 @@ type tuiModel struct {
 
 	saveSettings bool
 	settingsPath string
+	firstUseHelp bool
 	helpOffset   int
 }
 
@@ -273,6 +274,11 @@ func newTUIModel(g *model.Graph, opts Options, dur time.Duration) *tuiModel {
 		m.status = "Preferences reset to defaults."
 	} else if opts.restoredSettings {
 		m.status = "Preferences restored."
+	}
+	if opts.firstUse {
+		m.mode = "help"
+		m.firstUseHelp = true
+		m.helpOffset = 0
 	}
 	return m
 }
@@ -1055,6 +1061,7 @@ func (m *tuiModel) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "?":
 		m.mode = "help"
+		m.firstUseHelp = false
 		m.helpOffset = 0
 		return m, nil
 	case "h":
@@ -2078,7 +2085,11 @@ func (m *tuiModel) View() string {
 		total := len(m.helpLines(rw))
 		first := m.clampHelpOffset(total, ch) + 1
 		last := minInt(total, first+ch-1)
-		line2 = lipgloss.NewStyle().Foreground(accent).Render(fmt.Sprintf("Help %d–%d of %d · ↑↓/PgUp/PgDn scroll · any other key closes", first, last, total))
+		helpLabel := "Help"
+		if m.firstUseHelp {
+			helpLabel = "First-use help"
+		}
+		line2 = lipgloss.NewStyle().Foreground(accent).Render(fmt.Sprintf("%s %d–%d of %d · ↑↓/PgUp/PgDn scroll · any other key closes", helpLabel, first, last, total))
 	} else if m.mode == "search" {
 		line2 = lipgloss.NewStyle().Foreground(accent).Render("Type to filter · ↑↓/PgUp/PgDn select · Enter accept · Esc clear")
 	} else if m.mode == "sys" {
@@ -2352,13 +2363,39 @@ func (m *tuiModel) updateHelp(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.mode = "normal"
+	m.firstUseHelp = false
 	m.helpOffset = 0
 	return m, nil
 }
 
 func (m *tuiModel) helpLines(w int) []string {
 	accent := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#38bdf8"))
-	help := []string{
+	var firstUse []string
+	if m.firstUseHelp {
+		amber := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fbbf24"))
+		firstUse = []string{
+			amber.Render("FIRST USE — quick tour of new ways to navigate"),
+			"",
+			accent.Render("View selector"),
+			"  v  view menu: jump to any view/system or All",
+			"     ↑↓/j/k · Home/End · PgUp/PgDn · Enter · Esc closes",
+			"",
+			accent.Render("Filters (right-click / F)"),
+			"  right-click attr/list row → whitelist or blacklist",
+			"     whitelist shows field = value; blacklist hides it",
+			"  F  editor: w/space toggle, d/Del remove, c clear all",
+			"",
+			accent.Render("Other shortcuts"),
+			"  v views · F filters · J journal · S syslog · x data",
+			"  D diff · h history · s subsystem tree · / search",
+			"  f flow · m driver priority · i isolate · I stops",
+			"  l Linked · a aliases · r rescan · e/E export · ? help",
+			"",
+			lipgloss.NewStyle().Foreground(lipgloss.Color("#94a3b8")).Render("Press ↑↓/PgUp/PgDn to scroll; any other key closes."),
+			"",
+		}
+	}
+	help := append(firstUse, []string{
 		accent.Render("WIRE TUI — keys & flow model"),
 		"",
 		accent.Render("Navigate"),
@@ -2407,7 +2444,7 @@ func (m *tuiModel) helpLines(w int) []string {
 		"  Downstream = filesystems, mounts, upper interfaces, addresses, streams.",
 		"  Solid/data edges are logical flows; alias edges are informational.",
 		"  ↑↓ / PgUp / PgDn scroll this help; any other key closes it.",
-	}
+	}...)
 	for i := range help {
 		help[i] = ansi.Truncate(help[i], w, "…")
 	}

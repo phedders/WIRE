@@ -108,3 +108,53 @@ func TestGUILogPagerJournalSyslog(t *testing.T) {
 		t.Errorf("socket S: open=%v content=%q", u.logOpen, u.logView.Content)
 	}
 }
+
+func TestGUILogHeaderButtonsAndShiftKeys(t *testing.T) {
+	setupGUILogsEnv(t)
+	g := guiLogsGraph()
+	u, err := NewUI(g, Options{Width: 1440, Height: 900})
+	if err != nil {
+		t.Fatalf("NewUI: %v", err)
+	}
+	u.selectNode("unit:demo.service", false, false)
+
+	journalHit := contextHit(t, u, actLogOpen, "journal")
+	if tip := u.defaultTooltip(journalHit); tip.title == "" || !strings.Contains(tip.body, "J") {
+		t.Errorf("journal button tooltip = %+v", tip)
+	}
+	clickRect(u, journalHit.r)
+	if !u.logOpen || !strings.Contains(u.logView.Title, "Journal") || !strings.Contains(u.logView.Content, "--unit demo.service") {
+		t.Fatalf("Journal header button: open=%v title=%q status=%q", u.logOpen, u.logView.Title, u.status)
+	}
+	u.HandleEvent(Event{Type: EvKey, Key: "escape"})
+
+	syslogHit := contextHit(t, u, actLogOpen, "syslog")
+	clickRect(u, syslogHit.r)
+	if !u.logOpen || !strings.Contains(u.logView.Title, "Syslog") || !strings.Contains(u.logView.Content, "gui syslog line") {
+		t.Fatalf("Syslog header button: open=%v title=%q content=%q", u.logOpen, u.logView.Title, u.logView.Content)
+	}
+	u.HandleEvent(Event{Type: EvKey, Key: "escape"})
+
+	// Shifted letter events from Wayland/X11 (lowercase Key + uppercase Runes).
+	u.HandleEvent(Event{Type: EvKey, Key: "j", Runes: "J"})
+	if !u.logOpen || !strings.Contains(u.logView.Title, "Journal") {
+		t.Fatalf("Shift+J did not open journal: open=%v title=%q", u.logOpen, u.logView.Title)
+	}
+	u.HandleEvent(Event{Type: EvKey, Key: "s", Runes: "S"})
+	if !u.logOpen || !strings.Contains(u.logView.Title, "Syslog") {
+		t.Fatalf("Shift+S did not switch to syslog: open=%v title=%q", u.logOpen, u.logView.Title)
+	}
+	u.HandleEvent(Event{Type: EvKey, Key: "escape"})
+
+	// Non-target selection: buttons remain present and explain why logs are unavailable.
+	u.selectNode("blk:sda", false, false)
+	_ = u.Render()
+	hit := contextHit(t, u, actLogOpen, "journal")
+	if tip := u.defaultTooltip(hit); !strings.Contains(tip.body, "service or socket") {
+		t.Errorf("non-target journal tooltip = %+v", tip)
+	}
+	clickRect(u, hit.r)
+	if u.logOpen || !strings.Contains(u.status, "service or socket") {
+		t.Errorf("non-target Journal click: open=%v status=%q", u.logOpen, u.status)
+	}
+}

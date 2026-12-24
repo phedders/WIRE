@@ -272,6 +272,7 @@ What is covered:
 | `internal/collect/filesystems_usage_test.go`, `internal/render/usage_test.go` | `statfs` mount disk/inode usage attrs, mounted-fs subtitle/attrs integration and text mounts usage columns |
 | `internal/collect/fds_test.go` | Rooted `/proc/<pid>/fd` open-file collection, sizes/types, deleted markers, mountpoint/filesystem/device attrs and process/mount/fs/device edges |
 | `internal/modbridge/modbridge_test.go`, `internal/gui/modbridge_test.go` | Hidden-module bridge path building/activation, GUI display edges and inspector upstream hardware fallback when Modules is off; Web bridge asset wiring test |
+| `internal/tui/firstuse_test.go`, `internal/gui/firstuse_test.go`, Web asset test | Missing-settings first-use detection, reset behavior, TUI/GUI first-use help overlays and Web first-use modal wiring |
 | `internal/filter/filter_test.go` | Whitelist/blacklist matching, case-insensitive values, missing-field semantics, add/dedupe/remove/toggle/signature helpers |
 | `internal/tui/filters_test.go`, `internal/gui/filters_test.go` | Right-click attr/list filter menus, whitelist/blacklist visibility effects, filter editor keyboard/click toggle, remove, clear and header/close buttons |
 | `internal/web/views_test.go` (`TestWebFilterAssets`) | Web filter button/modal/menu assets and JS/CSS wiring |
@@ -312,7 +313,7 @@ What is covered:
 | `internal/gui/diff_test.go` | GUI diff picker D/Ctrl+B/Ctrl+D/Enter, Set base/Diff buttons, diff overlay content builder, scrolling/End/Home/wheel, Esc/h/backdrop close and snapshot preservation |
 | `internal/tui/extras_test.go` | TUI extras loading from git, format lines (JSON/Markdown/YAML/TOML/text/error), x viewer navigation/t cycle/PgDown/End/Home/Esc, extras cleared/restored across commits |
 | `internal/tui/diff_test.go` | TUI diff viewer summary/content sections, PgUp/PgDn/Home/End/mouse scroll, Esc close, D diff-pick and picker Ctrl+B/Ctrl+D flows |
-| `internal/gui/render_cache_test.go` | Edge cache reused across hover/selection and invalidated by pan/layout change |
+| `internal/gui/render_cache_test.go` | Static canvas cache (edges + neutral cards) reused across hover/selection and invalidated by pan/layout change |
 | `internal/gui/module_priority_test.go` | Toolbar module priority button and `m` key flip module edges live, restore them, tooltips and `Options.FlipModuleChain` initialization; Dependencies isolation keeps modules/hardware in both priority modes (live flip and startup flag) |
 | `internal/gui/subsystem_test.go` | `/sys`-modeled tree counts/coverage, subsystem filter and isolation intersection, pill exit, SYS button, tree expand/collapse/cursor and Enter/Esc navigation |
 | `internal/tui/linked_test.go` | TUI Linked focused list, Direct isolate list, combined precedence, independent toggle behaviour, selectors restored |
@@ -696,7 +697,8 @@ the same visibility rules as the GUI: group chips with alias-target pruning,
 All/Data/Info flow lens, Linked closure, and isolation stops (Related, Direct,
 Dependencies with module-provides handling and containment exclusion, Only).
 The canvas handles pan/wheel zoom/hover/click/double-click; the DOM inspector
-renders attributes and clickable upstream/downstream lists. The header/`v`
+renders attributes and clickable upstream/downstream lists. A first-use guide
+modal is shown on first visit (localStorage marker `wire.firstUseSeen`). The header/`v`
 **Views** modal lists All + every group with counts and sets single-view group
 filters on selection. Right-click attribute rows opens the whitelist/blacklist
 filter menu; `Filters`/`F` opens the client-side filter editor; filters are
@@ -898,14 +900,14 @@ from the official `AppImage/appimagetool` continuous release when no
 `APPIMAGETOOL=/path/to/appimagetool`.
 
 ```sh
-make packages VERSION=1.4.0 GOARCH=amd64
-make packages VERSION=1.4.0 GOARCH=arm64   # cross/native; package metadata uses
+make packages VERSION=1.5.0 GOARCH=amd64
+make packages VERSION=1.5.0 GOARCH=arm64   # cross/native; package metadata uses
                                             # arm64/aarch64/armhf mappings
-make deb VERSION=1.4.0
-make rpm VERSION=1.4.0
-make appimage VERSION=1.4.0
+make deb VERSION=1.5.0
+make rpm VERSION=1.5.0
+make appimage VERSION=1.5.0
 make checksums
-make smoke-packages VERSION=1.4.0 GOARCH=amd64   # build + smoke-test dist/
+make smoke-packages VERSION=1.5.0 GOARCH=amd64   # build + smoke-test dist/
 make clean-dist
 ```
 
@@ -921,7 +923,7 @@ directory, so the same script works locally.
 
 `make build` injects `Version` with
 `-ldflags "-X wire/internal/model.Version=$(VERSION)"`; the default `VERSION` is
-`1.4.0`. Outputs go to `dist/`:
+`1.5.0`. Outputs go to `dist/`:
 
 | Target | Output |
 |---|---|
@@ -975,8 +977,8 @@ RPM repositories under `rpm/x86_64/` and `rpm/aarch64/`. It also writes
 - **Local test** (needs `dpkg-dev`, `apt-utils` and `createrepo-c`):
 
   ```sh
-  make deb rpm VERSION=1.4.0 GOARCH=amd64 DIST=/tmp/wire-incoming
-  VERSION=1.4.0 GITHUB_REPOSITORY=phedders/WIRE \
+  make deb rpm VERSION=1.5.0 GOARCH=amd64 DIST=/tmp/wire-incoming
+  VERSION=1.5.0 GITHUB_REPOSITORY=phedders/WIRE \
     bash packaging/repo/build-package-repo.sh /tmp/wire-incoming /tmp/wire-site
   python3 -m http.server 8099 --directory /tmp/wire-site
   ```
@@ -1006,8 +1008,8 @@ license into `debian:bookworm-slim` with `ca-certificates`, `git`, `less`,
 `man-db` and system Git `safe.directory=*`. The image entrypoint is
 `/usr/bin/wire` with default `help`.
 
-Local build: `make container VERSION=1.4.0` (or
-`docker build --build-arg VERSION=1.4.0 -t wire:local .`). Test with
+Local build: `make container VERSION=1.5.0` (or
+`docker build --build-arg VERSION=1.5.0 -t wire:local .`). Test with
 `docker run --rm wire:local version` and
 `docker run --rm -v "$PWD/history:/history" wire:local --git /history version`.
 
@@ -1060,8 +1062,8 @@ To cut a release:
 
 ```sh
 go test -count=1 ./... && go vet ./...
-git add -A && git commit -m "release: v1.4.0"
-git tag -a v1.4.0 -m "WIRE 1.4.0"
+git add -A && git commit -m "release: v1.5.0"
+git tag -a v1.5.0 -m "WIRE 1.5.0"
 git push origin main --tags
 ```
 

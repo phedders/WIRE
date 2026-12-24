@@ -19,6 +19,7 @@ type Options struct {
 	settingsPath     string
 	saveSettings     bool
 	restoredSettings bool
+	firstUse         bool
 }
 
 // Run starts the terminal UI. It is implemented in model.go.

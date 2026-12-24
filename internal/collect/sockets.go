@@ -4,7 +4,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -388,21 +387,17 @@ func (c *collector) collectSockets() {
 		}
 	}
 
-	// Map socket inodes to owning PIDs by scanning /proc/<pid>/fd symlinks.
+	// Map socket inodes to owning PIDs via the shared cached /proc/<pid>/fd
+	// scan (also reused by the open-file descriptor collector).
 	owners := map[string][]string{}
 	foundOwner := false
 	for _, name := range c.entries("proc") {
 		if !isAllDigits(name) {
 			continue
 		}
-		fdRel := "proc/" + name + "/fd"
-		fdEntries, err := os.ReadDir(c.p(fdRel))
-		if err != nil {
-			continue
-		}
 		seenPID := map[string]bool{}
-		for _, de := range fdEntries {
-			target := c.readlink(fdRel + "/" + de.Name())
+		for _, info := range c.readProcFDs(name) {
+			target := info.target
 			if !strings.HasPrefix(target, "socket:[") || !strings.HasSuffix(target, "]") {
 				continue
 			}

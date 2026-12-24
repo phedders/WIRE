@@ -68,7 +68,7 @@ Package `wire/internal/model` (`model.go`).
 
 ### Constants
 
-- `Version = "1.4.0"` (var; overridden at build time by `-ldflags -X wire/internal/model.Version=<version>`) — binary/report generator version.
+- `Version = "1.5.0"` (var; overridden at build time by `-ldflags -X wire/internal/model.Version=<version>`) — binary/report generator version.
 - `FormatVersion = 1` — JSON schema version.
 - Groups: `hardware`, `boot`, `services`, `processes`, `openfiles`,
   `virtualization`, `storage`, `network`, `sockets`, `tty`, `filesystem`,
@@ -814,6 +814,13 @@ root without `--no-commands`:
   template base/instance, ExecStart executable basename, skipping generic
   shells/interpreters), keeps the latest 500 matching lines and renders
   per-file `== path ==` sections.
+- **First use:** `applyTUISettings`/`applyGUISettings` set `Options.firstUse`
+  when the settings file is absent (or after `--reset-settings`); `newTUIModel`
+  opens `mode="help"` with `firstUseHelp` and a quick-tour block at the top of
+  `helpLines`, while `NewUI` sets `helpOpen`/`helpFirstUse` and `drawHelp`
+  prepends a FIRST USE block. Closing clears the flag; `?` later opens regular
+  help. Web shows `#firstuse-modal` on first load using `localStorage`
+  `wire.firstUseSeen` and closes via button/backdrop/Esc.
 - **TUI:** `J`/`S` (`J`/`shift+j`, `S`/`shift+s`) call `openLog("journal" |
   "syslog")`, setting `mode="logs"` and `logView`/`logLines`; right pane
   `logsDetailLines` renders header/subtitle/wrapped lines with scroll footer.
@@ -822,13 +829,16 @@ root without `--no-commands`:
 - **GUI:** `openLog` fills `logOpen`/`logKind`/`logView`; `drawLog` renders a
   modal pager with `extraMonoLines` and a scrollbar; `handleLogKey` mirrors the
   TUI keys/wheel, `actLogClose` backdrop/card close, and the normal keyboard
-  handler routes uppercase `J`/`S` (plus `shift+j`/`shift+s`). The inspector
-  tooltip/help mentions the shortcuts.
+  handler routes uppercase `J`/`S` (plus `shift+j`/`shift+s`); `eventKey`
+  canonicalizes shifted-letter backend events (`Key="j", Runes="S"` etc.).
+  `actLogOpen` header buttons, inspector buttons for service/socket targets,
+  and right-click menu entries open the pager directly.
 - **Web:** authenticated `GET /api/logs?kind=journal|syslog&id=<node>` validates
   the node is a service/socket and returns `{kind,id,title,subtitle,content}`;
-  the client adds inspector **Journal (J)**/**Syslog (S)** buttons, a
+  the client adds top-bar and inspector **Journal**/**Syslog** buttons, a
   `#log-modal` pager overlay with Copy/Close, native scroll plus PgUp/PgDn/
-  Home/End/arrow scrolling, Esc close, and uppercase `J`/`S` shortcuts.
+  Home/End/arrow scrolling, Esc close, and uppercase `J`/`S` shortcuts; invalid
+  targets show a short status-bar explanation.
 
 ### `/dev` and extra sysfs classes (`devscan.go`)
 
@@ -1476,8 +1486,9 @@ directly. Clicking another control leaves search focus and closes the menu.
 `Render()` allocates an RGBA image at `width*scale × height*scale`, wraps it in
 a `canvas{scale}`, resets hit regions, then paints in order:
 
-1. canvas: cached background grid + normal edges (`edgeCache`), dynamic
-   highlighted/hovered edges, cards, trail/breadcrumb, legend, chooser;
+1. canvas: cached background grid + normal edges + neutral cards (`edgeCache`),
+   dynamic highlighted/hovered edges, highlighted/selected/neighbour/hover
+   cards, trail/breadcrumb, legend, chooser;
 2. header (logo, title/bacronym, host info, Export view/Export/Reload/Back);
 3. toolbar (chips including Services and Processes, selectors, flow segments, search, zoom);
 4. inspector (kind tile/status/title/meta/flow buttons/Isolation slider/note/
@@ -1486,12 +1497,14 @@ a `canvas{scale}`, resets hit regions, then paints in order:
 6. search results dropdown, right-click context menu, chooser/help/sys
    overlays and tooltip last as applicable.
 
-`edgeCache` stores the background grid plus every normal-style edge in an RGBA
-image keyed by `(graph pointer, layout pointer, width/height/scale, view,
-flow, isolation)`. `drawCanvas` copies the cached layer and draws highlighted
-or hovered edges, cards and overlays on top; hover/selection in the same layout
-and view reuse the cache, while pan/zoom/resize/relayout/flow/isolation changes
-recompute it.
+`edgeCache` stores the background grid, every normal-style edge and every
+neutral node card in an RGBA image keyed by `(graph pointer, layout pointer,
+width/height/scale, view, flow, isolation)`. `drawCanvas` copies the cached
+layer, registers node hit regions, and overlays only highlighted/hovered edges
+and selected/neighbour/hover/search cards plus menu overlays. Hover/selection
+in the same layout and view reuse the cache, while pan/zoom/resize/relayout/
+flow/isolation changes recompute it. The Web canvas uses the same split via
+`getBaseLayer()`.
 
 Every interactive element calls `addHit(rect, action, arg, idx)` while drawing
 (optionally with a `tooltip{title, body}`); `hitAt` searches `hits` in reverse
@@ -1829,13 +1842,20 @@ the subsystem zoom selector and `internal/gitstore` for history input.
   completes in well under a second; `/dev` and sysfs class scans dominate.
 - `/dev` walks use recursive sysfs-friendly routines and group repetitive
   character-device families to keep node counts manageable.
+- `/proc/<pid>/fd` is scanned once per process into a shared cache used by both
+  socket ownership and open-FD collection; FD target stat/mount/backing lookups
+  are deduplicated per distinct path (libraries and devices opened by many
+  processes resolve once), and device-path lookup uses an index instead of
+  rescanning the graph per FD.
 - The graph is small enough (thousands of nodes) for in-memory indexes and
   full layout recomputation; layout is O(iterations × edges + n log n) with 10
   barycenter sweeps. Layout recomputes only when `layoutKey` changes.
 - GUI rendering is single-threaded CPU rasterisation into an `image.RGBA`.
   `lineSeg` draws anti-aliased lines with a major-axis scanline band (not a
   full bounding-box Hypot per pixel), and `edgeCache` reuses the grid + normal
-  edges across hover/selection redraws. Wayland buffers are pooled (max 3 live);
+  edges + neutral cards across hover/selection redraws. Web offloads static
+  edges/cards to an offscreen base canvas and uses a node grid for hit-testing.
+  Wayland buffers are pooled (max 3 live);
   X11 uploads strip-wise. Redraws happen on input/state change or buffer
   release while dirty.
 - No shared mutable state exists between collectors, renderers and front-ends

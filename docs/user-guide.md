@@ -114,8 +114,8 @@ docker run --rm --entrypoint man ghcr.io/phedders/wire:latest wire
 ```
 
 - **Tags:** `latest` (current main build or latest non-prerelease release),
-  `main`/`edge` and `sha-<short>` for `main` pushes; release tags `v1.4.0`
-  publish `1.4.0`, `1.3`, `1` and `latest` (prerelease tags only publish their
+  `main`/`edge` and `sha-<short>` for `main` pushes; release tags `v1.5.0`
+  publish `1.5.0`, `1.3`, `1` and `latest` (prerelease tags only publish their
   version). Every build also gets `sha-<short>`.
 - **Root/user:** the image runs as root by default and configures Git
   `safe.directory=*` system-wide so mounted repositories work. Use
@@ -126,7 +126,7 @@ docker run --rm --entrypoint man ghcr.io/phedders/wire:latest wire
   use the native packages/binary or run the container with appropriate host
   namespaces and mounts. `git` history and `--extra-commands` operations work
   normally inside the container.
-- Local builds: `make container VERSION=1.4.0` builds a local `wire:local`
+- Local builds: `make container VERSION=1.5.0` builds a local `wire:local`
   image for the host architecture; the workflow uses Buildx/QEMU to build both
   architectures.
 
@@ -156,10 +156,10 @@ CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/wire ./cmd/wire
 Package locally (needs `dpkg-deb`, `rpmbuild`; AppImage downloads `appimagetool`):
 
 ```sh
-make packages VERSION=1.4.0 GOARCH=amd64   # -> dist/wire-linux-amd64,
-                                           #    wire_1.4.0_amd64.deb,
-                                           #    wire-1.4.0-1.x86_64.rpm,
-                                           #    wire-1.4.0-x86_64.AppImage,
+make packages VERSION=1.5.0 GOARCH=amd64   # -> dist/wire-linux-amd64,
+                                           #    wire_1.5.0_amd64.deb,
+                                           #    wire-1.5.0-1.x86_64.rpm,
+                                           #    wire-1.5.0-x86_64.AppImage,
                                            #    checksums.txt
 ```
 
@@ -654,7 +654,7 @@ schema (`format_version` is `1`):
 ```json
 {
   "format_version": 1,
-  "generator": "wire 1.4.0",
+  "generator": "wire 1.5.0",
   "generated_at": "2026-12-23T13:58:52Z",
   "hostname": "host",
   "kernel": "7.4-amd64",
@@ -1180,6 +1180,12 @@ browser (for example on a headless host or when using SSH port forwarding);
 
 The web UI includes:
 
+- **First-use guide:** on the first visit (no `wire.firstUseSeen` marker in
+  browser local storage), a **First use — jump into WIRE** modal highlights the
+  view selector (`Views`/`v`), whitelist/blacklist filters (`Filters`/`F` and
+  right-click attribute rows), clickable inspector references/FDs and
+  shortcuts; **Start exploring**, the backdrop or `Esc` dismisses it and stores
+  the marker.
 - **Flow map canvas:** pan by dragging the background, zoom with the mouse
   wheel or **+**/**−**/**Fit**, click an object to inspect it, double-click to
   center it, and hover for a tooltip. **Spacing** (0.40×–2.50×) relayouts the

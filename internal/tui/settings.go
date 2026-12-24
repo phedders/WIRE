@@ -118,6 +118,7 @@ func applyTUISettings(opts Options) Options {
 		if !opts.NoSettings {
 			opts.settingsPath = path
 			opts.saveSettings = true
+			opts.firstUse = true
 		}
 		return opts
 	}
@@ -126,6 +127,9 @@ func applyTUISettings(opts Options) Options {
 	}
 	opts.settingsPath = path
 	opts.saveSettings = true
+	if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
+		opts.firstUse = true
+	}
 	if saved, ok := loadTUISettings(path); ok {
 		opts.restoredSettings = true
 		opts.InitialTab = saved.TabIndex

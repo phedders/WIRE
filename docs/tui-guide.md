@@ -75,7 +75,11 @@ message instead of the UI.
 
 The initial selection is the `/` mount when present, otherwise the first
 visible object. The initial view is **All** with aliases shown unless
-`--no-aliases` was passed.
+`--no-aliases` was passed. If no saved `tui.json` preferences exist (including
+after `--reset-settings` without `--no-settings`), the TUI opens a dedicated
+**first-use help** page highlighting the `v` view selector, `F`/right-click
+filters, J/S logs, views and other shortcuts; closing it returns to the normal
+view and `?` reopens the regular full help.
 
 ## Mouse support
 

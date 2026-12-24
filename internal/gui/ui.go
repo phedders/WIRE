@@ -137,6 +137,7 @@ const (
 	actExtrasClose
 	actExtrasItem
 	actExtrasFormat
+	actLogOpen
 	actLogClose
 	actClose
 )
@@ -280,6 +281,7 @@ type UI struct {
 	contextY       float64
 	contextBox     rect
 	helpOpen       bool
+	helpFirstUse   bool
 	viewMenuOpen   bool
 	viewMenuSel    int
 	viewMenuOffset int
@@ -319,6 +321,8 @@ type UI struct {
 	settingsPath string
 	trail        []*model.Node
 	edgeCache    *edgeCache
+	edgeGeoms    []edgeGeom
+	edgeGeomKey  edgeCacheKey
 	trailRects   []struct {
 		r  rect
 		id string
@@ -469,6 +473,10 @@ func NewUI(g *model.Graph, opts Options) (*UI, error) {
 		} else if c := u.currentHistoryCommit(); c != nil {
 			u.status = fmt.Sprintf("Snapshot %s — %s (%d objects, %d flows). Press h for history.", c.Short, c.Subject, len(u.g.Nodes), len(u.g.Edges))
 		}
+	}
+	if opts.firstUse && !u.snapshot && !u.historyOpen {
+		u.helpOpen = true
+		u.helpFirstUse = true
 	}
 	return u, nil
 }
@@ -1187,8 +1195,22 @@ func (u *UI) HandleEvent(ev Event) {
 	}
 }
 
-func (u *UI) handleKey(ev Event) {
+// eventKey canonicalizes shifted-letter key events. Wayland/X11 backends emit
+// the lowercase physical key name plus the shifted printable rune (for example
+// Key="f", Runes="F" for Shift+F), while shortcuts are written as uppercase
+// keys or explicit shift+<letter> bindings.
+func eventKey(ev Event) string {
 	key := ev.Key
+	rs := []rune(ev.Runes)
+	if len(rs) == 1 && rs[0] >= 'A' && rs[0] <= 'Z' && key == string(rs[0]+32) {
+		return string(rs[0])
+	}
+	return key
+}
+
+func (u *UI) handleKey(ev Event) {
+	key := eventKey(ev)
+	ev.Key = key
 	if u.contextNode != "" {
 		if key == "escape" {
 			u.closeContextMenu()
@@ -1227,6 +1249,7 @@ func (u *UI) handleKey(ev Event) {
 	if u.helpOpen {
 		if key == "escape" || key == "return" || key == "?" || key == "q" {
 			u.helpOpen = false
+			u.helpFirstUse = false
 		}
 		return
 	}
@@ -1306,6 +1329,7 @@ func (u *UI) handleKey(ev Event) {
 		u.Close()
 	case "?":
 		u.helpOpen = true
+		u.helpFirstUse = false
 	case "/":
 		u.focusSearch()
 	case "escape":
@@ -1694,6 +1718,15 @@ func (u *UI) defaultTooltip(h hitRegion) tooltip {
 			return tooltip{title: "Extra command data", body: fmt.Sprintf("View %d command output%s saved with this git snapshot (text, Markdown, JSON, YAML or TOML). Shortcut: x.", len(u.extras), plural(len(u.extras)))}
 		}
 		return tooltip{title: "Extra command data", body: "No command outputs are stored with this snapshot. Create them with --extra-commands when committing with --format git."}
+	case actLogOpen:
+		kind, key := "Journal", "J"
+		if h.arg == "syslog" {
+			kind, key = "Syslog scan", "S"
+		}
+		if n := u.g.Node(u.selected); logs.IsTarget(n) {
+			return tooltip{title: kind + " · " + n.Label, body: fmt.Sprintf("Open the %s pager for this systemd unit. Shortcut: %s.", strings.ToLower(kind), key)}
+		}
+		return tooltip{title: kind, body: fmt.Sprintf("Select a systemd service or socket unit in Services first, then click this button or press %s.", key)}
 	case actLogClose:
 		return tooltip{title: "Close log pager", body: "Click or press Esc to close the journal/syslog pager."}
 	case actExtrasClose:
@@ -2056,8 +2089,10 @@ func (u *UI) runAction(h hitRegion) {
 		u.runContextAction(h.arg)
 	case actHelp:
 		u.helpOpen = true
+		u.helpFirstUse = false
 	case actHelpClose:
 		u.helpOpen = false
+		u.helpFirstUse = false
 	case actViewOpen:
 		u.openViewMenu()
 	case actViewClose:
@@ -2100,6 +2135,8 @@ func (u *UI) runAction(h hitRegion) {
 		u.selectExtra(h.idx)
 	case actExtrasFormat:
 		u.setExtrasFormat(h.arg)
+	case actLogOpen:
+		u.openLog(h.arg)
 	case actLogClose:
 		u.closeLog()
 	case actClose:
@@ -2126,6 +2163,12 @@ func (u *UI) contextItems() []contextItem {
 	}
 	if u.selected == u.contextNode {
 		items[0].label = "Deselect"
+	}
+	if logs.IsTarget(n) {
+		items = append(items,
+			contextItem{label: "Journal (J)", arg: "journal", tip: tooltip{title: "Journal", body: "Open journalctl output for this systemd unit. Shortcut: J."}},
+			contextItem{label: "Syslog (S)", arg: "syslog", tip: tooltip{title: "Syslog", body: "Scan syslog for lines relevant to this systemd unit. Shortcut: S."}},
+		)
 	}
 	items = append(items,
 		contextItem{label: "Isolate: Direct", arg: "iso:direct", tip: tooltip{title: "Isolate Direct", body: "Show this object and its direct upstream/downstream neighbours in the active flow lens."}},
@@ -2221,6 +2264,12 @@ func (u *UI) runContextAction(arg string) {
 	case "down":
 		selectIfNeeded()
 		u.openChooser("down")
+	case "journal":
+		selectIfNeeded()
+		u.openLog("journal")
+	case "syslog":
+		selectIfNeeded()
+		u.openLog("syslog")
 	case "iso:direct":
 		selectIfNeeded()
 		u.setIsolation(isolationDirect)

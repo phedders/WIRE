@@ -5,12 +5,12 @@ import (
 	"image"
 	"image/color"
 	"math"
-	"sort"
 	"strings"
 
 	"wire/internal/fds"
 	"wire/internal/filter"
 	"wire/internal/layout"
+	"wire/internal/logs"
 	"wire/internal/model"
 	"wire/internal/refs"
 )
@@ -81,9 +81,11 @@ func (u *UI) hoveredHit(a action, arg string, idx int) bool {
 // ---- canvas ----
 
 // edgeCache caches the static canvas layer (background grid + all normal
-// edges) so hover, tooltip and selection-only redraws skip the expensive
-// anti-aliased curve rasterisation. Any view change (pan/zoom/resize/layout/
-// flow lens/isolation) changes the key and rebuilds the layer.
+// edges + neutral node cards) so hover, tooltip and selection-only redraws
+// skip the expensive anti-aliased curve rasterisation and text shaping. Any
+// view change (pan/zoom/resize/layout/flow lens/isolation) changes the key and
+// rebuilds the layer. Highlighted edges and selected/neighbour/hover/search
+// nodes are overlaid afterwards.
 type edgeCacheKey struct {
 	g         *model.Graph
 	lay       *layout.Result
@@ -187,9 +189,25 @@ func (u *UI) drawCanvas(c *canvas) {
 		return
 	}
 	sel := u.g.Node(u.selected)
+	key := edgeCacheKey{
+		g: u.g, lay: u.lay, width: u.width, height: u.height, scale: u.scale,
+		view: u.view, flow: u.flow, isolation: u.isolation,
+	}
+	if len(u.edgeGeoms) == 0 || u.edgeGeomKey != key {
+		u.edgeGeoms = u.visibleEdgeGeoms(cr, sel)
+		u.edgeGeomKey = key
+	} else {
+		for i := range u.edgeGeoms {
+			ed := &u.edgeGeoms[i]
+			ed.hot = sel != nil && (ed.e.From == sel.ID || ed.e.To == sel.ID)
+			ed.hover = u.hovered != "" && (ed.e.From == u.hovered || ed.e.To == u.hovered)
+		}
+	}
+	edges := u.edgeGeoms
 	selectedNeighbors := map[string]bool{}
 	if sel != nil {
-		for _, e := range u.displayEdges() {
+		for _, ed := range edges {
+			e := ed.e
 			if !u.edgeMatches(e) {
 				continue
 			}
@@ -201,11 +219,6 @@ func (u *UI) drawCanvas(c *canvas) {
 			}
 		}
 	}
-	edges := u.visibleEdgeGeoms(cr, sel)
-	key := edgeCacheKey{
-		g: u.g, lay: u.lay, width: u.width, height: u.height, scale: u.scale,
-		view: u.view, flow: u.flow, isolation: u.isolation,
-	}
 	if u.edgeCache == nil || u.edgeCache.key != key || u.edgeCache.img == nil ||
 		u.edgeCache.img.Rect.Dx() != c.img.Rect.Dx() || u.edgeCache.img.Rect.Dy() != c.img.Rect.Dy() {
 		base := image.NewRGBA(c.img.Rect)
@@ -214,11 +227,34 @@ func (u *UI) drawCanvas(c *canvas) {
 		for _, ed := range edges {
 			u.drawEdge(bc, ed.e, ed.p0, ed.p1, ed.p2, ed.p3, false, false, false)
 		}
+		// Neutral node layer: temporarily clear dynamic highlight/search state
+		// so the cache is valid across hover/selection-only redraws.
+		savedHover, savedSearch := u.hovered, u.search
+		u.hovered, u.search = "", ""
+		for _, n := range u.g.Nodes {
+			if _, ok := u.lay.Pos[n.ID]; !ok {
+				continue
+			}
+			u.drawNodeBody(bc, n, cr, nil, nil)
+		}
+		u.hovered, u.search = savedHover, savedSearch
 		u.edgeCache = &edgeCache{key: key, img: base}
 	}
 	copy(c.img.Pix, u.edgeCache.img.Pix)
 
-	// Draw highlighted/hovered edges on top of the cached static edge layer.
+	// Register hit regions for every visible node on cached frames too.
+	for _, n := range u.g.Nodes {
+		if _, ok := u.lay.Pos[n.ID]; !ok {
+			continue
+		}
+		if r, ok := u.nodeRect(n); ok {
+			if hr, ok := r.inset(-1.5, -1.5).intersect(cr); ok {
+				u.addHit(hr, actSelect, n.ID, 0)
+			}
+		}
+	}
+
+	// Draw highlighted/hovered edges on top of the cached static layer.
 	hotCount := 0
 	for _, ed := range edges {
 		if ed.hot || (ed.hover && sel == nil) {
@@ -235,30 +271,38 @@ func (u *UI) drawCanvas(c *canvas) {
 		showLabel := !(hotCount > 5 && ed.e.Class == model.ClassInfo)
 		u.drawEdge(c, ed.e, ed.p0, ed.p1, ed.p2, ed.p3, ed.hot, ed.hover, showLabel)
 	}
-	// Nodes: non-neighbours, neighbours, selected, hovered last.
-	var order []*model.Node
-	for _, n := range u.g.Nodes {
-		if _, ok := u.lay.Pos[n.ID]; !ok {
-			continue
+	// Overlay only nodes whose styling differs from the neutral cached layer:
+	// search matches, selected neighbours, the selected node and hovered last.
+	searchHit := map[string]bool{}
+	if u.search != "" {
+		for _, n := range u.g.Nodes {
+			if _, ok := u.lay.Pos[n.ID]; !ok {
+				continue
+			}
+			if n.Match(u.search) {
+				searchHit[n.ID] = true
+			}
 		}
-		order = append(order, n)
 	}
-	sort.SliceStable(order, func(i, j int) bool {
-		pi := nodeLayer(order[i], sel, selectedNeighbors, u.hovered)
-		pj := nodeLayer(order[j], sel, selectedNeighbors, u.hovered)
-		if pi != pj {
-			return pi < pj
+	for layer := 1; layer <= 3; layer++ {
+		for _, n := range u.g.Nodes {
+			if _, ok := u.lay.Pos[n.ID]; !ok {
+				continue
+			}
+			if n.ID == u.hovered {
+				continue
+			}
+			if !searchHit[n.ID] && !selectedNeighbors[n.ID] && (sel == nil || n.ID != sel.ID) {
+				continue
+			}
+			if nodeLayer(n, sel, selectedNeighbors, u.hovered) != layer {
+				continue
+			}
+			u.drawNodeBody(c, n, cr, sel, selectedNeighbors)
 		}
-		return order[i].Rank < order[j].Rank
-	})
-	for _, n := range order {
-		if n.ID == u.hovered {
-			continue
-		}
-		u.drawNode(c, n, cr, sel, selectedNeighbors)
 	}
 	if hn := u.g.Node(u.hovered); hn != nil && u.isVisible(hn) {
-		u.drawNode(c, hn, cr, sel, selectedNeighbors)
+		u.drawNodeBody(c, hn, cr, sel, selectedNeighbors)
 	}
 	u.drawTrail(c, cr)
 	u.drawLegend(c, cr)
@@ -365,7 +409,7 @@ func bezierPoint(p0, p1, p2, p3 pt, t float64) pt {
 	}
 }
 
-func (u *UI) drawNode(c *canvas, n *model.Node, cr rect, sel *model.Node, neighbors map[string]bool) {
+func (u *UI) drawNodeBody(c *canvas, n *model.Node, cr rect, sel *model.Node, neighbors map[string]bool) {
 	r, ok := u.nodeRect(n)
 	if !ok {
 		return
@@ -515,9 +559,6 @@ func (u *UI) drawNode(c *canvas, n *model.Node, cr rect, sel *model.Node, neighb
 	// Search match marker.
 	if searchHit {
 		c.circle(r.X+r.W-11*sc, r.Y+r.H-11*sc, math.Max(2.0, 2.6*sc), pal.Warning, 1)
-	}
-	if hr, ok := r.inset(-1.5, -1.5).intersect(cr); ok {
-		u.addHit(hr, actSelect, n.ID, 0)
 	}
 }
 
@@ -905,6 +946,7 @@ func (u *UI) drawHeader(c *canvas) {
 	type btn struct {
 		label string
 		act   action
+		arg   string
 		w     float64
 		en    bool
 	}
@@ -915,20 +957,22 @@ func (u *UI) drawHeader(c *canvas) {
 		filterW = 86
 	}
 	btns := []btn{
-		{"×", actClose, 32, true},
-		{"?", actHelp, 32, true},
-		{"Export view", actExportView, 86, true},
-		{"Export", actExport, 64, true},
-		{"Views", actViewOpen, 64, true},
-		{filterLabel, actFilterOpen, filterW, true},
-		{"Reload", actReload, 64, true},
-		{"‹ Back", actBack, 62, len(u.history) > 0},
+		{label: "×", act: actClose, w: 32, en: true},
+		{label: "?", act: actHelp, w: 32, en: true},
+		{label: "Export view", act: actExportView, w: 86, en: true},
+		{label: "Export", act: actExport, w: 64, en: true},
+		{label: "Views", act: actViewOpen, w: 64, en: true},
+		{label: filterLabel, act: actFilterOpen, w: filterW, en: true},
+		{label: "Journal", act: actLogOpen, arg: "journal", w: 62, en: true},
+		{label: "Syslog", act: actLogOpen, arg: "syslog", w: 56, en: true},
+		{label: "Reload", act: actReload, w: 64, en: true},
+		{label: "‹ Back", act: actBack, w: 62, en: len(u.history) > 0},
 	}
 	if u.gitRepo != "" {
-		btns = append(btns, btn{"History", actHistoryOpen, 76, true})
+		btns = append(btns, btn{label: "History", act: actHistoryOpen, w: 76, en: true})
 	}
 	if len(u.extras) > 0 {
-		btns = append(btns, btn{"Data", actExtrasOpen, 58, true})
+		btns = append(btns, btn{label: "Data", act: actExtrasOpen, w: 58, en: true})
 	}
 	rx := W - 14
 	visX := []float64{}
@@ -969,7 +1013,7 @@ func (u *UI) drawHeader(c *canvas) {
 		tw := u.fonts.measure(fk, fs, b.label)
 		c.text(fk, fs, b.label, bx+(b.w-float64(tw))/2, by+20, tc, 1)
 		if b.en {
-			u.addHit(rect{bx, by, b.w, 30}, b.act, "", 0)
+			u.addHit(rect{bx, by, b.w, 30}, b.act, b.arg, 0)
 		} else if b.act == actBack {
 			u.addHit(rect{bx, by, b.w, 30}, actNone, "", 0, tooltip{
 				title: "Back (disabled)",
@@ -1635,6 +1679,12 @@ func (u *UI) drawInspector(c *canvas) {
 	u.flowButton(c, rect{x0, btnY, btnW, btnH}, "▲ Upstream", upN, actUp, true)
 	u.flowButton(c, rect{x0 + btnW + btnGap, btnY, btnW, btnH}, "▼ Downstream", downN, actDown, false)
 	isoY := btnY + btnH + 8
+	if logs.IsTarget(n) {
+		logH := 30.0
+		u.logButton(c, rect{x0, isoY, btnW, logH}, "Journal (J)", "journal")
+		u.logButton(c, rect{x0 + btnW + btnGap, isoY, btnW, logH}, "Syslog (S)", "syslog")
+		isoY += logH + 8
+	}
 	isoH := 54.0
 	u.isolationSlider(c, rect{x0, isoY, w, isoH})
 	curY = isoY + isoH + 8
@@ -1897,6 +1947,29 @@ func (it *inspItem) edgeNodeLabel() string {
 
 // node is stored on the item for neighbour rows.
 // (kept as a field via embedding-like addition below)
+
+func (u *UI) logButton(c *canvas, r rect, label, kind string) {
+	hov := u.hoveredHit(actLogOpen, kind, 0)
+	bg := hex("#12203a")
+	bd := hex("#2b4166")
+	tc := pal.Text
+	if hov {
+		bg = pal.CardHover
+		bd = pal.Accent
+		tc = pal.White
+	}
+	c.roundRect(r.X, r.Y, r.W, r.H, 8, bg, 1)
+	c.roundRectStroke(r.X, r.Y, r.W, r.H, 8, 1.2, bd, 1)
+	// Tiny document glyph on the left.
+	gx, gy := r.X+12, r.Y+r.H/2
+	c.roundRect(gx-4, gy-5, 8, 10, 2, mix(bg, pal.Accent, 0.18), 1)
+	c.roundRectStroke(gx-4, gy-5, 8, 10, 2, 1.0, pal.Accent, 0.85)
+	c.line(gx-2, gy-2, gx+2, gy-2, 1.0, pal.Accent, 0.9)
+	c.line(gx-2, gy+1, gx+1, gy+1, 1.0, pal.Accent, 0.9)
+	tw := u.fonts.measure(fontBold, 10, label)
+	c.text(fontBold, 10, label, gx+8+(r.W-float64(tw)-22)/2, r.Y+r.H/2+3.5, tc, 1)
+	u.addHit(r, actLogOpen, kind, 0)
+}
 
 func (u *UI) flowButton(c *canvas, r rect, label string, count int, act action, up bool) {
 	hov := u.hoveredHit(act, "", 0)
@@ -2423,7 +2496,11 @@ func (u *UI) drawHelp(c *canvas) {
 	c.roundRect(x, y, cardW, cardH, 16, hex("#101a30"), 0.995)
 	c.roundRectStroke(x, y, cardW, cardH, 16, 1.4, pal.BorderStrong, 1)
 	c.roundRect(x+20, y+16, 36, 3, 1.5, pal.Accent, 1)
-	c.text(fontBold, 19, "Help & the WIRE flow model", x+20, y+48, pal.Text, 1)
+	helpTitle := "Help & the WIRE flow model"
+	if u.helpFirstUse {
+		helpTitle = "First use — jump into WIRE"
+	}
+	c.text(fontBold, 19, helpTitle, x+20, y+48, pal.Text, 1)
 	// Close chip.
 	closeR := rect{x + cardW - 82, y + 22, 62, 28}
 	chov := u.hoveredHit(actHelpClose, "", 0)
@@ -2476,7 +2553,7 @@ func (u *UI) drawHelp(c *canvas) {
 			"Boot & BIOS: select BIOS/System or the Boot group chip to explore firmware, EFI entries, GRUB/systemd-boot and kernels. dmidecode needs sudo/root for full SMBIOS details; the Boot nodes flag limited access.",
 			"Driver modules sit between physical hardware and logical device nodes: PCI → snd_hda_intel → ALSA card, USB → usb_storage → sd_mod → disk. The toolbar HW→MOD button, m key or --flip-module-chain flips this to logical → driver → hardware.",
 			"Select / (root mount) and press d to follow storage downstream, or u to climb back to the physical port.",
-			"Journal / syslog: select a systemd service or socket and press J to open its journalctl output or S to scan syslog for relevant lines in a scrollable pager (↑↓/PgUp/PgDn/Home/End, Esc closes; J/S switch source).",
+			"Journal / syslog: select a systemd service or socket and press J (or the Journal header button) to open its journalctl output, or S (Syslog button) to scan syslog for relevant lines in a scrollable pager (↑↓/PgUp/PgDn/Home/End, Esc closes; J/S switch source).",
 			"View selector: click the Views header button or press v to jump to a single group view (Storage, Net, HW, Sockets, FDs, Services, Procs, Virt, ...) or All; use ↑↓/j/k, Home/End, PgUp/PgDn, Enter, and Esc/v.",
 			"Open file descriptors: process, service, scope and container inspectors list open file descriptors (regular files, directories, devices); click a row (or use TUI detail click) to explore its size, location, mountpoint, filesystem and backing device and their upstream dependencies.",
 			"Clickable attributes: attribute values that reference another object (parent PID, systemd unit, device/path/mountpoint, module, target, unit lists, ...) are highlighted and clickable in the GUI/Web/TUI info panes to jump to that object.",
@@ -2484,6 +2561,17 @@ func (u *UI) drawHelp(c *canvas) {
 			"Click an alias (ID tile) and press d to resolve it; press u on a disk to see every name that refers to it.",
 			"Export (e) writes the full graph and Export view / Shift+E writes only visible objects as wire-view.* into ./wire-export/.",
 		}},
+	}
+	if u.helpFirstUse {
+		blocks = append([]block{{
+			"FIRST USE — NEW WAYS TO EXPLORE", pal.Warning, []string{
+				"Views (button or v): open the view selector and jump straight to one group view/system (Storage, Net, Audio, Sockets, FDs, Services, Procs, Virt, ...) or All with object counts; ↑↓/j/k, PgUp/PgDn, Home/End, Enter, Esc/v.",
+				"Filters (button or F): right-click any inspector attribute row (or TUI list row) → Whitelist field = value (show only matches) or Blacklist field = value (hide matches). Filter editor toggles whitelist/blacklist, removes rows and has Clear all.",
+				"Clickable inspector: attributes that reference another object (Parent PID, Systemd unit, device/path/mount/module) jump to it; OPEN FILE DESCRIPTORS rows are clickable too; right-click objects for actions.",
+				"More shortcuts: / search · f flow lens · i isolate · l Linked · s subsystem tree · m driver priority · J journal · S syslog · x extra data · h history · D diff · r rescan · e/E export · ? this help · q quit.",
+				"New views/enrichment: Sockets and FDs tabs, Virt (libvirt VMs + Docker/Podman/Incus/LXD/LXC), systemd sockets/timers/etc, mount disk+inode usage, and hidden-module bridges when Modules is off.",
+			},
+		}}, blocks...)
 	}
 	curY := y + 86
 	maxY := y + cardH - 18

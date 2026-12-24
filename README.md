@@ -197,6 +197,10 @@ interactions.
 
 ![WIRE terminal UI showing the object list and detail pane for the root mount](docs/screenshots/tui.png)
 
+On the first launch with no saved GUI/TUI settings file, a **first-use help
+page** opens with a quick tour of the view selector, filters and shortcuts; the
+Web UI shows the same first-use guide on first visit.
+
 The TUI gives you the same upstream/downstream walk, flow lenses, search, views,
 Linked and isolation modes (all four stops), history, mouse clicks/wheel,
 live driver-priority toggle (`m`), view selector menu (`v`, also in the GUI and Web UI), libvirt/container view
@@ -332,14 +336,14 @@ chmod +x wire-linux-amd64
 mv wire-linux-amd64 ~/.local/bin/wire && wire version
 
 # Debian / Ubuntu
-sudo apt install ./wire_1.4.0_amd64.deb
+sudo apt install ./wire_1.5.0_amd64.deb
 
 # Fedora / RHEL-family
-sudo dnf install ./wire-1.4.0-1.x86_64.rpm
+sudo dnf install ./wire-1.5.0-1.x86_64.rpm
 
 # AppImage (no install)
-chmod +x wire-1.4.0-x86_64.AppImage
-./wire-1.4.0-x86_64.AppImage gui
+chmod +x wire-1.5.0-x86_64.AppImage
+./wire-1.5.0-x86_64.AppImage gui
 
 # Verify downloads
 sha256sum -c checksums.txt
@@ -348,7 +352,7 @@ sha256sum -c checksums.txt
 Releases are self-contained static binaries; there is no runtime, C library or
 desktop toolkit dependency. Packages include the `wire(1)` manual page
 (`man wire`). Package maintainers can build the same artifacts
-locally with `make packages VERSION=1.4.0` (see the
+locally with `make packages VERSION=1.5.0` (see the
 [development guide](docs/development.md#packaging-and-releases)).
 
 ### APT and RPM package repositories
@@ -449,7 +453,7 @@ uses `git config --system --add safe.directory '*'` so mounted history repos
 work; use `--user $(id -u):$(id -g)` for host-owned writable volumes. The
 container sees its own `/proc`, `/sys` and `/dev`; use host namespaces/mounts
 or the native packages when you need full host visibility. Build locally with
-`make container VERSION=1.4.0` (amd64 for the host architecture) or
+`make container VERSION=1.5.0` (amd64 for the host architecture) or
 `docker buildx build --platform linux/amd64,linux/arm64 -t wire:local .`.
 
 ### `go install`
@@ -466,7 +470,7 @@ go install github.com/phedders/wire/cmd/wire@latest
 git clone https://github.com/phedders/wire.git
 cd wire
 make build                         # -> bin/wire (static, stripped)
-make packages VERSION=1.4.0        # -> dist/ static binary, deb, rpm, AppImage, checksums
+make packages VERSION=1.5.0        # -> dist/ static binary, deb, rpm, AppImage, checksums
 ./bin/wire version
 ```
 
@@ -520,7 +524,7 @@ wire web --no-commands                  # same web UI as a subcommand
 
 ```sh
 $ wire version
-wire 1.4.0 (format 1)
+wire 1.5.0 (format 1)
 ```
 
 ## Selectors at a glance

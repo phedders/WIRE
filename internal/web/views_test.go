@@ -58,3 +58,37 @@ func TestWebHiddenModuleBridgeAssets(t *testing.T) {
 		}
 	}
 }
+
+func TestWebFirstUseAssets(t *testing.T) {
+	html := string(indexHTML)
+	for _, want := range []string{`id="firstuse-modal"`, `id="btn-close-firstuse"`, "First use", "View selector", "Whitelist / blacklist filters"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("index.html missing first-use content %q", want)
+		}
+	}
+	js := string(appJS)
+	for _, want := range []string{"firstUseOpen", "wire.firstUseSeen", "firstuse-modal"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js missing first-use wiring %q", want)
+		}
+	}
+	css := string(appCSS)
+	if !strings.Contains(css, ".firstuse-card") {
+		t.Errorf("app.css missing first-use styles")
+	}
+}
+
+func TestWebLogButtonsAssets(t *testing.T) {
+	html := string(indexHTML)
+	for _, want := range []string{`id="btn-journal"`, `id="btn-syslog"`, "Journal</button>", "Syslog</button>"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("index.html missing %q", want)
+		}
+	}
+	js := string(appJS)
+	for _, want := range []string{"btn-journal", "btn-syslog", "function flashStatus", "select a systemd service or socket unit first", "available for systemd service or socket units only"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js missing %q", want)
+		}
+	}
+}

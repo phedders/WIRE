@@ -11,7 +11,11 @@
   const $ = (id) => document.getElementById(id);
 
   const canvas = $('canvas');
-  const ctx = canvas.getContext('2d');
+  const mainCtx = canvas.getContext('2d');
+  let ctx = mainCtx;
+  let baseLayer = null;
+  let baseLayerKey = '';
+  let nodeGrid = null;
   const wrap = $('canvas-wrap');
   const tooltip = $('tooltip');
   const searchInput = $('search');
@@ -28,6 +32,7 @@
   const filterModal = $('filter-modal');
   const filterList = $('filter-list');
   const filterMenu = $('filter-menu');
+  const firstUseModal = $('firstuse-modal');
   const logModal = $('log-modal');
   const logTitle = $('log-title');
   const logSubtitle = $('log-subtitle');
@@ -77,6 +82,7 @@
     filterEditorOpen: false,
     filterEditorSel: 0,
     filterMenuItems: [],
+    firstUseOpen: false,
     logOpen: false,
     logKind: '',
     logSeq: 0,
@@ -573,6 +579,7 @@
     if (!state.layout || key !== state.layoutKey) {
       state.layout = computeLayout(visible, state.spacing);
       state.layoutKey = key;
+      nodeGrid = buildNodeGrid(state.layout.positions);
       newLayout = true;
     }
     if (state.selected && !state.layout.positions.has(state.selected)) {
@@ -697,11 +704,39 @@
     };
   }
 
+  function buildNodeGrid(positions) {
+    const cell = 128;
+    const cells = new Map();
+    for (const [id, p] of positions) {
+      const x0 = Math.floor(p.x / cell);
+      const x1 = Math.floor((p.x + NODE_W - 1) / cell);
+      const y0 = Math.floor(p.y / cell);
+      const y1 = Math.floor((p.y + NODE_H - 1) / cell);
+      for (let gx = x0; gx <= x1; gx++) {
+        for (let gy = y0; gy <= y1; gy++) {
+          const key = gx + ',' + gy;
+          let list = cells.get(key);
+          if (!list) { list = []; cells.set(key, list); }
+          list.push(id);
+        }
+      }
+    }
+    return { cell, cells };
+  }
+
   function nodeAt(sx, sy) {
     const pos = state.layout && state.layout.positions;
     if (!pos) return null;
     const g = graphPos(sx, sy);
     let hit = null;
+    if (nodeGrid && nodeGrid.cells) {
+      const key = Math.floor(g.x / nodeGrid.cell) + ',' + Math.floor(g.y / nodeGrid.cell);
+      for (const id of nodeGrid.cells.get(key) || []) {
+        const p = pos.get(id);
+        if (p && g.x >= p.x && g.x <= p.x + NODE_W && g.y >= p.y && g.y <= p.y + NODE_H) hit = id;
+      }
+      return hit;
+    }
     for (const [id, p] of pos) {
       if (g.x >= p.x && g.x <= p.x + NODE_W && g.y >= p.y && g.y <= p.y + NODE_H) hit = id;
     }
@@ -718,29 +753,83 @@
     });
   }
 
+  function layerKey(cw, ch, dpr, edgeCount) {
+    return [
+      cw, ch, dpr,
+      state.camera.tx.toFixed(2), state.camera.ty.toFixed(2), state.camera.scale.toFixed(4),
+      state.layoutKey, edgeCount, state.flow, state.isolation, state.linked ? 1 : 0,
+    ].join('|');
+  }
+
+  function getViewBounds(cw, ch) {
+    const s = state.camera.scale || 1;
+    return {
+      x0: -state.camera.tx / s,
+      y0: -state.camera.ty / s,
+      x1: (cw - state.camera.tx) / s,
+      y1: (ch - state.camera.ty) / s,
+    };
+  }
+
+  function getBaseLayer(cw, ch, dpr, pos, sel, bounds) {
+    const key = layerKey(cw, ch, dpr, state.visibleEdges.length);
+    if (baseLayer && baseLayerKey === key && baseLayer.width === Math.round(cw * dpr) && baseLayer.height === Math.round(ch * dpr)) {
+      return baseLayer;
+    }
+    if (!baseLayer) baseLayer = document.createElement('canvas');
+    baseLayer.width = Math.max(1, Math.round(cw * dpr));
+    baseLayer.height = Math.max(1, Math.round(ch * dpr));
+    const bctx = baseLayer.getContext('2d');
+    bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    bctx.clearRect(0, 0, cw, ch);
+    bctx.save();
+    bctx.translate(state.camera.tx, state.camera.ty);
+    bctx.scale(state.camera.scale, state.camera.scale);
+    const prev = ctx;
+    ctx = bctx;
+    try {
+      for (const e of state.visibleEdges) {
+        if (!state.visible.has(e.from) || !state.visible.has(e.to)) continue;
+        if (!pos.has(e.from) || !pos.has(e.to)) continue;
+        drawEdge(e, pos, false, bounds); // neutral; hot edges overlay per-frame
+      }
+      for (const [id, p] of pos) {
+        if (p.x + NODE_W < bounds.x0 || p.x > bounds.x1 || p.y + NODE_H < bounds.y0 || p.y > bounds.y1) continue;
+        drawNode(id, p, false, false);
+      }
+    } finally {
+      ctx = prev;
+      bctx.restore();
+    }
+    baseLayerKey = key;
+    return baseLayer;
+  }
+
   function draw() {
     const { w: cw, h: ch } = wrapSize();
     const dpr = window.devicePixelRatio || 1;
+    ctx = mainCtx;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cw, ch);
     if (!state.layout) return;
     const pos = state.layout.positions;
     const sel = state.selected;
-    const hot = [];
-    const normal = [];
-    for (const e of state.visibleEdges) {
-      if (!state.visible.has(e.from) || !state.visible.has(e.to)) continue;
-      if (!pos.has(e.from) || !pos.has(e.to)) continue;
-      if (sel && (e.from === sel || e.to === sel)) hot.push(e);
-      else normal.push(e);
-    }
+    const bounds = getViewBounds(cw, ch);
+    const base = getBaseLayer(cw, ch, dpr, pos, sel, bounds);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(base, 0, 0);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.save();
     ctx.translate(state.camera.tx, state.camera.ty);
     ctx.scale(state.camera.scale, state.camera.scale);
-    for (const e of normal) drawEdge(e, pos, false);
-    for (const e of hot) drawEdge(e, pos, true);
-
-    // Search matches get a subtle dashed ring so they stand out on the map.
+    if (sel) {
+      for (const e of state.visibleEdges) {
+        if (e.from !== sel && e.to !== sel) continue;
+        if (!state.visible.has(e.from) || !state.visible.has(e.to)) continue;
+        if (!pos.has(e.from) || !pos.has(e.to)) continue;
+        drawEdge(e, pos, true, bounds);
+      }
+    }
     if (state.search.trim() && state.searchMatches.length) {
       ctx.save();
       ctx.strokeStyle = 'rgba(52, 211, 153, 0.85)';
@@ -753,11 +842,6 @@
         ctx.stroke();
       }
       ctx.restore();
-    }
-
-    for (const [id, p] of pos) {
-      if (id === sel || id === state.hover) continue;
-      drawNode(id, p, false, false);
     }
     if (sel && pos.has(sel)) drawNode(sel, pos.get(sel), true, false);
     if (state.hover && state.hover !== sel && pos.has(state.hover)) {
@@ -775,7 +859,7 @@
     return { x: a * p0.x + b * p1.x + c * p2.x + d * p3.x, y: a * p0.y + b * p1.y + c * p2.y + d * p3.y };
   }
 
-  function drawEdge(e, pos, hot) {
+  function drawEdge(e, pos, hot, bounds) {
     const a = pos.get(e.from);
     const b = pos.get(e.to);
     if (!a || !b) return;
@@ -785,6 +869,11 @@
     const y2 = b.y + NODE_H / 2;
     const info = e.class === 'info';
     const span = Math.abs(x2 - x1);
+    if (bounds) {
+      const pad = Math.max(100, span * 0.5) + 30;
+      if (Math.max(x1, x2) + pad < bounds.x0 || Math.min(x1, x2) - pad > bounds.x1 ||
+          Math.max(y1, y2) + 20 < bounds.y0 || Math.min(y1, y2) - 20 > bounds.y1) return;
+    }
     const bend = Math.max(46, span * 0.42);
     let c1x;
     let c2x;
@@ -807,21 +896,24 @@
       : (info ? 'rgba(232, 121, 249, 0.28)' : 'rgba(148, 163, 184, 0.28)');
     ctx.stroke();
     // Arrowhead at the target's left edge, following the final bezier tangent.
-    let dx = x2 - c2x;
-    let dy = y2 - y2;
-    const len = Math.hypot(dx, dy) || 1;
-    dx /= len;
-    dy /= len;
-    const size = hot ? 8 : 6;
-    ctx.beginPath();
-    ctx.moveTo(x2, y2);
-    ctx.lineTo(x2 - dx * size + dy * size * 0.48, y2 - dy * size - dx * size * 0.48);
-    ctx.lineTo(x2 - dx * size - dy * size * 0.48, y2 - dy * size + dx * size * 0.48);
-    ctx.closePath();
-    ctx.fillStyle = hot
-      ? (info ? 'rgba(232, 121, 249, 0.95)' : 'rgba(96, 165, 250, 0.95)')
-      : (info ? 'rgba(232, 121, 249, 0.38)' : 'rgba(148, 163, 184, 0.38)');
-    ctx.fill();
+    // At very low overview zoom skip non-hot arrowheads to keep large maps fast.
+    if (hot || state.camera.scale >= 0.30) {
+      let dx = x2 - c2x;
+      let dy = y2 - y2;
+      const len = Math.hypot(dx, dy) || 1;
+      dx /= len;
+      dy /= len;
+      const size = hot ? 8 : 6;
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - dx * size + dy * size * 0.48, y2 - dy * size - dx * size * 0.48);
+      ctx.lineTo(x2 - dx * size - dy * size * 0.48, y2 - dy * size + dx * size * 0.48);
+      ctx.closePath();
+      ctx.fillStyle = hot
+        ? (info ? 'rgba(232, 121, 249, 0.95)' : 'rgba(96, 165, 250, 0.95)')
+        : (info ? 'rgba(232, 121, 249, 0.38)' : 'rgba(148, 163, 184, 0.38)');
+      ctx.fill();
+    }
     ctx.restore();
 
     if (hot && e.label) {
@@ -886,6 +978,19 @@
     ctx.globalAlpha = selected ? 1 : 0.85;
     ctx.fillRect(x, y, 4.5, NODE_H);
     ctx.restore();
+
+    // Low-zoom LOD: skip glyph tile/subtitle/status glyphs when cards are tiny.
+    if (state.camera.scale < 0.36) {
+      if (state.camera.scale >= 0.24) {
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillStyle = '#e6edf7';
+        ctx.font = '600 13px Inter, system-ui, sans-serif';
+        ctx.fillText(truncateText(ctx, n.label || n.id, NODE_W - 20), x + 10, y + 30);
+      }
+      ctx.restore();
+      return;
+    }
 
     // Glyph tile
     const gx = x + 12;
@@ -1549,8 +1654,24 @@
     if (state.chipsNote) state.chipsNote.hidden = !suspended;
   }
 
+  let statusFlash = '';
+  let statusFlashTimer = 0;
+  function flashStatus(msg) {
+    statusFlash = msg;
+    updateStatus();
+    clearTimeout(statusFlashTimer);
+    statusFlashTimer = setTimeout(() => {
+      statusFlash = '';
+      updateStatus();
+    }, 4000);
+  }
+
   function updateStatus() {
     if (!state.meta) return;
+    if (statusFlash) {
+      $('status').textContent = statusFlash;
+      return;
+    }
     const parts = [];
     parts.push(`${state.visible.size} shown / ${state.nodes.size} objects`);
     parts.push(plural(state.visibleEdges.length, 'flow'));
@@ -1680,7 +1801,15 @@
   // ---------- journal / syslog pager ----------
   async function openLog(kind, id) {
     const n = state.nodes.get(id || state.selected);
-    if (!isLogUnit(n)) return;
+    const label = kind === 'syslog' ? 'Syslog scan' : 'Journal';
+    if (!n) {
+      flashStatus(`${label}: select a systemd service or socket unit first.`);
+      return;
+    }
+    if (!isLogUnit(n)) {
+      flashStatus(`${label} is available for systemd service or socket units only — select one in Services first.`);
+      return;
+    }
     state.logOpen = true;
     state.logKind = kind;
     const seq = ++state.logSeq;
@@ -1998,7 +2127,18 @@
     $('btn-zin').addEventListener('click', () => zoomCenter(1.2));
     $('btn-zout').addEventListener('click', () => zoomCenter(1 / 1.2));
 
+    const closeFirstUse = () => {
+      state.firstUseOpen = false;
+      firstUseModal.hidden = true;
+      try { localStorage.setItem('wire.firstUseSeen', '1'); } catch { /* storage unavailable */ }
+    };
+    $('btn-close-firstuse').addEventListener('click', closeFirstUse);
+    firstUseModal.addEventListener('click', (ev) => {
+      if (ev.target === firstUseModal) closeFirstUse();
+    });
     $('btn-filters').addEventListener('click', openFilterEditor);
+    $('btn-journal').addEventListener('click', () => openLog('journal', state.selected));
+    $('btn-syslog').addEventListener('click', () => openLog('syslog', state.selected));
     $('btn-close-filters').addEventListener('click', closeFilterEditor);
     $('btn-clear-filters').addEventListener('click', clearFilters);
     filterModal.addEventListener('click', (ev) => {
@@ -2099,6 +2239,13 @@
       const tag = document.activeElement && document.activeElement.tagName;
       const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
       if (ev.key === 'Escape') {
+        if (state.firstUseOpen) {
+          ev.preventDefault();
+          firstUseModal.hidden = true;
+          state.firstUseOpen = false;
+          try { localStorage.setItem('wire.firstUseSeen', '1'); } catch { /* storage unavailable */ }
+          return;
+        }
         if (!filterMenu.hidden || state.filterMenuItems.length) {
           ev.preventDefault();
           closeFilterMenu();
@@ -2238,23 +2385,15 @@
           openFilterEditor();
           break;
         case 'J':
-        case 'j': {
-          const n = state.nodes.get(state.selected);
-          if (isLogUnit(n)) {
-            ev.preventDefault();
-            openLog('journal', state.selected);
-          }
+        case 'j':
+          ev.preventDefault();
+          openLog('journal', state.selected);
           break;
-        }
         case 'S':
-        case 's': {
-          const n = state.nodes.get(state.selected);
-          if (isLogUnit(n)) {
-            ev.preventDefault();
-            openLog('syslog', state.selected);
-          }
+        case 's':
+          ev.preventDefault();
+          openLog('syslog', state.selected);
           break;
-        }
         case 'l':
           toggleLinked();
           break;
@@ -2387,6 +2526,12 @@
       resizeCanvas();
       state.selected = pickFirstVisible(computeVisible());
       relayout('fit');
+      let firstSeen = false;
+      try { firstSeen = localStorage.getItem('wire.firstUseSeen') === '1'; } catch { firstSeen = false; }
+      if (!firstSeen) {
+        state.firstUseOpen = true;
+        firstUseModal.hidden = false;
+      }
     } catch (err) {
       if (err && err.message === 'Session expired') return;
       showLoadError(err);

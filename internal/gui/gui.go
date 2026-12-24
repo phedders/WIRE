@@ -29,6 +29,7 @@ type Options struct {
 	settingsPath     string
 	saveSettings     bool
 	restoredSettings bool
+	firstUse         bool
 
 	// Loaded git history metadata (set by run/newGUIInput; empty for live runs).
 	gitCommits       []gitstore.Commit

@@ -141,6 +141,7 @@ func applyGUISettings(opts Options) Options {
 		if !opts.NoSettings {
 			opts.settingsPath = path
 			opts.saveSettings = true
+			opts.firstUse = true
 		}
 		return opts
 	}
@@ -149,6 +150,9 @@ func applyGUISettings(opts Options) Options {
 	}
 	opts.settingsPath = path
 	opts.saveSettings = true
+	if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
+		opts.firstUse = true
+	}
 	saved, ok := loadSettings(path)
 	if !ok {
 		return opts

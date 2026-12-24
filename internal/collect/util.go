@@ -56,6 +56,8 @@ type collector struct {
 	charNodes map[string]string // "10:200" -> node id
 	// aliases already added (avoid duplicates)
 	aliasSeen map[string]bool
+	// cached /proc/<pid>/fd scans shared by socket ownership + open files
+	procFDs map[string][]procFDInfo
 	// root device major:minor for /dev/root alias
 	rootDev string
 }
@@ -89,6 +91,7 @@ func newCollector(opts Options) *collector {
 		alsaCards:  map[string]string{},
 		charNodes:  map[string]string{},
 		aliasSeen:  map[string]bool{},
+		procFDs:    map[string][]procFDInfo{},
 	}
 }
 

@@ -21,6 +21,8 @@
       <div class="top-actions">
         <button id="btn-views" class="btn" type="button" title="Jump to a group view or All (v)">Views ▾</button>
         <button id="btn-filters" class="btn" type="button" title="Open the whitelist/blacklist filter editor (F)">Filters</button>
+        <button id="btn-journal" class="btn" type="button" title="Open journalctl output for the selected systemd service/socket unit (J)">Journal</button>
+        <button id="btn-syslog" class="btn" type="button" title="Scan syslog for the selected systemd service/socket unit (S)">Syslog</button>
         <button id="btn-report" class="btn" type="button" title="Show the full text report">Report</button>
         <div class="menu-wrap">
           <button id="btn-export" class="btn" type="button" aria-haspopup="true" aria-expanded="false" title="Download the graph or report">Export ▾</button>
@@ -95,8 +97,35 @@
 
     <footer class="statusbar">
       <span id="status" class="status-text"></span>
-      <span class="hints">Drag to pan · wheel to zoom · click to inspect · <kbd>/</kbd> search · <kbd>Esc</kbd> clear</span>
+      <span class="hints">Drag to pan · wheel to zoom · click to inspect · <kbd>/</kbd> search · <kbd>F</kbd> filters · <kbd>J</kbd>/<kbd>S</kbd> logs · <kbd>Esc</kbd> clear</span>
     </footer>
+  </div>
+
+  <div id="firstuse-modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="firstuse-title">
+    <div class="modal-card firstuse-card">
+      <div class="modal-head">
+        <h2 id="firstuse-title">First use — jump into WIRE</h2>
+        <div class="modal-actions">
+          <button id="btn-close-firstuse" class="btn" type="button">Start exploring</button>
+        </div>
+      </div>
+      <div class="firstuse-body">
+        <section>
+          <h3>View selector <kbd>v</kbd></h3>
+          <p>Use the <strong>Views ▾</strong> button or <kbd>v</kbd> to jump straight to a single group view/system (Storage, Network, Audio, Sockets, FDs, Services, Procs, VMs &amp; Containers, …) or <strong>All</strong>. Views show object counts; <kbd>↑↓</kbd>/<kbd>j</kbd>/<kbd>k</kbd>, <kbd>PgUp</kbd>/<kbd>PgDn</kbd>, <kbd>Home</kbd>/<kbd>End</kbd>, <kbd>Enter</kbd> selects; <kbd>Esc</kbd>/<kbd>v</kbd> closes.</p>
+        </section>
+        <section>
+          <h3>Whitelist / blacklist filters <kbd>F</kbd></h3>
+          <p>Right-click any attribute row in the inspector → <strong>Whitelist field = value</strong> (show only objects with that field/value) or <strong>Blacklist field = value</strong> (hide matching objects). The <strong>Filters</strong> button or <kbd>F</kbd> opens the filter editor to toggle mode, remove rows, or <strong>Clear all</strong>. Active filters appear in the status bar and compose with groups, views, isolation and search.</p>
+        </section>
+        <section>
+          <h3>Clickable inspector and shortcuts</h3>
+          <p>Clickable attributes that reference another object (Parent PID, Systemd unit, device/path/mount/module) jump straight to it. <strong>Open file descriptors</strong> rows are clickable, and clicking table rows/zoom controls inspects the map.</p>
+          <p><kbd>/</kbd> search · <kbd>f</kbd> flow lens All → Data → Info · <kbd>i</kbd> isolate on/off · <kbd>l</kbd> Linked · <kbd>v</kbd> view selector · <kbd>F</kbd> filter editor · <kbd>J</kbd> journal · <kbd>S</kbd> syslog (systemd service/socket, also the Journal/Syslog top-bar and inspector buttons) · <kbd>Esc</kbd> clear/close · <kbd>0</kbd>/<kbd>Home</kbd> fit view.</p>
+          <p>Explore the <strong>Sockets</strong>, <strong>FDs</strong> and <strong>Virt</strong> tabs via Views, filter systemd service/socket logs with J/S, and use right-click filters to narrow large maps.</p>
+        </section>
+      </div>
+    </div>
   </div>
 
   <div id="filter-modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="filter-title">
