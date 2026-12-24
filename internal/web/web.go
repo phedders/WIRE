@@ -28,6 +28,7 @@ import (
 	"time"
 	"unicode"
 
+	"wire/internal/logs"
 	"wire/internal/model"
 	"wire/internal/render"
 )
@@ -204,17 +205,20 @@ func buildMeta(g *model.Graph, opts Options) meta {
 		glyphs[kind] = render.KindGlyph(kind)
 	}
 	defaultGroups := map[string]bool{
-		model.GroupHardware:   true,
-		model.GroupBoot:       true,
-		model.GroupStorage:    true,
-		model.GroupNetwork:    true,
-		model.GroupTTY:        true,
-		model.GroupFilesystem: true,
-		model.GroupAudio:      true,
-		model.GroupModules:    false,
-		model.GroupServices:   false,
-		model.GroupProcesses:  false,
-		model.GroupNaming:     false,
+		model.GroupHardware:       true,
+		model.GroupBoot:           true,
+		model.GroupStorage:        true,
+		model.GroupNetwork:        true,
+		model.GroupTTY:            true,
+		model.GroupFilesystem:     true,
+		model.GroupAudio:          true,
+		model.GroupModules:        false,
+		model.GroupServices:       false,
+		model.GroupProcesses:      false,
+		model.GroupVirtualization: false,
+		model.GroupSockets:        false,
+		model.GroupOpenFiles:      false,
+		model.GroupNaming:         false,
 	}
 	return meta{
 		Version:         model.Version,
@@ -338,6 +342,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/meta", s.requireAuth(s.handleMeta))
 	mux.HandleFunc("/api/graph", s.requireAuth(s.handleGraph))
 	mux.HandleFunc("/api/report", s.requireAuth(s.handleReport))
+	mux.HandleFunc("/api/logs", s.requireAuth(s.handleLogs))
 	mux.HandleFunc("/api/export", s.requireAuth(s.handleExport))
 	mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -594,6 +599,38 @@ func (s *Server) handleGraph(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = w.Write(s.report)
+}
+
+func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	kind := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("kind")))
+	if kind != "journal" && kind != "syslog" {
+		http.Error(w, `{"error":"kind must be journal or syslog"}`, http.StatusBadRequest)
+		return
+	}
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	n := s.g.Node(id)
+	if n == nil {
+		http.Error(w, `{"error":"unknown object"}`, http.StatusNotFound)
+		return
+	}
+	if !logs.IsTarget(n) {
+		http.Error(w, `{"error":"journal/syslog is available for systemd service or socket units only"}`, http.StatusBadRequest)
+		return
+	}
+	var view logs.View
+	if kind == "syslog" {
+		view = logs.Syslog(n)
+	} else {
+		view = logs.Journal(n)
+	}
+	_ = json.NewEncoder(w).Encode(struct {
+		Kind     string `json:"kind"`
+		ID       string `json:"id"`
+		Title    string `json:"title"`
+		Subtitle string `json:"subtitle"`
+		Content  string `json:"content"`
+	}{Kind: kind, ID: id, Title: view.Title, Subtitle: view.Subtitle, Content: view.Content})
 }
 
 func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {

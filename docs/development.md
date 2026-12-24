@@ -77,8 +77,11 @@ internal/collect/         system discovery (one collector per subsystem)
   network.go              rtnetlink + ip fallback + sysfs, addresses, routes, veth, OVS
   tty.go                  serial/virtual consoles, PTYs, users, UART metadata
   audio.go                ALSA, PipeWire, PulseAudio/PipeWire-Pulse, JACK, Bluetooth
-  systemd.go              unit files + systemctl state, dependencies, mount links, MainPID/ControlGroup
+  systemd.go              all unit types: directives, runtime properties, triggers, deps, mount links, MainPID/ControlGroup
   processes.go            /proc process tree, users, cgroups, systemd service -> process links
+  virtualization.go       libvirt VMs + Docker/Podman/Incus/LXD/LXC containers and links
+  sockets.go              /proc/net* TCP/UDP/raw/UNIX/netlink/packet sockets + process/systemd links
+  fds.go                  /proc/<pid>/fd open files, sizes, mount/fs/device links
   devscan.go              extra /sys/class/* entries, DRM/input/handlers, /dev walk
   nvme.go                 NVMe controller → namespace disk/generic sysfs links
   ovs.go                  optional `ovs-vsctl show` parsing
@@ -108,6 +111,11 @@ internal/diff/            snapshot comparison model
   diff_test.go            added/removed/changed nodes/edges/attrs, rank ignore, nil/identical graphs
 
 internal/extras/          extra command data for git snapshots
+internal/logs/            shared journal/syslog pager views for TUI, GUI and web
+internal/fds/             open-FD lookup helper used by TUI/GUI/Web inspectors
+internal/refs/            attribute-value → node reference resolver for clickable attributes
+internal/filter/          whitelist/blacklist field filter model + matching helpers
+internal/modbridge/       synthetic via-module edges when Modules group is hidden
   extras.go               command-list loading, execution/timeouts, format detection, manifest build
   extras_test.go          file/dir loading, format detection, execution/errors/timeout, manifest validation
 
@@ -259,11 +267,25 @@ What is covered:
 | `internal/collect/boot_test.go` | dmidecode output parsing, chassis type names, `efibootmgr -v` parsing, GRUB menu parsing, kernel release extraction, root/sudo-limited Boot collector fallback with an alternate root |
 | `internal/collect/modules_test.go` | Default physical hardware → driver module → logical node chain (PCI → mod → ALSA, USB → usb_storage → sd_mod → disk), `--flip-module-chain` reversed chain, `ReverseEdges` and `RemoveEdge` index rebuilds |
 | `internal/collect/extra_test.go` (NVMe/dev aliases) | NVMe controller → namespace disk/generic sysfs symlink resolution, edge kind/labels and controller attrs; `/dev/char`/`block` index alias categories |
-| `internal/collect/systemd_test.go` | Unit-file parsing, dependency edges (Requires/Wants/BindsTo/WantedBy/wants dirs), mount-unit links, status/attrs and systemctl/parser helpers |
+| `internal/collect/systemd_test.go` | Unit-file parsing, dependency edges (Requires/Wants/BindsTo/WantedBy/wants dirs), mount-unit links, status/attrs and systemctl/parser helpers; `systemd_types_test.go` covers all unit types (socket/timer/path/target/mount/automount/swap/slice/scope/device), repeated directives, trigger edges, fake `systemctl show` runtime properties and multi-value parser |
 | `internal/collect/processes_test.go` | Rooted `/proc` process tree parsing (status/comm/cmdline/cgroup), user lookup, state/cgroup helpers, process-tree edges and service -> root-process links via cgroup/ControlGroup/MainPID with `process_count` |
+| `internal/collect/filesystems_usage_test.go`, `internal/render/usage_test.go` | `statfs` mount disk/inode usage attrs, mounted-fs subtitle/attrs integration and text mounts usage columns |
+| `internal/collect/fds_test.go` | Rooted `/proc/<pid>/fd` open-file collection, sizes/types, deleted markers, mountpoint/filesystem/device attrs and process/mount/fs/device edges |
+| `internal/modbridge/modbridge_test.go`, `internal/gui/modbridge_test.go` | Hidden-module bridge path building/activation, GUI display edges and inspector upstream hardware fallback when Modules is off; Web bridge asset wiring test |
+| `internal/filter/filter_test.go` | Whitelist/blacklist matching, case-insensitive values, missing-field semantics, add/dedupe/remove/toggle/signature helpers |
+| `internal/tui/filters_test.go`, `internal/gui/filters_test.go` | Right-click attr/list filter menus, whitelist/blacklist visibility effects, filter editor keyboard/click toggle, remove, clear and header/close buttons |
+| `internal/web/views_test.go` (`TestWebFilterAssets`) | Web filter button/modal/menu assets and JS/CSS wiring |
+| `internal/refs/refs_test.go` | Attribute reference resolution (ppid/systemd_unit/device/mount/module/target/ids, non-reference and ambiguous values) |
+| `internal/fds/fds_test.go` | FD aggregation for process/service/container traversal and summary formatting |
+| `internal/collect/sockets_test.go` | Rooted `/proc/net/{tcp,tcp6,udp,raw,unix,netlink,packet}` parsing, address/state helpers, `/proc/<pid>/fd` socket-owner edges, systemd `.socket` unit matching and process attributes |
+| `internal/collect/virtualization_test.go` | Fake-helper libvirt `virsh` XML/state parsing, VM process/disk/netdev links, Docker/Podman/Incus/LXD/LXC JSON/table container parsing, cgroup process roots, runtime network links, `--no-commands` skipping and parser helpers |
 | `internal/gitstore/gitstore_test.go` | Encode/round-trip of manifest + subsystem JSON, cross-group edge ownership, git commit history and revision loading, worktree cleanliness, preservation of unrelated files, bare repos, staged-change rejection, invalid/non-WIRE commits; `extras_test.go` covers extras commit/load/removal; `exclude_test.go` covers `--git-exclude` aliases/errors, filtering/dropped edges, manifest excluded list, stale file removal and re-inclusion |
 | `internal/diff/diff_test.go` | Node/edge added/removed/changed detection, attribute and multi-line fields, edge kind changes, rank ignored, group counts, nil/identical graphs |
 | `internal/extras/extras_test.go` | Command-list file/directory parsing, format detection (JSON/Markdown/YAML/TOML/text), shell execution/errors/timeouts/process-group kill, manifest build/validation |
+| `internal/logs/logs_test.go` | Service/socket target detection, syslog term derivation, fake journalctl output/args, syslog relevance filtering/headers/missing files |
+| `internal/tui/refs_test.go`, `internal/gui/refs_test.go` | Clickable attribute references in TUI detail pane and GUI inspector (systemd unit parent PID/unit click-through and tooltips) |
+| `internal/tui/fds_test.go`, `internal/gui/fds_test.go`, `internal/web/fds_test.go` | Clickable open-FD sections/details in TUI detail pane, GUI inspector and Web assets/group metadata |
+| `internal/tui/logs_test.go`, `internal/gui/logs_test.go`, `internal/web/logs_test.go` | J/S pager flows, scrolling/close/switch source, non-unit rejection, GUI modal hit/keys, web `/api/logs` success/auth/validation and asset wiring |
 | `internal/pager/pager_test.go` | Pager mode resolution (auto/TTY/PAGER/glow/less/more/always/never/custom), Markdown glow preference, direct fallback and explicit pager piping |
 | `internal/render/diff_test.go` | Diff text sections/multi-line values/colors, JSON schema, DOT/Mermaid classes/context and edge styles |
 | `cmd/wire/cmd_diff_test.go` | `wire diff` JSON/text/DOT/Mermaid end-to-end with a temp history repo, ranges, and error exit codes |
@@ -666,17 +688,23 @@ Server endpoints:
 | `GET /api/report` | Plain text report respecting `--sections`, `--width`, `--no-aliases` |
 | `GET /api/export?format=text|json|dot|mermaid` | Attachment download generated from the preloaded graph/report |
 
+`app.js` also builds an **All** toggle chip (enable/disable every group) and a
+**Views** modal (`v`) listing All plus every single-group view with counts.
 `app.js` builds its own client-side layered layout from each node's `rank`
 (barycenter sweeps, adaptive dense-tier spacing, spacing slider) and implements
 the same visibility rules as the GUI: group chips with alias-target pruning,
 All/Data/Info flow lens, Linked closure, and isolation stops (Related, Direct,
 Dependencies with module-provides handling and containment exclusion, Only).
 The canvas handles pan/wheel zoom/hover/click/double-click; the DOM inspector
-renders attributes and clickable upstream/downstream lists. Keep `app.js`
+renders attributes and clickable upstream/downstream lists. The header/`v`
+**Views** modal lists All + every group with counts and sets single-view group
+filters on selection. Right-click attribute rows opens the whitelist/blacklist
+filter menu; `Filters`/`F` opens the client-side filter editor; filters are
+applied in `computeVisible`. Keep `app.js`
 free of third-party dependencies and escape data by using `textContent`
 (`el()` helper) rather than interpolating graph strings into HTML.
 
-`go test ./internal/web ./cmd/wire` covers the server, auth and flag paths.
+`go test ./internal/web ./cmd/wire` covers the server, auth, flag paths and asset/view-selector wiring.
 `app.js` syntax can be checked with `node --check internal/web/assets/app.js`;
 for an end-to-end browser check run `WIRE_NO_BROWSER=1 ./bin/wire --web
 --no-commands`, log in with the printed password, and exercise search, chips,
@@ -870,14 +898,14 @@ from the official `AppImage/appimagetool` continuous release when no
 `APPIMAGETOOL=/path/to/appimagetool`.
 
 ```sh
-make packages VERSION=1.3.0 GOARCH=amd64
-make packages VERSION=1.3.0 GOARCH=arm64   # cross/native; package metadata uses
+make packages VERSION=1.4.0 GOARCH=amd64
+make packages VERSION=1.4.0 GOARCH=arm64   # cross/native; package metadata uses
                                             # arm64/aarch64/armhf mappings
-make deb VERSION=1.3.0
-make rpm VERSION=1.3.0
-make appimage VERSION=1.3.0
+make deb VERSION=1.4.0
+make rpm VERSION=1.4.0
+make appimage VERSION=1.4.0
 make checksums
-make smoke-packages VERSION=1.3.0 GOARCH=amd64   # build + smoke-test dist/
+make smoke-packages VERSION=1.4.0 GOARCH=amd64   # build + smoke-test dist/
 make clean-dist
 ```
 
@@ -893,7 +921,7 @@ directory, so the same script works locally.
 
 `make build` injects `Version` with
 `-ldflags "-X wire/internal/model.Version=$(VERSION)"`; the default `VERSION` is
-`1.3.0`. Outputs go to `dist/`:
+`1.4.0`. Outputs go to `dist/`:
 
 | Target | Output |
 |---|---|
@@ -947,8 +975,8 @@ RPM repositories under `rpm/x86_64/` and `rpm/aarch64/`. It also writes
 - **Local test** (needs `dpkg-dev`, `apt-utils` and `createrepo-c`):
 
   ```sh
-  make deb rpm VERSION=1.3.0 GOARCH=amd64 DIST=/tmp/wire-incoming
-  VERSION=1.3.0 GITHUB_REPOSITORY=phedders/WIRE \
+  make deb rpm VERSION=1.4.0 GOARCH=amd64 DIST=/tmp/wire-incoming
+  VERSION=1.4.0 GITHUB_REPOSITORY=phedders/WIRE \
     bash packaging/repo/build-package-repo.sh /tmp/wire-incoming /tmp/wire-site
   python3 -m http.server 8099 --directory /tmp/wire-site
   ```
@@ -978,8 +1006,8 @@ license into `debian:bookworm-slim` with `ca-certificates`, `git`, `less`,
 `man-db` and system Git `safe.directory=*`. The image entrypoint is
 `/usr/bin/wire` with default `help`.
 
-Local build: `make container VERSION=1.3.0` (or
-`docker build --build-arg VERSION=1.3.0 -t wire:local .`). Test with
+Local build: `make container VERSION=1.4.0` (or
+`docker build --build-arg VERSION=1.4.0 -t wire:local .`). Test with
 `docker run --rm wire:local version` and
 `docker run --rm -v "$PWD/history:/history" wire:local --git /history version`.
 
@@ -1032,8 +1060,8 @@ To cut a release:
 
 ```sh
 go test -count=1 ./... && go vet ./...
-git add -A && git commit -m "release: v1.3.0"
-git tag -a v1.3.0 -m "WIRE 1.3.0"
+git add -A && git commit -m "release: v1.4.0"
+git tag -a v1.4.0 -m "WIRE 1.4.0"
 git push origin main --tags
 ```
 

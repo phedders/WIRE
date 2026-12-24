@@ -13,8 +13,10 @@ import (
 	"wire/internal/collect"
 	"wire/internal/diff"
 	"wire/internal/extras"
+	"wire/internal/filter"
 	"wire/internal/gitstore"
 	"wire/internal/layout"
+	"wire/internal/logs"
 	"wire/internal/model"
 	"wire/internal/render"
 )
@@ -115,6 +117,16 @@ const (
 	actContextAction
 	actHelp
 	actHelpClose
+	actViewOpen
+	actViewClose
+	actViewSelect
+	actFilterOpen
+	actFilterMenuClose
+	actFilterMenuSelect
+	actFilterEditorClose
+	actFilterClear
+	actFilterRemove
+	actFilterToggle
 	actHistoryOpen
 	actHistoryClose
 	actHistoryCommit
@@ -125,6 +137,7 @@ const (
 	actExtrasClose
 	actExtrasItem
 	actExtrasFormat
+	actLogClose
 	actClose
 )
 
@@ -153,11 +166,14 @@ type tooltip struct {
 }
 
 type hitRegion struct {
-	r      rect
-	action action
-	arg    string
-	idx    int
-	tip    tooltip
+	r             rect
+	action        action
+	arg           string
+	idx           int
+	tip           tooltip
+	filterField   string
+	filterDisplay string
+	filterValue   string
 }
 
 type viewState struct {
@@ -222,6 +238,15 @@ type UI struct {
 	extrasLines      []extraLine
 	extrasVisible    int
 
+	logOpen      bool
+	logKind      string
+	logView      logs.View
+	logLines     []extraLine
+	logLayoutKey string
+	logScroll    int
+	logVisible   int
+	logViewH     float64
+
 	selected    string
 	noSelection bool // user explicitly deselected; keep selection empty across relayouts
 	hovered     string
@@ -249,13 +274,29 @@ type UI struct {
 	inspTop    float64
 	inspHeight float64
 
-	chooser     *chooserState
-	contextNode string
-	contextX    float64
-	contextY    float64
-	contextBox  rect
-	helpOpen    bool
-	closed      bool
+	chooser        *chooserState
+	contextNode    string
+	contextX       float64
+	contextY       float64
+	contextBox     rect
+	helpOpen       bool
+	viewMenuOpen   bool
+	viewMenuSel    int
+	viewMenuOffset int
+
+	filters            []filter.Filter
+	filterMenuOpen     bool
+	filterMenuField    string
+	filterMenuDisplay  string
+	filterMenuValue    string
+	filterMenuX        float64
+	filterMenuY        float64
+	filterMenuBox      rect
+	filterMenuSel      int
+	filterEditorOpen   bool
+	filterEditorSel    int
+	filterEditorOffset int
+	closed             bool
 
 	dragging          bool
 	dragStartX        float64
@@ -304,7 +345,8 @@ func NewUI(g *model.Graph, opts Options) (*UI, error) {
 		groups: map[string]bool{
 			model.GroupHardware: true, model.GroupBoot: true, model.GroupStorage: true, model.GroupNetwork: true,
 			model.GroupTTY: true, model.GroupFilesystem: true, model.GroupAudio: true,
-			model.GroupModules: false, model.GroupServices: false, model.GroupProcesses: false, model.GroupNaming: false,
+			model.GroupModules: false, model.GroupServices: false, model.GroupProcesses: false,
+			model.GroupVirtualization: false, model.GroupSockets: false, model.GroupOpenFiles: false, model.GroupNaming: false,
 		},
 		gitRepo:        opts.GitRepo,
 		gitCommit:      opts.gitCurrentCommit,
@@ -465,6 +507,12 @@ func (u *UI) applyGroupSpec(spec string) {
 			u.groups[model.GroupProcesses] = true
 		case "modules", "mods":
 			u.groups[model.GroupModules] = true
+		case "virtualization", "virt", "vms", "vm", "containers", "container", "cts", "ct":
+			u.groups[model.GroupVirtualization] = true
+		case "sockets", "socket", "sock", "netsockets":
+			u.groups[model.GroupSockets] = true
+		case "openfiles", "openfile", "fd", "fds":
+			u.groups[model.GroupOpenFiles] = true
 		case "aliases", "alias", "naming":
 			u.groups[model.GroupNaming] = true
 		}
@@ -848,7 +896,7 @@ func (u *UI) relevantCount() int {
 }
 
 func (u *UI) layoutKey() string {
-	key := fmt.Sprintf("%s|spacing:%.3f|flip:%v|sub:%s", u.groupKey(), u.spacing, u.flipModules, u.subsystem)
+	key := fmt.Sprintf("%s|spacing:%.3f|flip:%v|sub:%s|filters:%s", u.groupKey(), u.spacing, u.flipModules, u.subsystem, filter.Signature(u.filters))
 	if u.isolation > isolationOff {
 		// The isolated scope depends on the slider stop, the selected object,
 		// whether Linked adds the closure, and the active flow lens.
@@ -876,6 +924,7 @@ func (u *UI) rebuildLayout(resetView bool) {
 		}
 		includeAliases := u.groups[model.GroupNaming]
 		subAllow := u.subsystemSet()
+		filterAllow := filter.AllowedSet(u.g, u.filters)
 		if u.isolation > isolationOff {
 			// Isolation shows only the scope selected by the slider, with
 			// group chips suspended. The Linked selector is additive and unions
@@ -886,7 +935,7 @@ func (u *UI) rebuildLayout(resetView bool) {
 			if subAllow != nil {
 				allow = intersectSets(allow, subAllow)
 			}
-			u.lay = layout.ComputeFilteredSpacing(u.g, groups, includeAliases, allow, u.spacing)
+			u.lay = layout.ComputeFilteredSpacingWithFilter(u.g, groups, includeAliases, allow, filterAllow, u.spacing)
 		} else if u.linked {
 			// Linked selector: keep everything allowed by the group chips and
 			// add the selected object's full relevant closure, even when those
@@ -916,13 +965,13 @@ func (u *UI) rebuildLayout(resetView bool) {
 					allow[id] = true
 				}
 			}
-			u.lay = layout.ComputeFilteredSpacing(u.g, nil, true, allow, u.spacing)
+			u.lay = layout.ComputeFilteredSpacingWithFilter(u.g, nil, true, allow, filterAllow, u.spacing)
 		} else if subAllow != nil {
 			// Subsystem zoom: only objects in the selected /sys-modeled
 			// subsystem; group chips are suspended.
-			u.lay = layout.ComputeFilteredSpacing(u.g, nil, true, subAllow, u.spacing)
+			u.lay = layout.ComputeFilteredSpacingWithFilter(u.g, nil, true, subAllow, filterAllow, u.spacing)
 		} else {
-			u.lay = layout.ComputeFilteredSpacing(u.g, groups, includeAliases, nil, u.spacing)
+			u.lay = layout.ComputeFilteredSpacingWithFilter(u.g, groups, includeAliases, nil, filterAllow, u.spacing)
 		}
 		u.layKey = key
 	}
@@ -963,7 +1012,7 @@ func (u *UI) selectFirstVisibleNoRender() {
 	if u.lay == nil {
 		return
 	}
-	order := []string{model.GroupStorage, model.GroupFilesystem, model.GroupNetwork, model.GroupTTY, model.GroupAudio, model.GroupHardware, model.GroupBoot, model.GroupModules, model.GroupNaming}
+	order := []string{model.GroupStorage, model.GroupFilesystem, model.GroupNetwork, model.GroupSockets, model.GroupTTY, model.GroupAudio, model.GroupHardware, model.GroupBoot, model.GroupVirtualization, model.GroupOpenFiles, model.GroupModules, model.GroupNaming}
 	focused := u.isolation > isolationOff || u.linked || u.subsystem != ""
 	for _, grp := range order {
 		if !focused && !u.groups[grp] {
@@ -1147,6 +1196,22 @@ func (u *UI) handleKey(ev Event) {
 		}
 		u.closeContextMenu()
 	}
+	if u.filterMenuOpen {
+		u.handleFilterMenuKey(ev)
+		return
+	}
+	if u.filterEditorOpen {
+		u.handleFilterEditorKey(ev)
+		return
+	}
+	if u.viewMenuOpen {
+		u.handleViewMenuKey(ev)
+		return
+	}
+	if u.logOpen {
+		u.handleLogKey(ev)
+		return
+	}
 	if u.diffOpen {
 		u.handleDiffKey(ev)
 		return
@@ -1284,12 +1349,20 @@ func (u *UI) handleKey(ev Event) {
 		u.toggleModulePriority()
 	case "s":
 		u.openSysMenu()
+	case "v":
+		u.openViewMenu()
+	case "F", "shift+f":
+		u.openFilterEditor()
 	case "h":
 		u.openHistory()
 	case "D", "shift+d":
 		u.openHistoryForDiff()
 	case "x":
 		u.openExtras()
+	case "J", "shift+j":
+		u.openLog("journal")
+	case "S", "shift+s":
+		u.openLog("syslog")
 	case "a":
 		u.toggleGroup(model.GroupNaming)
 	case "[":
@@ -1551,9 +1624,9 @@ func (u *UI) defaultTooltip(h hitRegion) tooltip {
 			}
 		}
 		if all {
-			return tooltip{title: "All groups", body: "Every group is on. Click to restore the default set (Services, Processes, Modules and Aliases hidden)."}
+			return tooltip{title: "All groups", body: "Every system/group is enabled. Click to disable all systems (hide every group)."}
 		}
-		return tooltip{title: "All groups", body: "Click to enable every group, including Services, Processes, Modules and Aliases."}
+		return tooltip{title: "All groups", body: "Click to enable every system/group, including Services, Processes, VMs & Containers, Sockets, Open Files, Modules and Aliases."}
 	case actFlow:
 		switch h.arg {
 		case model.FlowData:
@@ -1621,6 +1694,8 @@ func (u *UI) defaultTooltip(h hitRegion) tooltip {
 			return tooltip{title: "Extra command data", body: fmt.Sprintf("View %d command output%s saved with this git snapshot (text, Markdown, JSON, YAML or TOML). Shortcut: x.", len(u.extras), plural(len(u.extras)))}
 		}
 		return tooltip{title: "Extra command data", body: "No command outputs are stored with this snapshot. Create them with --extra-commands when committing with --format git."}
+	case actLogClose:
+		return tooltip{title: "Close log pager", body: "Click or press Esc to close the journal/syslog pager."}
 	case actExtrasClose:
 		return tooltip{title: "Close extra data", body: "Close the extra command data viewer. Shortcut: Esc or x."}
 	case actExtrasItem:
@@ -1635,6 +1710,26 @@ func (u *UI) defaultTooltip(h hitRegion) tooltip {
 			label = "Auto-detect"
 		}
 		return tooltip{title: "View format: " + label, body: "Reinterpret this command output in the selected format. Shortcut: t cycles Auto → Text → Markdown → JSON → YAML → TOML."}
+	case actFilterOpen:
+		return tooltip{title: "Field filters", body: fmt.Sprintf("%d active whitelist/blacklist filter(s). Click or press F to open the filter editor.", len(u.filters))}
+	case actFilterMenuClose:
+		return tooltip{title: "Close filter menu", body: "Click outside or press Esc to close the filter menu."}
+	case actFilterMenuSelect:
+		return tooltip{title: "Filter action", body: "Apply this whitelist/blacklist filter action."}
+	case actFilterEditorClose:
+		return tooltip{title: "Close filter editor", body: "Close the filter editor without changing filters."}
+	case actFilterClear:
+		return tooltip{title: "Clear all filters", body: "Remove every active whitelist and blacklist filter."}
+	case actFilterRemove:
+		return tooltip{title: "Remove filter", body: "Remove this filter."}
+	case actFilterToggle:
+		return tooltip{title: "Toggle filter mode", body: "Switch this filter between whitelist and blacklist."}
+	case actViewOpen:
+		return tooltip{title: "View selector", body: "Open the view selector to jump to one group view or All (Shortcut: v)."}
+	case actViewClose:
+		return tooltip{title: "Close view selector", body: "Click the backdrop or press Esc/v to return to the map."}
+	case actViewSelect:
+		return tooltip{title: "Select view", body: "Switch the visible group chips to this view."}
 	case actClose:
 		return tooltip{title: "Quit WIRE", body: "Close the application. Shortcuts: q, Ctrl+Q or Ctrl+C."}
 	case actSpacing:
@@ -1660,7 +1755,7 @@ func (u *UI) activeTooltip() tooltip {
 	if u.searchFocused {
 		return tooltip{}
 	}
-	if u.hoverKey == "" || u.mouseDown || u.dragging || u.draggingSlider || u.draggingIsolation || u.helpOpen {
+	if u.hoverKey == "" || u.mouseDown || u.dragging || u.draggingSlider || u.draggingIsolation || u.helpOpen || u.viewMenuOpen || u.filterMenuOpen || u.filterEditorOpen {
 		return tooltip{}
 	}
 	h, ok := u.hitAt(u.lastMouseX, u.lastMouseY)
@@ -1730,7 +1825,7 @@ func (u *UI) handleDown(x, y float64) {
 	if u.searchFocused {
 		u.searchFocused = false
 	}
-	if u.helpOpen || u.chooser != nil || u.historyOpen || u.extrasOpen || u.diffOpen {
+	if u.helpOpen || u.viewMenuOpen || u.filterMenuOpen || u.filterEditorOpen || u.chooser != nil || u.historyOpen || u.extrasOpen || u.logOpen || u.diffOpen {
 		return
 	}
 	c := u.canvasRect()
@@ -1748,6 +1843,17 @@ func (u *UI) handleWheel(x, y, delta float64, shift bool) {
 	if u.helpOpen {
 		return
 	}
+	if u.filterMenuOpen || u.filterEditorOpen {
+		return
+	}
+	if u.viewMenuOpen {
+		step := 1
+		if delta > 0 {
+			step = -1
+		}
+		u.moveViewSel(step)
+		return
+	}
 	if u.diffOpen {
 		u.scrollDiff(func() int {
 			if delta > 0 {
@@ -1759,6 +1865,15 @@ func (u *UI) handleWheel(x, y, delta float64, shift bool) {
 	}
 	if u.extrasOpen {
 		u.scrollExtras(func() int {
+			if delta > 0 {
+				return -3
+			}
+			return 3
+		}())
+		return
+	}
+	if u.logOpen {
+		u.scrollLog(func() int {
 			if delta > 0 {
 				return -3
 			}
@@ -1943,6 +2058,26 @@ func (u *UI) runAction(h hitRegion) {
 		u.helpOpen = true
 	case actHelpClose:
 		u.helpOpen = false
+	case actViewOpen:
+		u.openViewMenu()
+	case actViewClose:
+		u.closeViewMenu()
+	case actViewSelect:
+		u.selectView(h.arg)
+	case actFilterOpen:
+		u.openFilterEditor()
+	case actFilterMenuClose:
+		u.closeFilterMenu()
+	case actFilterMenuSelect:
+		u.runFilterMenuAction(h.arg)
+	case actFilterEditorClose:
+		u.closeFilterEditor()
+	case actFilterClear:
+		u.clearFilters()
+	case actFilterRemove:
+		u.removeFilter(h.idx)
+	case actFilterToggle:
+		u.toggleFilterMode(h.idx)
 	case actHistoryOpen:
 		u.openHistory()
 	case actHistoryClose:
@@ -1965,6 +2100,8 @@ func (u *UI) runAction(h hitRegion) {
 		u.selectExtra(h.idx)
 	case actExtrasFormat:
 		u.setExtrasFormat(h.arg)
+	case actLogClose:
+		u.closeLog()
 	case actClose:
 		u.Close()
 	}
@@ -2026,20 +2163,30 @@ func (u *UI) openContextMenu(id string, x, y float64) {
 	u.sysMenuOpen = false
 	u.historyOpen = false
 	u.extrasOpen = false
+	u.logOpen = false
 	u.diffOpen = false
+	u.viewMenuOpen = false
 	u.status = "Menu for " + u.g.Node(id).Label + " — choose an action (Esc closes)."
 }
 
 func (u *UI) handleRightClick(x, y float64) {
+	if u.filterMenuOpen {
+		u.closeFilterMenu()
+		return
+	}
 	if u.contextNode != "" {
 		u.closeContextMenu()
 		return
 	}
-	if u.helpOpen || u.sysMenuOpen || u.chooser != nil || u.historyOpen || u.extrasOpen || u.diffOpen {
+	if u.helpOpen || u.viewMenuOpen || u.filterEditorOpen || u.sysMenuOpen || u.chooser != nil || u.historyOpen || u.extrasOpen || u.logOpen || u.diffOpen {
 		return
 	}
-	if h, ok := u.hitAt(x, y); ok && (h.action == actSelect || h.action == actJump) {
-		if u.g.Node(h.arg) != nil {
+	if h, ok := u.hitAt(x, y); ok {
+		if h.filterField != "" {
+			u.openFilterMenu(h.filterField, h.filterDisplay, h.filterValue, x, y)
+			return
+		}
+		if (h.action == actSelect || h.action == actJump) && u.g.Node(h.arg) != nil {
 			u.openContextMenu(h.arg, x, y)
 		}
 	}
@@ -2583,23 +2730,20 @@ func (u *UI) toggleAllGroups() {
 	for _, grp := range model.GroupOrder {
 		if !u.groups[grp] {
 			all = false
+			break
 		}
 	}
 	if all {
-		// Back to the clean default view.
 		for _, grp := range model.GroupOrder {
 			u.groups[grp] = false
 		}
-		for _, grp := range []string{model.GroupHardware, model.GroupBoot, model.GroupStorage, model.GroupNetwork, model.GroupTTY, model.GroupFilesystem, model.GroupAudio} {
-			u.groups[grp] = true
-		}
-		u.afterGroupsChanged("Default groups restored (services, processes, modules and aliases hidden).")
+		u.afterGroupsChanged("All systems disabled — every group hidden. Click All again to enable them all.")
 		return
 	}
 	for _, grp := range model.GroupOrder {
 		u.groups[grp] = true
 	}
-	u.afterGroupsChanged("All groups shown, including services, processes, modules and aliases.")
+	u.afterGroupsChanged("All systems enabled, including services, processes, VMs/containers, sockets, open files, modules and aliases.")
 }
 
 func (u *UI) afterGroupsChanged(msg string) {
@@ -2723,7 +2867,9 @@ func (u *UI) focusSearch() {
 	u.sysMenuOpen = false
 	u.historyOpen = false
 	u.extrasOpen = false
+	u.logOpen = false
 	u.diffOpen = false
+	u.viewMenuOpen = false
 	if strings.TrimSpace(u.search) == "" {
 		return
 	}

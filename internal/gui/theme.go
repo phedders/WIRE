@@ -107,7 +107,7 @@ func groupColorHex(group string) string {
 
 func statusColor(status string) color.NRGBA {
 	switch status {
-	case "up", "active", "loaded", "running":
+	case "up", "active", "loaded", "running", "listen", "established", "connected", "open":
 		return pal.Success
 	case "down", "inactive", "unbound", "error", "zombie", "dead":
 		return pal.Danger
@@ -202,6 +202,10 @@ func kindCode(kind string) string {
 		return "SVC"
 	case "process":
 		return "PRC"
+	case "netsocket":
+		return "NSOC"
+	case "fd":
+		return "FD"
 	case "socket":
 		return "SOCK"
 	case "timer":
@@ -322,6 +326,10 @@ func kindTitle(kind string) string {
 		return "systemd service"
 	case "process":
 		return "process"
+	case "netsocket":
+		return "network socket"
+	case "fd":
+		return "open file descriptor"
 	case "socket":
 		return "systemd socket"
 	case "timer":

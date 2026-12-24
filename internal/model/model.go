@@ -15,21 +15,24 @@ const (
 // Version is the binary/report generator version. It defaults to the current
 // release version and can be overridden at build time with
 // -ldflags "-X wire/internal/model.Version=<version>".
-var Version = "1.3.0"
+var Version = "1.4.0"
 
 // Node groups. A group is the primary visual/filter category of a node.
 const (
-	GroupHardware   = "hardware"
-	GroupBoot       = "boot"
-	GroupServices   = "services"
-	GroupProcesses  = "processes"
-	GroupStorage    = "storage"
-	GroupNetwork    = "network"
-	GroupTTY        = "tty"
-	GroupFilesystem = "filesystem"
-	GroupAudio      = "audio"
-	GroupModules    = "modules"
-	GroupNaming     = "naming"
+	GroupHardware       = "hardware"
+	GroupBoot           = "boot"
+	GroupServices       = "services"
+	GroupProcesses      = "processes"
+	GroupOpenFiles      = "openfiles"
+	GroupVirtualization = "virtualization"
+	GroupStorage        = "storage"
+	GroupNetwork        = "network"
+	GroupSockets        = "sockets"
+	GroupTTY            = "tty"
+	GroupFilesystem     = "filesystem"
+	GroupAudio          = "audio"
+	GroupModules        = "modules"
+	GroupNaming         = "naming"
 )
 
 // Edge classes.
@@ -47,23 +50,34 @@ const (
 
 // GroupOrder is the canonical order of groups in reports and toolbars.
 var GroupOrder = []string{
-	GroupHardware, GroupBoot, GroupServices, GroupProcesses, GroupStorage, GroupNetwork, GroupTTY,
+	GroupHardware, GroupBoot, GroupServices, GroupProcesses, GroupOpenFiles, GroupVirtualization, GroupStorage, GroupNetwork, GroupSockets, GroupTTY,
 	GroupFilesystem, GroupAudio, GroupModules, GroupNaming,
+}
+
+// ViewOrder is the canonical order of single-view selectors/menus (All plus
+// each group). It matches the TUI view tab order.
+var ViewOrder = []string{
+	GroupStorage, GroupNetwork, GroupTTY, GroupFilesystem, GroupAudio,
+	GroupHardware, GroupModules, GroupNaming, GroupBoot, GroupServices,
+	GroupProcesses, GroupVirtualization, GroupSockets, GroupOpenFiles,
 }
 
 // GroupTitles maps group ids to human readable titles.
 var GroupTitles = map[string]string{
-	GroupHardware:   "Hardware",
-	GroupBoot:       "Boot & BIOS",
-	GroupServices:   "Services",
-	GroupProcesses:  "Processes",
-	GroupStorage:    "Storage",
-	GroupNetwork:    "Network",
-	GroupTTY:        "TTY & Serial",
-	GroupFilesystem: "Filesystems",
-	GroupAudio:      "Audio",
-	GroupModules:    "Modules",
-	GroupNaming:     "Aliases",
+	GroupHardware:       "Hardware",
+	GroupBoot:           "Boot & BIOS",
+	GroupServices:       "Services",
+	GroupProcesses:      "Processes",
+	GroupOpenFiles:      "Open Files",
+	GroupVirtualization: "VMs & Containers",
+	GroupStorage:        "Storage",
+	GroupNetwork:        "Network",
+	GroupSockets:        "Sockets",
+	GroupTTY:            "TTY & Serial",
+	GroupFilesystem:     "Filesystems",
+	GroupAudio:          "Audio",
+	GroupModules:        "Modules",
+	GroupNaming:         "Aliases",
 }
 
 // GroupForKind returns the default group for a node kind.
@@ -77,10 +91,16 @@ func GroupForKind(kind string) string {
 		return GroupServices
 	case "process":
 		return GroupProcesses
+	case "fd":
+		return GroupOpenFiles
+	case "vm", "container":
+		return GroupVirtualization
 	case "disk", "part", "dm", "lv", "lvm-pv", "lvm-vg", "md", "loop", "zram", "bcache":
 		return GroupStorage
 	case "netdev", "address", "route", "veth-peer", "netns":
 		return GroupNetwork
+	case "netsocket":
+		return GroupSockets
 	case "tty":
 		return GroupTTY
 	case "fs", "mount", "swap":
@@ -700,6 +720,19 @@ func AttrDisplayName(k string) string {
 		"state_code": "State code", "threads": "Threads", "memory": "Memory (RSS)",
 		"cgroup": "Cgroup", "systemd_unit": "Systemd unit", "main_pid": "Main PID",
 		"control_group": "Control group", "process_count": "Processes",
+		"runtime": "Runtime", "container_id": "Container ID", "vm_uuid": "VM UUID",
+		"image": "Image", "disks": "Disks", "interfaces": "Interfaces",
+		"networks": "Networks", "vcpus": "vCPUs", "arch": "Architecture",
+		"os_type": "OS type", "autostart": "Autostart", "persistent": "Persistent",
+		"domain_type": "Domain type", "project": "Project", "profiles": "Profiles",
+		"ephemeral": "Ephemeral", "ipv4": "IPv4", "ipv6": "IPv6",
+		"created": "Created", "created_at": "Created",
+		"mounts": "Mounts", "pod": "Pod", "pod_name": "Pod name",
+		"memory_usage": "Memory usage", "processes": "Processes",
+		"unit": "Systemd unit", "unit_type": "Unit type", "fragment_path": "Fragment path", "load_state": "Load state", "active_state": "Active state", "sub_state": "Sub state", "unit_file_state": "Unit file state", "exec_start": "ExecStart", "exec_start_pre": "ExecStartPre", "exec_start_post": "ExecStartPost", "exec_stop": "ExecStop", "exec_reload": "ExecReload", "service_type": "Service type", "restart": "Restart policy", "working_directory": "Working directory", "remain_after_exit": "Remain after exit", "runtime_max": "Runtime max", "watchdog_sec": "Watchdog", "environment": "Environment", "listen": "Listen", "listen_stream": "ListenStream", "listen_datagram": "ListenDatagram", "listen_sequential": "ListenSequentialPacket", "listen_fifo": "ListenFIFO", "listen_special": "ListenSpecial", "listen_message_queue": "ListenMessageQueue", "listen_netlink": "ListenNetlink", "listen_usb": "ListenUSBFunction", "accept": "Accept", "bind_ipv6_only": "BindIPv6Only", "backlog": "Backlog", "socket_mode": "Socket mode", "directory_mode": "Directory mode", "reuse_port": "ReusePort", "free_bind": "FreeBind", "transparent": "Transparent", "broadcast": "Broadcast", "pass_credentials": "PassCredentials", "pass_security": "PassSecurity", "max_connections": "Max connections", "max_connections_per_source": "Max connections per source", "keep_alive": "KeepAlive", "no_delay": "NoDelay", "defer_accept_sec": "DeferAcceptSec", "receive_buffer": "Receive buffer", "send_buffer": "Send buffer", "ip_tos": "IP TOS", "ip_ttl": "IP TTL", "pipe_size": "Pipe size", "mark": "Mark", "file_descriptor_name": "File descriptor name", "service": "Service", "on_calendar": "OnCalendar", "on_active_sec": "OnActiveSec", "on_boot_sec": "OnBootSec", "on_startup_sec": "OnStartupSec", "on_unit_active_sec": "OnUnitActiveSec", "on_unit_inactive_sec": "OnUnitInactiveSec", "accuracy_sec": "AccuracySec", "randomized_delay_sec": "RandomizedDelaySec", "wake_system": "WakeSystem", "remain_after_elapse": "RemainAfterElapse", "path_conditions": "Path conditions", "make_directory": "MakeDirectory", "timeout_idle_sec": "TimeoutIdleSec", "automount_where": "Automount where", "mount_options": "Mount options", "sloppy_options": "SloppyOptions", "lazy_unmount": "LazyUnmount", "force_unmount": "ForceUnmount", "mount_timeout_sec": "Mount timeout", "swap_priority": "Swap priority", "swap_options": "Swap options", "swap_timeout_sec": "Swap timeout", "upholds": "Upholds", "conflicts": "Conflicts", "on_failure": "OnFailure", "on_success": "OnSuccess", "joins_namespace_of": "Joins namespace of", "requires_mounts_for": "Requires mounts for", "documentation": "Documentation", "also": "Also", "default_instance": "Default instance", "stop_when_unneeded": "Stop when unneeded", "triggers": "Triggers", "triggered_by": "Triggered by", "following": "Following", "activates": "Activates", "result": "Result", "next_elapse": "Next elapse", "last_trigger": "Last trigger", "n_connections": "Connections", "n_accepted": "Accepted", "n_refused": "Refused", "exit_status": "Exit status", "what": "What", "where": "Where",
+		"protocol": "Protocol", "transport_type": "Transport", "family": "Address family", "local_address": "Local address", "local_port": "Local port", "remote_address": "Remote address", "remote_port": "Remote port", "inode": "Socket inode", "socket_type": "Socket type", "socket_flags": "Socket flags", "owner_pids": "Owner PIDs", "owner_processes": "Owner processes", "netlink_protocol": "Netlink protocol", "netlink_pid": "Netlink PID", "netlink_groups": "Netlink groups", "packet_proto": "Packet protocol",
+		"fd": "File descriptor", "open_fd_count": "Open file descriptors", "deleted": "Deleted", "device_node": "Device node", "filesystem": "Filesystem", "mode": "Mode", "modified": "Modified", "type": "Type", "location": "Location",
+		"disk_size": "Disk size", "disk_used": "Disk used", "disk_available": "Disk available", "disk_use_percent": "Disk usage", "inode_total": "Inode total", "inode_used": "Inodes used", "inode_free": "Inodes free", "inode_use_percent": "Inode usage",
 	}
 	if s, ok := names[k]; ok {
 		return s

@@ -29,6 +29,13 @@ type systemdUnit struct {
 	where     string
 	fstype    string
 
+	// attrs carries type-specific unit-file directives and runtime metadata
+	// (socket/timer/path/mount/swap/service details, result, trigger sets, ...).
+	attrs map[string]string
+
+	triggerUnit     string // service/unit activated by a socket, timer or path
+	triggerExplicit bool   // Unit=/Service= was explicitly set in the file
+
 	loadState    string
 	active       string
 	sub          string
@@ -118,10 +125,11 @@ func hexVal(c byte) (int, bool) {
 	return 0, false
 }
 
-// parseSystemdUnitFile is a deliberately small systemd unit-file reader: it
-// collects the Unit/Install/Service/Mount/Socket keys WIRE displays and links.
-func parseSystemdUnitFile(text string) map[string]map[string]string {
-	sections := map[string]map[string]string{}
+// parseSystemdUnitFileAll preserves repeated directives (multiple ListenStream=,
+// OnCalendar=, ExecStart=, ...), which the single-value parser intentionally
+// collapses for compatibility.
+func parseSystemdUnitFileAll(text string) map[string]map[string][]string {
+	sections := map[string]map[string][]string{}
 	section := ""
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	for i := 0; i < len(lines); i++ {
@@ -137,7 +145,7 @@ func parseSystemdUnitFile(text string) map[string]map[string]string {
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
 			section = strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
 			if sections[section] == nil {
-				sections[section] = map[string]string{}
+				sections[section] = map[string][]string{}
 			}
 			continue
 		}
@@ -148,9 +156,70 @@ func parseSystemdUnitFile(text string) map[string]map[string]string {
 		if !ok {
 			continue
 		}
-		sections[section][strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)
+		key := strings.ToLower(strings.TrimSpace(k))
+		sections[section][key] = append(sections[section][key], strings.TrimSpace(v))
 	}
 	return sections
+}
+
+func parseSystemdUnitFile(text string) map[string]map[string]string {
+	all := parseSystemdUnitFileAll(text)
+	out := map[string]map[string]string{}
+	for sec, kv := range all {
+		m := map[string]string{}
+		for k, vals := range kv {
+			if len(vals) > 0 {
+				m[k] = vals[len(vals)-1]
+			}
+		}
+		out[sec] = m
+	}
+	return out
+}
+
+func systemdRawValues(sections map[string]map[string][]string, section, key string) []string {
+	if sections == nil || sections[section] == nil {
+		return nil
+	}
+	return append([]string(nil), sections[section][strings.ToLower(key)]...)
+}
+
+func systemdLastValue(sections map[string]map[string][]string, section, key string) string {
+	vals := systemdRawValues(sections, section, key)
+	if len(vals) == 0 {
+		return ""
+	}
+	return vals[len(vals)-1]
+}
+
+func systemdListValues(sections map[string]map[string][]string, section, key string) []string {
+	var out []string
+	for _, v := range systemdRawValues(sections, section, key) {
+		out = append(out, strings.Fields(v)...)
+	}
+	return out
+}
+
+func concatSystemdValues(parts ...[]string) []string {
+	var out []string
+	for _, part := range parts {
+		out = append(out, part...)
+	}
+	return out
+}
+
+func uniqueSystemdStrings(in []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
 }
 
 func systemdList(sections map[string]map[string]string, section, key string) []string {
@@ -197,30 +266,210 @@ func (c *collector) collectSystemd() {
 			if text == "" {
 				continue
 			}
-			secs := parseSystemdUnitFile(text)
-			desc := systemdValue(secs, "unit", "description")
+			secs := parseSystemdUnitFileAll(text)
+			value := func(section, key string) string { return systemdLastValue(secs, section, key) }
+			raw := func(section, key string) []string { return systemdRawValues(secs, section, key) }
+			list := func(section, key string) []string { return systemdListValues(secs, section, key) }
+			attrs := map[string]string{}
+			setAttr := func(k, v string) {
+				if v = strings.TrimSpace(v); v != "" {
+					attrs[k] = v
+				}
+			}
+
+			listenAll := concatSystemdValues(
+				raw("socket", "listenstream"),
+				raw("socket", "listendatagram"),
+				raw("socket", "listensequentialpacket"),
+				raw("socket", "listenfifo"),
+				raw("socket", "listenspecial"),
+				raw("socket", "listenmessagequeue"),
+				raw("socket", "listennetlink"),
+				raw("socket", "listenusbfunction"),
+			)
 			u := &systemdUnit{
 				name:      name,
 				fragment:  "/" + rel,
 				kind:      kind,
-				desc:      desc,
-				execStart: systemdValue(secs, "service", "execstart"),
-				requires:  append(systemdList(secs, "unit", "requires"), systemdList(secs, "unit", "requisite")...),
-				wants:     systemdList(secs, "unit", "wants"),
-				requisite: systemdList(secs, "unit", "requisite"),
-				bindsTo:   systemdList(secs, "unit", "bindsto"),
-				partOf:    systemdList(secs, "unit", "partof"),
-				after:     systemdList(secs, "unit", "after"),
-				before:    systemdList(secs, "unit", "before"),
-				wantedBy:  systemdList(secs, "install", "wantedby"),
-				reqBy:     systemdList(secs, "install", "requiredby"),
-				listen:    firstNonEmpty(systemdValue(secs, "socket", "listenstream"), systemdValue(secs, "socket", "listendatagram"), systemdValue(secs, "socket", "listensequential")),
-				what:      systemdValue(secs, "mount", "what"),
-				where:     firstNonEmpty(systemdValue(secs, "mount", "where"), systemdValue(secs, "swap", "what")),
-				fstype:    systemdValue(secs, "mount", "type"),
+				desc:      value("unit", "description"),
+				execStart: strings.Join(raw("service", "execstart"), " · "),
+				requires:  append(list("unit", "requires"), list("unit", "requisite")...),
+				wants:     list("unit", "wants"),
+				requisite: list("unit", "requisite"),
+				bindsTo:   list("unit", "bindsto"),
+				partOf:    list("unit", "partof"),
+				after:     list("unit", "after"),
+				before:    list("unit", "before"),
+				wantedBy:  list("install", "wantedby"),
+				reqBy:     list("install", "requiredby"),
+				listen:    strings.Join(listenAll, ", "),
+				what:      firstNonEmpty(value("mount", "what"), value("swap", "what")),
+				where:     firstNonEmpty(value("mount", "where"), value("automount", "where"), value("swap", "what")),
+				fstype:    value("mount", "type"),
+				attrs:     attrs,
+			}
+
+			// [Unit] extra relationships / metadata.
+			setAttr("upholds", strings.Join(list("unit", "upholds"), ", "))
+			setAttr("conflicts", strings.Join(list("unit", "conflicts"), ", "))
+			setAttr("on_failure", strings.Join(list("unit", "onfailure"), ", "))
+			setAttr("on_success", strings.Join(list("unit", "onsuccess"), ", "))
+			setAttr("joins_namespace_of", strings.Join(list("unit", "joinsnamespaceof"), ", "))
+			setAttr("requires_mounts_for", strings.Join(list("unit", "requiresmountsfor"), ", "))
+			setAttr("documentation", strings.Join(list("unit", "documentation"), ", "))
+			setAttr("stop_when_unneeded", value("unit", "stopwhenunneeded"))
+
+			// [Install] extras.
+			setAttr("also", strings.Join(list("install", "also"), ", "))
+			setAttr("alias", strings.Join(list("install", "alias"), ", "))
+			setAttr("default_instance", value("install", "defaultinstance"))
+
+			// [Service] details beyond ExecStart/MainPID.
+			setAttr("exec_start_pre", strings.Join(raw("service", "execstartpre"), " · "))
+			setAttr("exec_start_post", strings.Join(raw("service", "execstartpost"), " · "))
+			setAttr("exec_stop", strings.Join(raw("service", "execstop"), " · "))
+			setAttr("exec_reload", strings.Join(raw("service", "execreload"), " · "))
+			setAttr("service_type", value("service", "type"))
+			setAttr("restart", value("service", "restart"))
+			setAttr("user", value("service", "user"))
+			setAttr("group", value("service", "group"))
+			setAttr("working_directory", value("service", "workingdirectory"))
+			setAttr("remain_after_exit", value("service", "remainafterexit"))
+			setAttr("runtime_max", firstNonEmpty(value("service", "runtimemaxsec"), value("service", "runtimemaxsec")))
+			setAttr("watchdog_sec", value("service", "watchdogsec"))
+			setAttr("environment", strings.Join(raw("service", "environment"), " · "))
+
+			// [Socket] details (all Listen* variants + accept/backlog/socket opts).
+			setAttr("listen_stream", strings.Join(raw("socket", "listenstream"), ", "))
+			setAttr("listen_datagram", strings.Join(raw("socket", "listendatagram"), ", "))
+			setAttr("listen_sequential", strings.Join(raw("socket", "listensequentialpacket"), ", "))
+			setAttr("listen_fifo", strings.Join(raw("socket", "listenfifo"), ", "))
+			setAttr("listen_special", strings.Join(raw("socket", "listenspecial"), ", "))
+			setAttr("listen_message_queue", strings.Join(raw("socket", "listenmessagequeue"), ", "))
+			setAttr("listen_netlink", strings.Join(raw("socket", "listennetlink"), ", "))
+			setAttr("listen_usb", strings.Join(raw("socket", "listenusbfunction"), ", "))
+			setAttr("accept", value("socket", "accept"))
+			setAttr("bind_ipv6_only", value("socket", "bindipv6only"))
+			setAttr("backlog", value("socket", "backlog"))
+			setAttr("socket_mode", value("socket", "socketmode"))
+			setAttr("directory_mode", firstNonEmpty(value("socket", "directorymode"), value("automount", "directorymode"), value("path", "directorymode"), value("mount", "directorymode")))
+			setAttr("reuse_port", value("socket", "reuseport"))
+			setAttr("free_bind", value("socket", "freebind"))
+			setAttr("transparent", value("socket", "transparent"))
+			setAttr("broadcast", value("socket", "broadcast"))
+			setAttr("pass_credentials", value("socket", "passcredentials"))
+			setAttr("pass_security", value("socket", "passsecurity"))
+			setAttr("max_connections", value("socket", "maxconnections"))
+			setAttr("max_connections_per_source", value("socket", "maxconnectionspersource"))
+			setAttr("keep_alive", value("socket", "keepalive"))
+			setAttr("no_delay", value("socket", "nodelay"))
+			setAttr("defer_accept_sec", value("socket", "deferacceptsec"))
+			setAttr("receive_buffer", value("socket", "receivebuffer"))
+			setAttr("send_buffer", value("socket", "sendbuffer"))
+			setAttr("ip_tos", value("socket", "iptos"))
+			setAttr("ip_ttl", value("socket", "ipttl"))
+			setAttr("pipe_size", value("socket", "pipesize"))
+			setAttr("mark", value("socket", "mark"))
+			setAttr("file_descriptor_name", value("socket", "filedescriptorname"))
+			setAttr("service", value("socket", "service"))
+
+			// [Timer] directives.
+			setAttr("on_calendar", strings.Join(raw("timer", "oncalendar"), ", "))
+			setAttr("on_active_sec", value("timer", "onactivesec"))
+			setAttr("on_boot_sec", value("timer", "onbootsec"))
+			setAttr("on_startup_sec", value("timer", "onstartupsec"))
+			setAttr("on_unit_active_sec", value("timer", "onunitactivesec"))
+			setAttr("on_unit_inactive_sec", value("timer", "onunitinactivesec"))
+			setAttr("accuracy_sec", value("timer", "accuracysec"))
+			setAttr("randomized_delay_sec", value("timer", "randomizeddelaysec"))
+			setAttr("persistent", value("timer", "persistent"))
+			setAttr("wake_system", value("timer", "wakesystem"))
+			setAttr("remain_after_elapse", value("timer", "remainafterelapse"))
+
+			// [Path] directives.
+			var pathConds []string
+			for _, entry := range []struct{ key, name string }{
+				{"pathexists", "PathExists"},
+				{"pathexistsglob", "PathExistsGlob"},
+				{"pathchanged", "PathChanged"},
+				{"pathmodified", "PathModified"},
+				{"pathdirectorynotempty", "PathDirectoryNotEmpty"},
+				{"directorynotempty", "DirectoryNotEmpty"},
+			} {
+				for _, v := range raw("path", entry.key) {
+					pathConds = append(pathConds, entry.name+"="+v)
+				}
+			}
+			setAttr("path_conditions", strings.Join(pathConds, ", "))
+			setAttr("make_directory", value("path", "makedirectory"))
+
+			// [Automount]/[Mount]/[Swap] extras.
+			setAttr("automount_where", value("automount", "where"))
+			setAttr("timeout_idle_sec", value("automount", "timeoutidlesec"))
+			setAttr("mount_options", value("mount", "options"))
+			setAttr("sloppy_options", value("mount", "sloppyoptions"))
+			setAttr("lazy_unmount", value("mount", "lazyunmount"))
+			setAttr("force_unmount", value("mount", "forceunmount"))
+			setAttr("mount_timeout_sec", value("mount", "timeoutsec"))
+			setAttr("swap_priority", value("swap", "priority"))
+			setAttr("swap_options", value("swap", "options"))
+			setAttr("swap_timeout_sec", value("swap", "timeoutsec"))
+
+			// Resolve activation targets for socket/timer/path units.
+			switch kind {
+			case "socket":
+				explicit := firstNonEmpty(value("socket", "unit"), value("socket", "service"))
+				if explicit != "" {
+					u.triggerUnit, u.triggerExplicit = explicit, true
+				} else if base := strings.TrimSuffix(name, ".socket"); base != "" {
+					u.triggerUnit = base + ".service"
+				}
+			case "timer":
+				explicit := value("timer", "unit")
+				if explicit != "" {
+					u.triggerUnit, u.triggerExplicit = explicit, true
+				} else if base := strings.TrimSuffix(name, ".timer"); base != "" {
+					u.triggerUnit = base + ".service"
+				}
+			case "path-unit":
+				explicit := value("path", "unit")
+				if explicit != "" {
+					u.triggerUnit, u.triggerExplicit = explicit, true
+				} else if base := strings.TrimSuffix(name, ".path"); base != "" {
+					u.triggerUnit = base + ".service"
+				}
 			}
 			units[name] = u
 		}
+	}
+
+	ensureUnit := func(name string) *systemdUnit {
+		if name = strings.TrimSpace(name); name == "" {
+			return nil
+		}
+		if u := units[name]; u != nil {
+			if u.attrs == nil {
+				u.attrs = map[string]string{}
+			}
+			return u
+		}
+		kind, _ := systemdKindForName(name)
+		if kind == "" {
+			return nil
+		}
+		u := &systemdUnit{name: name, kind: kind, attrs: map[string]string{}}
+		units[name] = u
+		return u
+	}
+
+	type triggerRef struct{ from, to string }
+	var triggerRefs []triggerRef
+	addTriggerRef := func(from, to string) {
+		from, to = strings.TrimSpace(from), strings.TrimSpace(to)
+		if from == "" || to == "" || from == to {
+			return
+		}
+		triggerRefs = append(triggerRefs, triggerRef{from: from, to: to})
 	}
 
 	// Runtime state from systemctl (live root only, never with --no-commands).
@@ -228,14 +477,9 @@ func (c *collector) collectSystemd() {
 		c.g.Source("systemctl (systemd runtime state)")
 		if out, err := c.runCmd("systemctl", "list-units", "--all", "--plain", "--no-legend", "--no-pager"); err == nil {
 			for name, st := range parseSystemctlUnits(string(out)) {
-				u := units[name]
+				u := ensureUnit(name)
 				if u == nil {
-					kind, _ := systemdKindForName(name)
-					if kind == "" {
-						continue
-					}
-					u = &systemdUnit{name: name, kind: kind}
-					units[name] = u
+					continue
 				}
 				u.loadState, u.active, u.sub, u.hasRuntime = st.load, st.active, st.sub, true
 				if st.desc != "" && u.desc == "" {
@@ -245,33 +489,138 @@ func (c *collector) collectSystemd() {
 		}
 		if out, err := c.runCmd("systemctl", "list-unit-files", "--no-legend", "--no-pager"); err == nil {
 			for name, state := range parseSystemctlUnitFiles(string(out)) {
-				u := units[name]
+				u := ensureUnit(name)
 				if u == nil {
-					kind, _ := systemdKindForName(name)
-					if kind == "" {
-						continue
-					}
-					u = &systemdUnit{name: name, kind: kind}
-					units[name] = u
+					continue
 				}
 				u.fileState = state
 			}
 		}
-		// MainPID and ControlGroup tie running processes to their service.
-		if out, err := c.runCmd("systemctl", "show", "*.service", "--property=Id,MainPID,ControlGroup", "--no-pager"); err == nil {
+		// Runtime properties across every unit type. Keep the legacy
+		// service-only property query as a fallback for older systemctl.
+		showProps := "Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,Description,MainPID,ControlGroup,Listen,Triggers,TriggeredBy,Following,Unit,Result,Type,Restart,User,Group,WorkingDirectory,Where,What,Options,NextElapseUSecRealtime,LastTriggerUSec,NAccepted,NConnections,NRefused,Accept,Persistent,ExecMainStatus,Service"
+		showOut, showErr := c.runCmd("systemctl", "show",
+			"*.service", "*.socket", "*.timer", "*.target", "*.mount", "*.automount", "*.swap", "*.path", "*.slice", "*.scope", "*.device",
+			"--property="+showProps, "--no-pager")
+		props := map[string]systemdShowUnit{}
+		if showErr == nil {
+			c.g.Source("systemctl show (all unit types: runtime properties)")
+			props = parseSystemctlShowUnits(string(showOut))
+		} else if out, err := c.runCmd("systemctl", "show", "*.service", "--property=Id,MainPID,ControlGroup", "--no-pager"); err == nil {
 			c.g.Source("systemctl (service MainPID/ControlGroup)")
-			for name, svc := range parseSystemctlShowServices(string(out)) {
-				kind, _ := systemdKindForName(name)
-				if kind != "service" {
-					continue
+			props = parseSystemctlShowUnits(string(out))
+		}
+		for name, rec := range props {
+			u := ensureUnit(name)
+			if u == nil {
+				continue
+			}
+			if u.attrs == nil {
+				u.attrs = map[string]string{}
+			}
+			set := func(k, v string) {
+				if v = strings.TrimSpace(v); v != "" {
+					u.attrs[k] = v
 				}
-				u := units[name]
-				if u == nil {
-					u = &systemdUnit{name: name, kind: kind}
-					units[name] = u
+			}
+			setIfEmpty := func(k, v string) {
+				if v = strings.TrimSpace(v); v != "" && u.attrs[k] == "" {
+					u.attrs[k] = v
 				}
-				u.mainPID = svc.mainPID
-				u.controlGroup = svc.controlGroup
+			}
+			u.loadState = firstNonEmpty(rec.get("LoadState"), u.loadState)
+			u.active = firstNonEmpty(rec.get("ActiveState"), u.active)
+			u.sub = firstNonEmpty(rec.get("SubState"), u.sub)
+			u.fileState = firstNonEmpty(rec.get("UnitFileState"), u.fileState)
+			if u.desc == "" {
+				u.desc = rec.get("Description")
+			}
+			if u.fragment == "" {
+				if fp := rec.get("FragmentPath"); fp != "" {
+					u.fragment = fp
+				}
+			}
+			if u.loadState != "" || u.active != "" || u.sub != "" {
+				u.hasRuntime = true
+			}
+			if mp := rec.getInt("MainPID"); mp > 0 {
+				u.mainPID = int(mp)
+			}
+			if cg := rec.get("ControlGroup"); cg != "" {
+				u.controlGroup = cg
+			}
+			setIfEmpty("service_type", rec.get("Type"))
+			setIfEmpty("restart", rec.get("Restart"))
+			setIfEmpty("user", rec.get("User"))
+			setIfEmpty("group", rec.get("Group"))
+			setIfEmpty("working_directory", rec.get("WorkingDirectory"))
+			set("result", rec.get("Result"))
+			if es := rec.get("ExecMainStatus"); es != "" && es != "0" {
+				set("exit_status", es)
+			}
+			if fp := rec.get("FragmentPath"); fp != "" {
+				u.fragment = fp
+			}
+			if listens := rec.list("Listen"); len(listens) > 0 {
+				// systemd prints one Listen= line per configured endpoint.
+				set("listen", strings.Join(listens, ", "))
+			}
+			setIfEmpty("accept", rec.get("Accept"))
+			set("persistent", firstNonEmpty(rec.get("Persistent"), u.attrs["persistent"]))
+			if v := rec.get("NAccepted"); v != "" && v != "0" {
+				set("n_accepted", v)
+			}
+			if v := rec.get("NConnections"); v != "" && v != "0" {
+				set("n_connections", v)
+			}
+			if v := rec.get("NRefused"); v != "" && v != "0" {
+				set("n_refused", v)
+			}
+			if v := rec.get("NextElapseUSecRealtime"); v != "" && v != "n/a" {
+				set("next_elapse", v)
+			}
+			if v := rec.get("LastTriggerUSec"); v != "" && v != "n/a" {
+				set("last_trigger", v)
+			}
+			if v := rec.get("Where"); v != "" {
+				u.where = v
+				set("where", v)
+			}
+			if v := rec.get("What"); v != "" {
+				u.what = v
+				set("what", v)
+			}
+			if v := rec.get("Options"); v != "" {
+				if u.kind == "mount" {
+					setIfEmpty("mount_options", v)
+				} else if u.kind == "swap-unit" {
+					setIfEmpty("swap_options", v)
+				}
+			}
+			if v := rec.get("Following"); v != "" && v != "-" {
+				set("following", v)
+			}
+			if v := rec.get("Unit"); v != "" && u.kind != "socket" && u.kind != "timer" && u.kind != "path-unit" {
+				setIfEmpty("activates", v)
+			}
+			// Activation/trigger relationships reported by systemd.
+			triggers := uniqueSystemdStrings(strings.Fields(strings.Join(rec.list("Triggers"), " ")))
+			triggeredBy := uniqueSystemdStrings(strings.Fields(strings.Join(rec.list("TriggeredBy"), " ")))
+			for _, t := range triggers {
+				if ensureUnit(t) != nil {
+					addTriggerRef(name, t)
+				}
+			}
+			for _, t := range triggeredBy {
+				if ensureUnit(t) != nil {
+					addTriggerRef(t, name)
+				}
+			}
+			if len(triggers) > 0 {
+				set("triggers", strings.Join(triggers, ", "))
+			}
+			if len(triggeredBy) > 0 {
+				set("triggered_by", strings.Join(triggeredBy, ", "))
 			}
 		}
 	}
@@ -315,18 +664,6 @@ func (c *collector) collectSystemd() {
 	// Make sure dependency targets referenced by unit files exist as nodes too
 	// (standard targets like timers.target are often referenced without a
 	// local override).
-	ensureUnit := func(name string) *systemdUnit {
-		if u := units[name]; u != nil {
-			return u
-		}
-		kind, _ := systemdKindForName(name)
-		if kind == "" {
-			return nil
-		}
-		u := &systemdUnit{name: name, kind: kind}
-		units[name] = u
-		return u
-	}
 	for _, u := range units {
 		for _, dep := range append(append(append([]string{}, u.requires...), u.wants...), append(append([]string{}, u.requisite...), u.bindsTo...)...) {
 			ensureUnit(dep)
@@ -341,6 +678,20 @@ func (c *collector) collectSystemd() {
 	for _, d := range extraDeps {
 		ensureUnit(d.from)
 		ensureUnit(d.to)
+	}
+
+	// Resolve file-defined socket/timer/path activation targets and create
+	// placeholder units for explicit Unit= targets.
+	for _, u := range units {
+		if u.triggerUnit == "" {
+			continue
+		}
+		if u.triggerExplicit {
+			ensureUnit(u.triggerUnit)
+		}
+		if units[u.triggerUnit] != nil {
+			addTriggerRef(u.name, u.triggerUnit)
+		}
 	}
 
 	// Sort names for deterministic node/edge creation.
@@ -378,7 +729,7 @@ func (c *collector) collectSystemd() {
 			"subsystem": "systemd",
 		}
 		set := func(k, v string) {
-			if v != "" {
+			if v = strings.TrimSpace(v); v != "" {
 				attrs[k] = v
 			}
 		}
@@ -397,6 +748,9 @@ func (c *collector) collectSystemd() {
 		set("what", u.what)
 		set("where", u.where)
 		set("fstype", u.fstype)
+		if u.triggerUnit != "" && (u.triggerExplicit || units[u.triggerUnit] != nil) {
+			set("activates", u.triggerUnit)
+		}
 		if len(u.requires) > 0 {
 			attrs["requires"] = strings.Join(u.requires, ", ")
 		}
@@ -421,13 +775,18 @@ func (c *collector) collectSystemd() {
 		if len(u.reqBy) > 0 {
 			attrs["required_by"] = strings.Join(u.reqBy, ", ")
 		}
+		for k, v := range u.attrs {
+			if strings.TrimSpace(v) != "" {
+				attrs[k] = v
+			}
+		}
 		c.g.AddNode(&model.Node{
 			ID: unitID(name), Kind: u.kind, Group: model.GroupServices,
 			Label: name, Title: title, Subtitle: subtitle, Status: status, Attrs: attrs,
 		})
 	}
 
-	addDep := func(from, to, label string) {
+	addDep := func(from, to, label string, kind string) {
 		if from == "" || to == "" || from == to {
 			return
 		}
@@ -435,34 +794,37 @@ func (c *collector) collectSystemd() {
 		if c.g.Node(fromID) == nil || c.g.Node(toID) == nil {
 			return
 		}
-		c.g.AddEdge(fromID, toID, label, model.ClassData, "systemd-dep")
+		c.g.AddEdge(fromID, toID, label, model.ClassData, kind)
 	}
 	for _, name := range names {
 		u := units[name]
 		for _, dep := range u.requires {
-			addDep(dep, name, "requires")
+			addDep(dep, name, "requires", "systemd-dep")
 		}
 		for _, dep := range u.requisite {
-			addDep(dep, name, "requisite")
+			addDep(dep, name, "requisite", "systemd-dep")
 		}
 		for _, dep := range u.wants {
-			addDep(dep, name, "wants")
+			addDep(dep, name, "wants", "systemd-dep")
 		}
 		for _, dep := range u.bindsTo {
-			addDep(dep, name, "binds to")
+			addDep(dep, name, "binds to", "systemd-dep")
 		}
 		for _, dep := range u.partOf {
-			addDep(dep, name, "part of")
+			addDep(dep, name, "part of", "systemd-dep")
 		}
 		for _, dep := range u.wantedBy {
-			addDep(dep, name, "wants")
+			addDep(dep, name, "wants", "systemd-dep")
 		}
 		for _, dep := range u.reqBy {
-			addDep(dep, name, "requires")
+			addDep(dep, name, "requires", "systemd-dep")
 		}
 	}
 	for _, d := range extraDeps {
-		addDep(d.from, d.to, d.label)
+		addDep(d.from, d.to, d.label, "systemd-dep")
+	}
+	for _, tr := range triggerRefs {
+		addDep(tr.from, tr.to, "triggers", "systemd-trigger")
 	}
 
 	// Link mount units to the WIRE mount node for their mountpoint.
@@ -485,23 +847,45 @@ func (c *collector) collectSystemd() {
 	}
 }
 
-type systemctlServiceState struct {
-	mainPID      int
-	controlGroup string
+type systemdShowUnit struct {
+	values map[string]string
+	multi  map[string][]string
 }
 
-// parseSystemctlShowServices parses `systemctl show '*.service'
-// --property=Id,MainPID,ControlGroup` output (blank-line separated records).
-func parseSystemctlShowServices(out string) map[string]systemctlServiceState {
-	res := map[string]systemctlServiceState{}
-	id := ""
-	cur := systemctlServiceState{}
+func (r systemdShowUnit) get(key string) string {
+	if r.values == nil {
+		return ""
+	}
+	return r.values[key]
+}
+
+func (r systemdShowUnit) getInt(key string) int64 {
+	n, _ := strconv.ParseInt(strings.TrimSpace(r.get(key)), 10, 64)
+	return n
+}
+
+func (r systemdShowUnit) list(key string) []string {
+	if r.multi == nil {
+		return nil
+	}
+	return append([]string(nil), r.multi[key]...)
+}
+
+// parseSystemctlShowUnits parses `systemctl show` output for any unit types:
+// blank-line separated records of Key=Value lines, preserving repeated keys
+// such as Listen= and Triggers=.
+func parseSystemctlShowUnits(out string) map[string]systemdShowUnit {
+	res := map[string]systemdShowUnit{}
+	cur := systemdShowUnit{values: map[string]string{}, multi: map[string][]string{}}
 	flush := func() {
+		id := strings.TrimSpace(cur.values["Id"])
+		if id == "" {
+			id = strings.TrimSpace(cur.values["id"])
+		}
 		if id != "" {
 			res[id] = cur
 		}
-		id = ""
-		cur = systemctlServiceState{}
+		cur = systemdShowUnit{values: map[string]string{}, multi: map[string][]string{}}
 	}
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
@@ -513,19 +897,33 @@ func parseSystemctlShowServices(out string) map[string]systemctlServiceState {
 		if !ok {
 			continue
 		}
-		switch k {
-		case "Id":
-			if id != "" && id != v {
-				flush()
-			}
-			id = v
-		case "MainPID":
-			cur.mainPID, _ = strconv.Atoi(v)
-		case "ControlGroup":
-			cur.controlGroup = v
+		key := strings.TrimSpace(k)
+		val := strings.TrimSpace(v)
+		if key == "Id" && cur.values["Id"] != "" && cur.values["Id"] != val {
+			flush()
 		}
+		cur.values[key] = val
+		cur.multi[key] = append(cur.multi[key], val)
 	}
 	flush()
+	return res
+}
+
+type systemctlServiceState struct {
+	mainPID      int
+	controlGroup string
+}
+
+// parseSystemctlShowServices keeps compatibility with callers/tests expecting
+// the service-only summary; it now delegates to the all-unit parser.
+func parseSystemctlShowServices(out string) map[string]systemctlServiceState {
+	res := map[string]systemctlServiceState{}
+	for id, rec := range parseSystemctlShowUnits(out) {
+		res[id] = systemctlServiceState{
+			mainPID:      int(rec.getInt("MainPID")),
+			controlGroup: rec.get("ControlGroup"),
+		}
+	}
 	return res
 }
 

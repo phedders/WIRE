@@ -17,7 +17,8 @@ type TextOptions struct {
 	Width       int
 	ShowAliases bool
 	// Sections optionally limits output to a subset: boot, storage, network,
-	// tty, audio, filesystems, dm, aliases, modules, services, processes.
+	// tty, audio, filesystems, dm, aliases, modules, services, processes,
+	// virtualization (aliases virt/vms/containers), sockets, openfiles.
 	// Empty means all sections.
 	Sections []string
 	// HeaderOnly suppresses sections (used by tests and summaries).
@@ -55,10 +56,16 @@ func GroupColor(group string) (int, int, int) {
 		return 14, 165, 233
 	case model.GroupProcesses:
 		return 163, 230, 53
+	case model.GroupOpenFiles:
+		return 234, 179, 8
+	case model.GroupVirtualization:
+		return 34, 211, 238
 	case model.GroupStorage:
 		return 96, 165, 250
 	case model.GroupNetwork:
 		return 52, 211, 153
+	case model.GroupSockets:
+		return 45, 212, 191
 	case model.GroupTTY:
 		return 251, 191, 36
 	case model.GroupFilesystem:
@@ -153,6 +160,14 @@ func KindGlyph(kind string) string {
 		return "⚙"
 	case "process":
 		return "❯"
+	case "fd":
+		return "❐"
+	case "vm":
+		return "▣"
+	case "container":
+		return "◫"
+	case "netsocket":
+		return "◍"
 	case "socket":
 		return "◉"
 	case "timer":
@@ -195,13 +210,15 @@ func Text(g *model.Graph, opt TextOptions) string {
 	p := textPainter{color: opt.Color}
 	var sb strings.Builder
 	w := func(format string, args ...any) { fmt.Fprintf(&sb, format, args...) }
-	section := func(name string) bool {
+	section := func(names ...string) bool {
 		if len(opt.Sections) == 0 {
 			return true
 		}
 		for _, s := range opt.Sections {
-			if strings.EqualFold(s, name) {
-				return true
+			for _, name := range names {
+				if strings.EqualFold(strings.TrimSpace(s), name) {
+					return true
+				}
 			}
 		}
 		return false
@@ -264,6 +281,10 @@ func Text(g *model.Graph, opt TextOptions) string {
 		sb.WriteString(tt.sb.String())
 		tt.sb.Reset()
 	}
+	if section("sockets", "socket", "sock", "netsockets") {
+		w("\n%s\n", p.bold(p.fg(rgbString(model.GroupSockets), "━━ NETWORK SOCKETS (TCP/UDP/RAW/UNIX/NETLINK/PACKET) ━━━━━━━━━━━━━━━━━━━━")))
+		textSockets(&sb, g, p)
+	}
 	if section("tty") {
 		w("\n%s\n", p.bold(p.fg(rgbString(model.GroupTTY), "━━ TTY & SERIAL FLOW ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")))
 		tt.visited = map[string]bool{}
@@ -300,6 +321,14 @@ func Text(g *model.Graph, opt TextOptions) string {
 		w("\n%s\n", p.bold(p.fg(rgbString(model.GroupProcesses), "━━ PROCESS TREE (PID 1 → children) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")))
 		textProcesses(&sb, g, p)
 	}
+	if section("openfiles", "openfiles", "openfile", "fd", "fds") {
+		w("\n%s\n", p.bold(p.fg(rgbString(model.GroupOpenFiles), "━━ OPEN FILE DESCRIPTORS (process files → mount/filesystem/device) ━━━━━━━━━")))
+		textOpenFiles(&sb, g, p)
+	}
+	if section("virtualization", "virt", "vms", "containers") {
+		w("\n%s\n", p.bold(p.fg(rgbString(model.GroupVirtualization), "━━ VIRTUAL MACHINES & CONTAINERS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")))
+		textVirtualization(&sb, g, p)
+	}
 	if section("aliases") && opt.ShowAliases {
 		w("\n%s\n", p.bold(p.fg(rgbString(model.GroupNaming), "━━ ALIAS & NAME INDEX (alias → target) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")))
 		textAliases(&sb, g, p)
@@ -326,10 +355,16 @@ func groupSampleKind(group string) string {
 		return "service"
 	case model.GroupProcesses:
 		return "process"
+	case model.GroupOpenFiles:
+		return "fd"
+	case model.GroupVirtualization:
+		return "vm"
 	case model.GroupStorage:
 		return "lv"
 	case model.GroupNetwork:
 		return "netdev"
+	case model.GroupSockets:
+		return "netsocket"
 	case model.GroupTTY:
 		return "tty"
 	case model.GroupFilesystem:
@@ -1211,11 +1246,102 @@ func textMounts(sb *strings.Builder, g *model.Graph, p textPainter) {
 		if i := strings.IndexByte(opts, ','); i >= 0 {
 			opts = opts[:i]
 		}
-		line := fmt.Sprintf("%s %-42s %-10s %-28s %s", p.fg(rgbString(model.GroupFilesystem), "⌂"), p.bold(truncate(n.Label, 42)), truncate(n.Attrs["fstype"], 10), truncate(n.Attrs["source"], 28), p.dim(opts))
+		line := fmt.Sprintf("%s %-38s %-9s %-24s %-10s", p.fg(rgbString(model.GroupFilesystem), "⌂"), p.bold(truncate(n.Label, 38)), truncate(n.Attrs["fstype"], 9), truncate(n.Attrs["source"], 24), p.dim(opts))
+		if dp := n.Attrs["disk_use_percent"]; dp != "" {
+			line += "  disk " + dp + " (" + n.Attrs["disk_used"] + "/" + n.Attrs["disk_size"] + ")"
+		}
+		if ip := n.Attrs["inode_use_percent"]; ip != "" {
+			line += "  inode " + ip + " (" + n.Attrs["inode_used"] + "/" + n.Attrs["inode_total"] + ")"
+		}
 		sb.WriteString(line + "\n")
 	}
 	if len(mounts) == 0 {
 		sb.WriteString(p.dim("  (no mounts)") + "\n")
+	}
+}
+
+func textOpenFiles(sb *strings.Builder, g *model.Graph, p textPainter) {
+	var nodes []*model.Node
+	for _, n := range g.Nodes {
+		if n.Group == model.GroupOpenFiles {
+			nodes = append(nodes, n)
+		}
+	}
+	if len(nodes) == 0 {
+		fmt.Fprintf(sb, "  %s\n", p.dim("(no open file descriptors discovered)"))
+		return
+	}
+	sort.SliceStable(nodes, func(i, j int) bool {
+		a, b := nodes[i], nodes[j]
+		if a.Attrs["path"] != b.Attrs["path"] {
+			return strings.ToLower(a.Attrs["path"]) < strings.ToLower(b.Attrs["path"])
+		}
+		ai, _ := strconv.Atoi(a.Attrs["fd"])
+		bi, _ := strconv.Atoi(b.Attrs["fd"])
+		if ai != bi {
+			return ai < bi
+		}
+		return a.ID < b.ID
+	})
+	for _, n := range nodes {
+		path := n.Attrs["path"]
+		fd := n.Attrs["fd"]
+		size := n.Attrs["size"]
+		typ := n.Attrs["type"]
+		dep := joinNonEmpty(" · ", n.Attrs["mountpoint"], n.Attrs["filesystem"], n.Attrs["device"])
+		if size == "" {
+			size = "-"
+		}
+		fmt.Fprintf(sb, "  %s %-6s %-44s %-14s %-8s %s\n",
+			p.fg(rgbString(model.GroupOpenFiles), KindGlyph(n.Kind)),
+			"fd "+fd, p.bold(truncate(path, 44)), typ, size, dep)
+	}
+}
+
+func textVirtualization(sb *strings.Builder, g *model.Graph, p textPainter) {
+	var nodes []*model.Node
+	for _, n := range g.Nodes {
+		if n.Group == model.GroupVirtualization {
+			nodes = append(nodes, n)
+		}
+	}
+	if len(nodes) == 0 {
+		fmt.Fprintf(sb, "  %s\n", p.dim("(no virtual machines or containers discovered)"))
+		return
+	}
+	sort.SliceStable(nodes, func(i, j int) bool {
+		a, b := nodes[i], nodes[j]
+		if a.Kind != b.Kind {
+			return a.Kind == "vm"
+		}
+		ra, rb := a.Attrs["runtime"], b.Attrs["runtime"]
+		if ra != rb {
+			return ra < rb
+		}
+		if a.Label != b.Label {
+			return strings.ToLower(a.Label) < strings.ToLower(b.Label)
+		}
+		return a.ID < b.ID
+	})
+	for _, n := range nodes {
+		runtime := n.Attrs["runtime"]
+		state := firstNonEmpty(n.Attrs["state"], n.Status, "unknown")
+		detail := ""
+		if n.Kind == "vm" {
+			vcpus := ""
+			if n.Attrs["vcpus"] != "" {
+				vcpus = n.Attrs["vcpus"] + " vCPU"
+			}
+			detail = joinNonEmpty(" · ", state, n.Attrs["domain_type"], n.Attrs["memory"], vcpus, n.Attrs["os"])
+		} else {
+			detail = joinNonEmpty(" · ", state, n.Attrs["image"], n.Attrs["ports"])
+		}
+		if detail != "" {
+			detail = "  " + detail
+		}
+		fmt.Fprintf(sb, "  %s %-30s %-9s%s\n",
+			p.fg(rgbString(model.GroupVirtualization), KindGlyph(n.Kind)),
+			p.bold(truncate(n.Label, 30)), runtime, detail)
 	}
 }
 
@@ -1283,18 +1409,102 @@ func textServices(sb *strings.Builder, g *model.Graph, p textPainter) {
 		}
 		glyph := KindGlyph(n.Kind)
 		desc := n.Attrs["description"]
-		extra := ""
+		var parts []string
 		if mount := n.Attrs["mountpoint"]; mount != "" {
-			extra = "  →  mount " + mount
+			parts = append(parts, "→  mount "+mount)
 		}
-		if deps := n.Attrs["requires"]; deps != "" && extra == "" {
-			extra = "  requires " + deps
+		if listen := firstNonEmpty(n.Attrs["listen"], n.Attrs["listen_stream"]); listen != "" {
+			parts = append(parts, "listens "+listen)
+		}
+		if cal := n.Attrs["on_calendar"]; cal != "" {
+			parts = append(parts, "calendar "+cal)
+		} else if boot := n.Attrs["on_boot_sec"]; boot != "" {
+			parts = append(parts, "on boot "+boot)
+		} else if active := n.Attrs["on_unit_active_sec"]; active != "" {
+			parts = append(parts, "on unit active "+active)
+		}
+		if pc := n.Attrs["path_conditions"]; pc != "" {
+			parts = append(parts, "path "+pc)
+		}
+		if trig := n.Attrs["activates"]; trig != "" {
+			parts = append(parts, "→ activates "+trig)
+		}
+		if by := n.Attrs["triggered_by"]; by != "" {
+			parts = append(parts, "triggered by "+by)
+		}
+		if what := n.Attrs["what"]; what != "" && (n.Kind == "mount-unit" || n.Kind == "swap-unit") {
+			where := n.Attrs["where"]
+			if where != "" && where != what {
+				parts = append(parts, "what "+what+" at "+where)
+			} else {
+				parts = append(parts, "what "+what)
+			}
+		}
+		if next := n.Attrs["next_elapse"]; next != "" {
+			parts = append(parts, "next "+next)
+		}
+		if result := n.Attrs["result"]; result != "" && result != "success" {
+			parts = append(parts, "result "+result)
+		}
+		if deps := n.Attrs["requires"]; deps != "" && len(parts) == 0 {
+			parts = append(parts, "requires "+deps)
 		}
 		if pc := n.Attrs["process_count"]; pc != "" {
-			extra += "  ·  " + pc + " process(es)"
+			parts = append(parts, pc+" process(es)")
+		}
+		extra := ""
+		if len(parts) > 0 {
+			extra = "  ·  " + strings.Join(parts, " · ")
 		}
 		fmt.Fprintf(sb, "  %s %-38s %-9s %-9s %s%s\n",
 			p.fg(rgbString(model.GroupServices), glyph), p.bold(n.Label), active, enabled, desc, extra)
+	}
+}
+
+func textSockets(sb *strings.Builder, g *model.Graph, p textPainter) {
+	var nodes []*model.Node
+	for _, n := range g.Nodes {
+		if n.Group == model.GroupSockets {
+			nodes = append(nodes, n)
+		}
+	}
+	if len(nodes) == 0 {
+		fmt.Fprintf(sb, "  %s\n", p.dim("(no sockets discovered)"))
+		return
+	}
+	protoRank := map[string]int{"tcp": 0, "udp": 1, "raw": 2, "unix": 3, "netlink": 4, "packet": 5}
+	sort.SliceStable(nodes, func(i, j int) bool {
+		a, b := nodes[i], nodes[j]
+		ra, rb := protoRank[a.Attrs["protocol"]], protoRank[b.Attrs["protocol"]]
+		if ra != rb {
+			return ra < rb
+		}
+		if a.Attrs["local_port"] != b.Attrs["local_port"] {
+			return a.Attrs["local_port"] < b.Attrs["local_port"]
+		}
+		if a.Label != b.Label {
+			return strings.ToLower(a.Label) < strings.ToLower(b.Label)
+		}
+		return a.ID < b.ID
+	})
+	for _, n := range nodes {
+		state := firstNonEmpty(n.Attrs["state"], n.Status, "?")
+		var details []string
+		if user := n.Attrs["user"]; user != "" {
+			details = append(details, "user "+user)
+		} else if uid := n.Attrs["uid"]; uid != "" {
+			details = append(details, "uid "+uid)
+		}
+		if owners := firstNonEmpty(n.Attrs["owner_processes"], n.Attrs["owner_pids"]); owners != "" {
+			details = append(details, "owner "+owners)
+		}
+		if n.Attrs["socket_type"] != "" && n.Attrs["protocol"] == "unix" {
+			// already shown in label/subtitle; keep detail short
+		}
+		detail := strings.Join(details, " · ")
+		fmt.Fprintf(sb, "  %s %-46s %-14s %s\n",
+			p.fg(rgbString(model.GroupSockets), KindGlyph(n.Kind)),
+			p.bold(truncate(n.Label, 46)), state, detail)
 	}
 }
 

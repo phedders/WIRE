@@ -136,7 +136,13 @@ func Build(g *model.Graph) *Node {
 		leaf("dev/aliases", "aliases", "/dev/aliases", matchKinds("alias")),
 	)
 
-	root := parent("all", "All systems", "/", sys, dev)
+	// virt — virtual machines and containers from libvirt / container engines.
+	virt := parent("virt", "virt", "/virt",
+		leaf("virt/vms", "vms", "/virt/vms", matchKinds("vm")),
+		leaf("virt/containers", "containers", "/virt/containers", matchKinds("container")),
+	)
+
+	root := parent("all", "All systems", "/", sys, dev, virt)
 	root.Match = func(*model.Node) bool { return true }
 	if g != nil {
 		root.computeCounts(g)
@@ -298,7 +304,7 @@ func FirstMatching(g *model.Graph, match func(*model.Node) bool) string {
 	if match == nil || g == nil {
 		return ""
 	}
-	order := []string{model.GroupStorage, model.GroupFilesystem, model.GroupNetwork, model.GroupTTY, model.GroupAudio, model.GroupHardware, model.GroupBoot, model.GroupModules, model.GroupNaming}
+	order := []string{model.GroupStorage, model.GroupFilesystem, model.GroupNetwork, model.GroupSockets, model.GroupTTY, model.GroupAudio, model.GroupHardware, model.GroupBoot, model.GroupVirtualization, model.GroupOpenFiles, model.GroupModules, model.GroupNaming}
 	for _, grp := range order {
 		for _, n := range g.Nodes {
 			if n.Group == grp && match(n) {

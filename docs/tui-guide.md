@@ -39,6 +39,7 @@ message instead of the UI.
 - [Export and refresh](#export-and-refresh)
 - [Git snapshot history](#git-snapshot-history)
 - [Extra command data viewer](#extra-command-data-viewer)
+- [Journal and syslog pager](#journal-and-syslog-pager)
 - [Diff viewer](#diff-viewer)
 - [Persistent settings](#persistent-settings)
 - [Differences from the GUI](#differences-from-the-gui)
@@ -49,8 +50,8 @@ message instead of the UI.
   root/non-root and collection time.
 - **Header line 2** — view tabs with object counts:
   `1 All`, `2 Storage`, `3 Net`, `4 TTY`, `5 Filesystems`, `6 Audio`,
-  `7 HW`, `8 Modules`, `9 Aliases`, `0 Boot`, plus unnumbered `Services` and
-  `Procs` tabs reached with `Tab`/`Shift+Tab`.
+  `7 HW`, `8 Modules`, `9 Aliases`, `0 Boot`, plus unnumbered `Services`,
+  `Procs`, `Virt`, `Sockets` and `FDs` tabs reached with `Tab`/`Shift+Tab` or the `v` view menu.
 - **Context line** — active flow lens (`flow: all|data|info`), alias visibility
   (`aliases: on|off`), driver priority (`HW→MOD` or amber `MOD→HW`), active
   subsystem zoom (`sys: /sys/...`), and mode indicator (`isolate: <stop> · N
@@ -64,6 +65,10 @@ message instead of the UI.
   label, status badge, kind/group/ID, title/subtitle, and wrapped attributes
   with upstream/downstream flow lists. It scrolls with `Shift+↑`/`Shift+↓`,
   `Ctrl+↑`/`Ctrl+↓` or `Ctrl+PgUp`/`Ctrl+PgDn` and shows a scroll position line.
+  Attribute values that reference another object (for example `Parent PID` →
+  process, `Systemd unit` → unit, device/path/mount/module references) are
+  underlined/linked; click them to jump to that object. Upstream/downstream
+  rows and the OPEN FILE DESCRIPTORS rows in the detail pane are clickable too.
   In help, chooser or subsystem-tree (`sys`) mode it shows that overlay instead.
 - **Footer** — a line of key hints and a second line with the current status
   message, or the selected object's **trail** when there is no status.
@@ -83,6 +88,7 @@ noise). TUI mouse actions mirror the keyboard:
 | Object list | Click a visible row to select that object; wheel moves the selection by 3 rows |
 | Detail pane | Wheel scrolls the detail/inspector by 3 lines (same range status as keyboard paging) |
 | Chooser | Click a row to jump to that neighbour; wheel moves the highlight |
+| View menu (`v`) | Click a row to switch views; wheel moves the highlight |
 | Subsystem tree (`s`) | Click a row label to zoom to that branch; click the `▸`/`▾` twisty to expand/collapse; wheel moves the tree cursor by 3 rows |
 | Extra data (`x`) | Click a command row in the left pane to view it; wheel scrolls content over the right pane (or moves selection over the left pane) |
 | Diff (`D` / diff view) | Wheel scrolls the diff content (right pane or window) |
@@ -110,12 +116,26 @@ most modern terminals including tmux do).
 | `0` | Boot | BIOS/system/baseboard/chassis, UEFI/Legacy mode, EFI entries, bootloaders/menu entries, kernels |
 | — (Tab) | Services | systemd units: services, sockets, timers, targets, mount units, … with service → process links |
 | — (Tab) | Procs | Running processes: PID parent → child tree, command/user/state, service links |
+| — (Tab) | Virt | libvirt VMs and Docker/Podman/Incus/LXD/LXC containers with state, image/OS, resources, disks/interfaces, IPs and host process/storage/network links |
+| — (Tab) | Sockets | TCP/UDP/raw/UNIX/netlink/packet sockets with state, local/remote endpoints, user, owner processes and systemd `.socket` unit links |
+| — (Tab) | FDs | Open file descriptors from `/proc/<pid>/fd` with fd, path, type/size, mountpoint/filesystem/device and process links |
 
 `Tab` and `Shift+Tab` cycle through the views in the same order. Selecting the
 Aliases view turns alias visibility on; toggling aliases off while on that tab
-returns to the All view. **Services** and **Procs** have no digit key (`1`–`9`,
-`0` stay assigned to the original ten views); use `Tab`/`Shift+Tab` or click
-their tabs. Tab order after Boot is Services, then Procs.
+returns to the All view. **Services**, **Procs**, **Virt**, **Sockets** and
+**FDs** have no digit key (`1`–`9`, `0` stay assigned to the original ten
+views); use `Tab`/`Shift+Tab`, the `v` view menu, or click their tabs. Tab order
+after Boot is Services, Procs, Virt, Sockets, then FDs.
+
+The twelve tabs are convenient for the most common groups, but there are enough
+of them that a single jump menu is easier. Press `v` to open the **view menu**
+in the right pane: it lists every view with its digit key (when assigned) and
+object count, marks the active view with `●`, and supports `↑`/`↓` (or `j`/`k`),
+`Home`/`End`, `PgUp`/`PgDn`, and `Enter` to switch views. Digits `1`–`9`, `0`
+still jump directly from inside the menu, and `Esc`, `q` or `v` closes it
+without changing the current view. The menu obeys the same Linked, Isolate and
+subsystem-zoom guards as the tabs and digit keys, and the mouse can click a
+row or wheel through the list.
 
 On non-Aliases views, an alias is listed only when its target is visible under
 the active tab (following alias chains to a visible target). For example, on
@@ -148,16 +168,20 @@ inside the selected subsystem.
 | `PgUp` / `PgDn` | Page the **object list** up / down (moves selection by one visible page) |
 | `Shift+↑` / `Shift+↓`, `Ctrl+↑` / `Ctrl+↓`, `Ctrl+PgUp` / `Ctrl+PgDn` | Scroll the detail/inspector pane by half a page |
 | `u` / `d` | Walk upstream / downstream (chooser if several, direct jump if one) |
-| `Enter` | In chooser: choose highlighted neighbour; in search: accept filter and select first match; in the subsystem tree: zoom to the highlighted branch |
+| `Enter` | In chooser: choose highlighted neighbour; in search: accept filter and select first match; in the subsystem tree: zoom to the highlighted branch; in the view menu: switch to the highlighted view |
 | `Esc` | Close help/chooser/subsystem tree; clear search; otherwise exit isolation, then subsystem zoom, then Linked |
 | `m` | Flip **driver priority** live: hardware → module → logical ↔ logical → module → hardware (re-ranks the graph) |
 | `s` | Open the `/sys`-modeled **subsystem zoom tree** (same tree as the GUI) |
 | `h` | Open the searchable **Git commit picker** when started with `--git` |
 | `D` | Open the commit picker to **diff** the current snapshot against another commit |
 | `x` | Open the **extra command data** viewer when the snapshot has `--extra-commands` output |
+| `J` | For a selected systemd **service or socket**, open its recent `journalctl --unit <unit>` output in a scrollable pager |
+| `S` | For a selected systemd **service or socket**, scan syslog files for relevant lines (unit/base/ExecStart terms) in a scrollable pager |
 | `Backspace` | Back in walk history |
 | `Tab` / `Shift+Tab` | Cycle views |
-| `1` … `9`, `0` | Jump to view (`0` = Boot & BIOS; see table above) |
+| `v` | Open the **view menu** to jump to any view/system (`↑↓/j/k`, `Home`/`End`, `PgUp`/`PgDn`, `Enter` switches; `Esc`/`q`/`v` closes) |
+| `1` … `9`, `0` | Jump to view (`0` = Boot & BIOS; see table above); also works inside the view menu |
+| `v` | View menu; includes appended **Virt** (VMs & Containers), **Sockets** and **FDs** views |
 | `/` | Enter search/filter mode |
 | `Ctrl+U` | In search: clear the query; `Ctrl+C` always quits |
 | `f` | Cycle flow lens All → Data → Info |
@@ -168,6 +192,8 @@ inside the selected subsystem.
 | `r` | Rescan the system in place |
 | `e` | Export full graph (text/JSON/DOT/Mermaid) to `./wire-export/` |
 | `E` / `Shift+E` | Export the currently visible list's subset as `wire-view.*` |
+| `F` | Open the filter editor (toggle `w`, remove `d`/Del, clear all `c`; `Esc`/q/F closes) |
+| right-click | Right-click a detail attribute or object-list row to whitelist/blacklist its field = value |
 | `?` | Help overlay (scroll with `↑↓`/`j`/`k`/`PgUp`/`PgDn`/`Home`/`End`; any other key closes) |
 | `q` | Quit |
 
@@ -289,6 +315,8 @@ Press `s` to replace the right pane with the **Subsystem zoom** tree:
   `device-mapper`, `LVM`, `MD RAID`, `loop / zram`), `fs` (`filesystems`,
   `mounts`, `swaps`), `firmware` (`dmi`, `efi`, `boot`), `module`.
 - **`/dev`** — `char`, `aliases`.
+- **`virt`** — `vms` (libvirt/Incus virtual machines) and `containers` (Docker,
+  Podman, Incus/LXD/LXC containers).
 
 Each row shows the `/sys` path and object count; `●` marks the active branch.
 Top-level branches start expanded. While the tree is open:
@@ -310,7 +338,7 @@ Choosing a branch applies the subsystem zoom:
   suspended (their state is preserved for when the zoom ends).
 - The current selection is kept if it lies in the branch; otherwise WIRE
   selects the first matching object (preferring storage, filesystem, network,
-  TTY, audio, hardware, boot, modules, processes, aliases).
+  TTY, audio, hardware, boot, VMs/containers, modules, processes, aliases).
 - The context line shows `sys: /sys/...`; the footer/status reports the path
   and count. `s` reopens the tree with the active branch highlighted.
 - **Linked** and **Isolate** intersect their closure/direct scope with the
@@ -433,6 +461,56 @@ shows the selected output.
   the available extras (or clears them and refuses to open the viewer when the
   new commit has none).
 
+## Open file descriptors in the detail pane
+
+For a selected process, or a service/scope/container that owns processes, the
+right detail pane adds an **OPEN FILE DESCRIPTORS** section listing each
+meaningful FD (`fd N /path`, type, size, mountpoint/filesystem/device). Click
+an FD row with the mouse to select its `fd:<pid>:<n>` node; the detail pane
+shows its full attributes and clickable upstream chain (owner process,
+mountpoint, filesystem, backing block device/hardware). FDs from `pipe:[...]`,
+`socket:[...]`, `anon_inode` and similar pseudo files are skipped (sockets have
+their own Sockets view). The FDs view/tab lists all collected FD nodes.
+
+## Field filters (whitelist / blacklist)
+
+Right-click an attribute line in the detail pane to open a filter menu with
+**Whitelist** (show only objects where that field equals the clicked value) or
+**Blacklist** (hide objects where the field equals that value), plus **Filter
+editor** and **Clear all filters**. Right-click an object-list row to choose
+any field of that node (kind, group, status, label, id or any attribute) and
+then whitelist/blacklist its value. Attributes are stored as `attr:<key>`;
+whitelist requires the field to exist and match case-insensitively, while
+blacklist excludes matching nodes but keeps nodes without the field. Filters
+compose with linked/isolation scopes and are shown in the context line
+(`filters: N`). The editor (`F`) lists active filters with `[W]`/`[B]` badges:
+`↑↓`/`j`/`k`/PgUp/PgDn/Home/End select, `w`/space toggles mode, `d`/Del removes,
+`c` clears all, and `Esc`/`q`/`F` closes.
+
+## Journal and syslog pager
+
+When the selected object is a systemd **service** or **socket** (`kind` =
+`service` or `socket`, group Services), two keys open a pager in the right
+pane:
+
+- **`J`** runs `journalctl --no-pager --unit <unit> --lines 500` (with
+  `SYSTEMD_PAGER=cat`/`PAGER=cat`) and shows the output.
+- **`S`** scans the common syslog files (`/var/log/syslog`,
+  `/var/log/messages`, `/var/log/system.log`, `/var/log/daemon.log`,
+  `/var/log/auth.log`, `/var/log/user.log`; override with colon-separated
+  `WIRE_SYSLOG_PATH`) for lines matching the unit name, base/service/template
+  name, and executable basename from `ExecStart`. It keeps the latest 500
+  matching lines and shows per-file headings.
+
+The pager supports `↑`/`↓` or `j`/`k`, `PgUp`/`PgDn`, `Home`/`End`, mouse wheel
+over the right pane, `J`/`S` to switch source for the selected unit, and
+`Esc`/`q` to close. The title/subtitle report the unit and the exact journal
+command or syslog search terms. On other object kinds `J`/`S` only show a
+status hint. Both actions are live helpers: `journalctl` comes from `PATH`/
+standard binary directories; missing journalctl or syslog files produce an
+explanatory message in the pager rather than failing. See the GUI and web
+sections for the equivalent inspector buttons/shortcuts and `/api/logs`.
+
 ## Diff viewer
 
 Press `D` in normal mode (with `--git`) or `Ctrl+D` in the history picker to
@@ -502,6 +580,9 @@ intentionally **not** persisted.
 | Export text aliases | Follows `aliases: on/off` | Always includes aliases in text export |
 | Export visible view | `E` writes `wire-view.*` for the visible list | **Export view** button / `Shift+E` writes `wire-view.*` for the visible canvas |
 | Systemd services | `Tab` → Services view | **Svc** chip |
+| VMs & containers | `Tab` or `v` → Virt view | **Virt** chip |
+| Network sockets | `Tab` or `v` → Sockets view | **Sock** chip |
+| Open files (FDs) | `Tab` or `v` → FDs view; click FD row in detail pane | **FDs** chip |
 | Process tree | `Tab` → Procs view | **Procs** chip |
 | Git history | `--git DIR`; commit picker opens on startup (or `h`); mouse rows/wheel | `--git DIR`; commit picker overlay opens on startup (or `h` / **History** button) |
 | Extra command data | `x` opens split list/output viewer; `t` cycles format; mouse list/wheel | **Data** button or `x` opens modal viewer; format chips/`t`; mouse list/wheel |

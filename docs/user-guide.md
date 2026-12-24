@@ -114,8 +114,8 @@ docker run --rm --entrypoint man ghcr.io/phedders/wire:latest wire
 ```
 
 - **Tags:** `latest` (current main build or latest non-prerelease release),
-  `main`/`edge` and `sha-<short>` for `main` pushes; release tags `v1.3.0`
-  publish `1.3.0`, `1.3`, `1` and `latest` (prerelease tags only publish their
+  `main`/`edge` and `sha-<short>` for `main` pushes; release tags `v1.4.0`
+  publish `1.4.0`, `1.3`, `1` and `latest` (prerelease tags only publish their
   version). Every build also gets `sha-<short>`.
 - **Root/user:** the image runs as root by default and configures Git
   `safe.directory=*` system-wide so mounted repositories work. Use
@@ -126,7 +126,7 @@ docker run --rm --entrypoint man ghcr.io/phedders/wire:latest wire
   use the native packages/binary or run the container with appropriate host
   namespaces and mounts. `git` history and `--extra-commands` operations work
   normally inside the container.
-- Local builds: `make container VERSION=1.3.0` builds a local `wire:local`
+- Local builds: `make container VERSION=1.4.0` builds a local `wire:local`
   image for the host architecture; the workflow uses Buildx/QEMU to build both
   architectures.
 
@@ -156,10 +156,10 @@ CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/wire ./cmd/wire
 Package locally (needs `dpkg-deb`, `rpmbuild`; AppImage downloads `appimagetool`):
 
 ```sh
-make packages VERSION=1.3.0 GOARCH=amd64   # -> dist/wire-linux-amd64,
-                                           #    wire_1.3.0_amd64.deb,
-                                           #    wire-1.3.0-1.x86_64.rpm,
-                                           #    wire-1.3.0-x86_64.AppImage,
+make packages VERSION=1.4.0 GOARCH=amd64   # -> dist/wire-linux-amd64,
+                                           #    wire_1.4.0_amd64.deb,
+                                           #    wire-1.4.0-1.x86_64.rpm,
+                                           #    wire-1.4.0-x86_64.AppImage,
                                            #    checksums.txt
 ```
 
@@ -174,6 +174,13 @@ on `PATH`, and permitted, it uses:
 | `pw-dump` | PipeWire devices, nodes, ports, links and JACK ports |
 | `pactl` | PulseAudio / PipeWire-Pulse cards, sinks, sources, streams, defaults and volumes |
 | `ovs-vsctl` | Open vSwitch bridge membership and internal ports |
+| `journalctl` | TUI/GUI/Web `J` pager for a selected systemd service/socket (`--no-pager --unit <unit> --lines 500`) |
+| syslog files | TUI/GUI/Web `S` pager scans `/var/log/syslog`, `messages`, `system.log`, `daemon.log`, `auth.log`, `user.log` (override with `WIRE_SYSLOG_PATH`) for unit/ExecStart terms |
+| `virsh` (`list --all`, `dumpxml`) | libvirt virtual machines: UUID, state, vCPU/memory, disks, interfaces, graphics |
+| `docker ps -a` | Docker containers (running and stopped): ID, image, command, state, ports, mounts, networks |
+| `podman ps -a` | Podman containers: ID, image, command, state, ports, mounts, networks, pod |
+| `incus list` / `lxc list` | Incus and LXD containers/VMs: type, state, project, profiles, config, devices, IP addresses, processes/memory |
+| `lxc-ls -f` | Legacy LXC containers when the LXD/Incus JSON listing is not available |
 
 Use `--no-commands` to forbid all helper execution, or `--timeout SECONDS`
 (default `4`) to cap each helper's runtime. Helpers are never run with
@@ -209,8 +216,11 @@ filtering:
 | **Boot & BIOS** (`boot`) | `boot` / Boot (`0`) | BIOS, system, baseboard, chassis, boot mode, EFI entries, bootloaders/menu entries, kernels |
 | **Services** (`services`) | `services` / Services (Tab; GUI **Svc**) | systemd services, sockets, timers, targets, mount/automount/swap/path units, slices, scopes, device units; unit dependencies, mount-unit links and service/scope → process links |
 | **Processes** (`processes`) | `processes` / Procs (Tab; GUI **Procs**) | Running processes from `/proc`: PID parent → child tree, command/executable, user, state, threads, RSS, cgroup and systemd unit ownership |
+| **Open Files** (`openfiles`) | `openfiles` (`fd`/`fds` accepted) / FDs (Tab or `v` menu; GUI **FDs**) | Open file descriptors from `/proc/<pid>/fd`: fd number, path, `(deleted)`, type, size, mountpoint, filesystem and backing device; ownership/dependency links (`process-fd`, `fd-mount`, `fd-fs`, `fd-device`) and clickable rows in process/service/scope/container info panes |
+| **VMs & Containers** (`virtualization`) | `virtualization` (`virt`/`vms`/`containers` accepted) / Virt (Tab or `v` menu; GUI **Virt**) | libvirt VMs and Docker/Podman/Incus/LXD/LXC containers: state, UUID/image/OS, vCPU/memory, command/ports/mounts, profiles/project, IPs, with links to QEMU/container processes, VM disks and host netdevs |
 | **Storage** (`storage`) | `storage` / Storage | Disks, partitions, device-mapper, LVM PV/VG/LV, MD RAID, loop, zram |
 | **Network** (`network`) | `network` / Net | Interfaces, addresses, default routes, veth peers, network namespaces |
+| **Sockets** (`sockets`) | `sockets` / Sockets (Tab or `v` menu; GUI **Sock**) | TCP/UDP/raw (IPv4+IPv6), UNIX stream/dgram/seqpacket/abstract, netlink and packet sockets from `/proc/net`; local/remote endpoint, state, UID/user, inode, socket type/flags, owner processes (`/proc/<pid>/fd` ownership edges) and systemd `.socket` unit → listening socket links |
 | **TTY & Serial** (`tty`) | `tty` / TTY | Serial ports, virtual consoles, consoles, PTYs |
 | **Filesystems** (`filesystem`) | `filesystems` / Filesystems | Filesystems, mounts, swaps |
 | **Audio** (`audio`) | `audio` / Audio | ALSA cards/PCMs, PipeWire devices/nodes, PulseAudio nodes/streams, JACK ports, Bluetooth audio |
@@ -227,7 +237,9 @@ Every edge is directed **upstream → downstream** and has a class:
   PV → VG → LV → filesystem → mount; lower interface → VLAN/bridge/bond →
   address/route; module dependency → module; ALSA card → PCM → PipeWire node →
   stream/JACK port; systemd unit → root process (`runs`) and process → child
-  process (`child`). Driver modules sit between physical hardware and logical
+  process (`child`); container → root process (`runs`), QEMU process → VM
+  (`runs`), host disk → VM (`VM disk`), host netdev → VM/container (`VM
+  interface`/`container network`). Driver modules sit between physical hardware and logical
   nodes by default (PCI → driver → ALSA); pass `--flip-module-chain` to reverse
   those module links (logical → driver → hardware).
 - **info** (dashed pink line): naming/reference flow — `alias → target`.
@@ -515,7 +527,7 @@ the current direction. The same setting can be chosen at startup with
 | `--commit REF` | `HEAD` for report/export/info | Commit or ref to load with `--git`; omitted in GUI/TUI opens the searchable commit picker |
 | `--color MODE` | `auto` | `auto`, `always`, `never` for text output. `auto` honours `NO_COLOR`, `TERM=dumb` and TTY detection |
 | `--no-aliases` | off | Hide alias lines and the alias index in text output |
-| `--sections LIST` | all | Comma-separated text sections: `boot,storage,network,tty,audio,filesystems,dm,modules,services,processes,aliases` |
+| `--sections LIST` | all | Comma-separated text sections: `boot,storage,network,sockets,tty,audio,filesystems,dm,modules,services,processes,openfiles,virtualization,aliases` |
 | `--width N` | `110` | Wrap width for text reports |
 | `--root DIR` | `/` | Inspect an alternate filesystem root (testing/debugging) |
 | `--no-commands` | off | Never execute optional helper commands |
@@ -542,6 +554,9 @@ always printed):
 | `modules` | Module provides/requires table |
 | `services` | systemd units with active/enabled state, descriptions and process counts |
 | `processes` | PID process tree with user, state, command line and systemd unit |
+| `openfiles` | Open file descriptors with fd, path, type, size, mountpoint, filesystem and device (`fd`, `fds` accepted) |
+| `virtualization` | VMs and containers with runtime, state, image/OS, resources, ports and summaries (`virt`, `vms`, `containers` accepted) |
+| `sockets` | TCP/UDP/raw/UNIX/netlink/packet sockets with state, endpoints, user and owner processes (`socket`, `netsockets` accepted) |
 | `aliases` | Alias and name index (omitted by `--no-aliases`) |
 
 Example:
@@ -606,22 +621,28 @@ Sections appear in this order:
    PV → VG → LV, filesystems, mounts, multi-device references, LUKS and swap
 4. **NETWORK FLOW** — root/virtual interfaces, master/slave and lower links,
    addresses, default routes, veth peers
-5. **TTY & SERIAL FLOW** — serial ports with UART details, virtual-console grid
+5. **NETWORK SOCKETS** — TCP/UDP/raw, UNIX, netlink and packet sockets with
+   state, endpoints, user and owning processes
+6. **TTY & SERIAL FLOW** — serial ports with UART details, virtual-console grid
    with active VT marked `*`, PTY slaves and process users
-6. **AUDIO FLOW** — ALSA cards → PCMs → PipeWire devices/nodes → JACK/PulseAudio
+7. **AUDIO FLOW** — ALSA cards → PCMs → PipeWire devices/nodes → JACK/PulseAudio
    streams and Bluetooth audio
-7. **FILESYSTEMS** and **MOUNTS** — every discovered filesystem instance and
+8. **FILESYSTEMS** and **MOUNTS** — every discovered filesystem instance and
    every mount namespace entry
-8. **DEVICE-MAPPER MAPPINGS** — kernel name, mapper name, type, size, slaves,
+9. **DEVICE-MAPPER MAPPINGS** — kernel name, mapper name, type, size, slaves,
    filesystem, targets
-9. **KERNEL MODULES: PROVIDES / REQUIRES** — size, refcount, driven devices and
-   dependencies
-10. **SYSTEMD SERVICES & UNITS** — units with state, description, process count
+10. **KERNEL MODULES: PROVIDES / REQUIRES** — size, refcount, driven devices and
+    dependencies
+11. **SYSTEMD SERVICES & UNITS** — units with state, description, process count
     and mount/dependency summary
-11. **PROCESS TREE** — indented PID parent → child tree with user, state,
+12. **PROCESS TREE** — indented PID parent → child tree with user, state,
     command line and owning systemd unit
-12. **ALIAS & NAME INDEX** — grouped `alias → target`
-13. **NOTES & WARNINGS**, then **sources**
+13. **OPEN FILE DESCRIPTORS** — per-process files with fd, path, type/size and
+    mount/filesystem/device dependencies
+14. **VIRTUAL MACHINES & CONTAINERS** — libvirt VMs and Docker/Podman/Incus/
+    LXD/LXC containers with runtime, state and image/OS/resource/port summary
+15. **ALIAS & NAME INDEX** — grouped `alias → target`
+16. **NOTES & WARNINGS**, then **sources**
 
 Colour uses 24-bit ANSI SGR and is only emitted when enabled/detected.
 
@@ -633,7 +654,7 @@ schema (`format_version` is `1`):
 ```json
 {
   "format_version": 1,
-  "generator": "wire 1.3.0",
+  "generator": "wire 1.4.0",
   "generated_at": "2026-12-23T13:58:52Z",
   "hostname": "host",
   "kernel": "7.4-amd64",
@@ -687,7 +708,7 @@ Node fields:
 |---|---|
 | `id` | Stable domain-prefixed identifier |
 | `kind` | Specific object kind (`disk`, `part`, `lv`, `fs`, `mount`, `netdev`, `alias`, …) |
-| `group` | Primary group (`hardware`, `boot`, `services`, `processes`, `storage`, `network`, `tty`, `filesystem`, `audio`, `modules`, `naming`) |
+| `group` | Primary group (`hardware`, `boot`, `services`, `processes`, `openfiles`, `virtualization`, `storage`, `network`, `sockets`, `tty`, `filesystem`, `audio`, `modules`, `naming`) |
 | `label`, `title`, `subtitle`, `status` | Display strings and state (`active`, `inactive`, `down`, `unbound`, `loaded`, `mounted`, `limited`, `available`, …) |
 | `rank` | Computed column rank from `layout.AssignRanks` |
 | `attrs` | Free-form string map; alias nodes carry `target` and `category`; many objects carry `dev`, `sysfs`, `module`, UUIDs, sizes, etc. |
@@ -816,7 +837,7 @@ wire --format git --git-dir /srv/wire-history --git-exclude processes,services
 ```
 
 - `LIST` is comma-separated subsystem names or aliases: `hardware`/`hw`,
-  `boot`/`bios`/`firmware`, `services`/`service`/`svc`/`units`/`systemd`,
+  `boot`/`bios`/`firmware`, `services`/`service`/`svc`/`units`/`systemd`, `sockets`/`sock`, `openfiles`/`fd`/`fds`,
   `processes`/`process`/`proc`/`procs`/`pids`, `storage`, `network`/`net`,
   `tty`, `filesystem`/`filesystems`/`fs`, `audio`,
   `modules`/`module`/`mods`, `naming`/`aliases`/`alias`. Unknown names are a
@@ -1166,10 +1187,22 @@ The web UI includes:
 - **Search (`/`):** multi-match dropdown over labels, IDs, titles, attributes
   and kinds; `↑`/`↓` move through results, `Enter` selects, `Esc` clears.
   Selecting a hidden object auto-enables its group.
-- **Group chips:** Hardware, Boot & BIOS, Services, Processes, Storage,
-  Network, TTY & Serial, Filesystems, Audio, Modules and Aliases; defaults
-  match the GUI (Modules/Services/Processes/Aliases off, Aliases hidden with
-  `--no-aliases`). Chips are suspended while isolation is active.
+- **View selector (Views button / `v`):** modal list of All plus every group
+  view (Storage, Network, TTY, Filesystems, Audio, Hardware, Modules, Aliases,
+  Boot & BIOS, Services, Processes, VMs & Containers, Sockets, Open Files) with
+  object counts and the current view marked. `↑`/`↓`/`j`/`k`/`PgUp`/`PgDn`/
+  `Home`/`End` move, `Enter` or click selects, `Esc`/`v` closes. Selecting a
+  view enables only that group (or all groups for All); chips remain available
+  to customize afterward.
+- **Group chips:** an **All** toggle plus Hardware, Boot & BIOS, Services,
+  Processes, Open Files, VMs & Containers, Storage, Network, Sockets, TTY &
+  Serial, Filesystems, Audio, Modules and Aliases; defaults match the GUI
+  (Services/Processes/VMs & Containers/Sockets/Open Files/Modules/Aliases off,
+  Aliases hidden with `--no-aliases`). The **All** toggle enables every
+  system/group when any is off and disables every system when all are on. Chips
+  are suspended while isolation is active. With Modules off, hidden-module
+  paths are bridged with a `via <module>` edge so visible hardware still links
+  to its logical device (e.g. USB → ALSA card).
 - **Flow lens:** **All**, **Data** and **Info** (alias) flows; shortcut `f`
   cycles them. **Linked** (`l`) keeps the selected object's full relevant
   closure visible even when its groups are off.
@@ -1180,6 +1213,17 @@ The web UI includes:
   then Linked.
 - **Inspector:** group/kind/status badges, node ID, all attributes and
   clickable **Upstream** and **Downstream** flow lists in the active lens.
+  Attribute rows whose values reference another object (parent PID/systemd
+  unit/device/path/mount/module/target, etc.) are clickable and jump to that
+  object; clickable upstream/downstream rows and clickable attribute values
+  work the same way as in the GUI/TUI.
+- **Field filters:** right-click any inspector attribute row to open a menu
+  with **Whitelist State = LISTEN** (show only objects whose field equals that
+  value) or **Blacklist State = LISTEN** (hide matching objects). **Filters**
+  in the header or `F` opens the filter editor: click a row/`w` to toggle
+  whitelist↔blacklist, click **×**/`d`/Del to remove, **Clear all**/`c` removes
+  every filter; `Esc`/`F` closes. Active filters also appear in the status
+  bar and compose with group chips, views, isolation and search.
   Buttons center the object, toggle Linked/isolation, or copy its ID.
 - **Report and export:** **Report** opens the rendered text report (limited by
   `--sections`/`--width`, aliases respecting `--no-aliases`); **Export**
@@ -1302,8 +1346,10 @@ added in that case.
 | `/boot/grub/grub.cfg` (and common GRUB paths), systemd-boot `loader/entries/*.conf` | Bootloader and menu entries (title, kernel, initrd, cmdline, default/current/recovery) |
 | `/sys/class/block`, `/sys/block/*` | Disks, partitions, DM/LVM/MD/loop/zram, `slaves/`, `holders/`, sizes, DM names/UUIDs, MD state, hardware paths |
 | `/sys/fs/bcachefs/*/dev-*` | bcachefs membership, member UUID/index, label, state, durability, data_allowed, bucket size, bucket count, recovery/reconcile state |
-| `/proc/self/mountinfo`, `/proc/swaps`, `/etc/fstab` | All mounts (block, virtual, overlay, FUSE, network), superblock options, propagation, swap, fstab annotations and pending entries |
+| `/proc/self/mountinfo`, `/proc/swaps`, `/etc/fstab`, `statfs` | All mounts (block, virtual, overlay, FUSE, network), superblock options, propagation, swap, fstab annotations and pending entries; mounted filesystems get live disk usage (`disk_size`/`disk_used`/`disk_available`/`disk_use_percent`) and inode usage (`inode_total`/`inode_used`/`inode_free`/`inode_use_percent`) attributes |
 | `/sys/class/net`, `/dev/disk/by-*`, `/run/udev/data` | Netdev attributes, udev filesystem labels/UUIDs/part UUIDs, serials/WWIDs, ID_PATH, altnames |
+| `/proc/net/{tcp,tcp6,udp,udp6,raw,raw6,unix,netlink,packet}`, `/proc/<pid>/fd/*` | Network sockets (`netsocket` nodes): endpoints, state, uid/user, inode, socket type/flags, owner PIDs; `/proc/<pid>/fd` symlinks map socket inodes to process nodes (`process -> socket` ownership edges) and systemd `.socket` units link to matching listening endpoints (`systemd-socket` edges) |
+| `/proc/<pid>/fd/*` (open files) | Open file descriptors (`fd:<pid>:<n>` nodes, kind `fd`): resolved target path, `(deleted)` marker, file type, size (stat), mode/mtime, mountpoint, filesystem, backing device; edges process → fd, mount/fs/device → fd; clickable rows in TUI detail pane, GUI/Web inspector for process/service/scope/container |
 | rtnetlink (`AF_NETLINK`, `NETLINK_ROUTE`) | Links, addresses and routes; falls back to `ip -j`, then sysfs only |
 | `/proc/net/*`, `/dev/pts`, `/sys/class/tty`, `/proc/asound` | TTY/serial attributes, PTY users, active VT, ALSA cards and PCM info |
 | `/sys/class/sound`, `pw-dump`, `pactl` | ALSA, PipeWire devices/nodes/ports/links, JACK ports, PulseAudio cards/sinks/sources/streams/defaults/volumes |
@@ -1312,13 +1358,18 @@ added in that case.
 | `/sys/bus/gpio/devices/gpiochip*`, `/sys/class/gpio` | GPIO chips and controls |
 | `/dev` recursive scan | Every character/block device node; uncovered char devices become nodes; symlinks become alias nodes; repetitive families are grouped with a device-list attribute |
 | `/proc/modules`, driver symlinks | Loaded modules, dependencies, devices/filesystems they provide to |
-| `/etc/systemd/system`, `/run/systemd/system`, `/usr/lib/systemd/system`, `/lib/systemd/system`, `systemctl` | Unit files (dependencies, descriptions, ExecStart, mount details, wants/requires dirs) plus runtime active/inactive/failed state, unit-file enabled state and service `MainPID`/`ControlGroup` |
+| `/etc/systemd/system`, `/run/systemd/system`, `/usr/lib/systemd/system`, `/lib/systemd/system`, `systemctl` | All unit types with repeated directives preserved: service Exec*/Type/Restart/User/Group, socket Listen*/Accept/options, timer OnCalendar/OnBootSec/OnUnitActiveSec/Persistent, path conditions/MakeDirectory, mount/automount/swap What/Where/Options/Priority, plus [Unit]/[Install] dependencies and Also/Alias/DefaultInstance. Runtime `systemctl list-units`, `list-unit-files` and `systemctl show` across all types add active/sub/load/enabled state, `MainPID`/`ControlGroup`, socket `Listen`/Accept/counters, timer next/last trigger, path/mount/swap properties, Result/exit status and Triggers/TriggeredBy; socket/timer/path → service edges use `kind=systemd-trigger` |
 | `/proc/<pid>/{status,comm,cmdline,cgroup}`, `/etc/passwd` | Process tree: PID/PPID, command name/line, executable, user, state, threads, RSS, cgroup paths and systemd unit ownership |
 | `ovs-vsctl show` | Open vSwitch bridge membership and internal ports when readable |
+| `virsh list --all` / `virsh dumpxml NAME` | libvirt VMs (`vm:libvirt:<name>`): state, UUID, domain type, OS/arch, vCPU/memory, disks, interfaces, graphics; linked to QEMU process, VM block disks and host netdevs |
+| `docker ps -a --no-trunc --format '{{json .}}'` | Docker containers (`container:docker:<name>`): ID, image, command, state/status, ports, mounts, networks, size |
+| `podman ps -a --format json` | Podman containers (`container:podman:<name>`): ID, image, command, state, ports, mounts, networks, pod |
+| `incus list --format json`, `lxc list --format json`, `lxc-ls -f` | Incus/LXD/LXC containers and Incus VMs: state, type, project, profiles, config, devices, IP addresses, process count/memory, PID; linked to container/QEMU processes |
 
 Collection order matters: modules → hardware → block → filesystems → DMI/BIOS
-and boot → network → TTY → audio → systemd units → process tree → `/dev` and
-extra sysfs classes → NVMe controller/namespace links → module links. Later
+and boot → network → TTY → audio → systemd units → process tree → VMs and
+containers → `/dev` and extra sysfs classes → NVMe controller/namespace links
+→ module links. Later
 collectors enrich nodes and add edges created earlier.
 
 ## Permissions and graceful degradation
@@ -1336,9 +1387,11 @@ is hidden:
 - If `NETLINK_ROUTE` is blocked (common in containers/sandboxes), WIRE tries
   `ip -j`; if `ip` is unavailable or `--no-commands` is set, sysfs still
   provides interfaces, hardware attachment and names, but not addresses/routes.
-- Missing optional helpers (`pw-dump`, `pactl`, `ovs-vsctl`, `systemctl`)
-  simply omit that subsystem; without `systemctl` service process links rely
-  on process cgroup paths and unit files only.
+- Missing optional helpers (`pw-dump`, `pactl`, `ovs-vsctl`, `systemctl`,
+  `virsh`, `docker`, `podman`, `incus`, `lxc`, `lxc-ls`) simply omit that
+  subsystem; without `systemctl` service process links rely on process cgroup
+  paths and unit files only. Container discovery requires the helper to be able
+  to reach its runtime/daemon and the user to have permission to list it.
 - Without PulseAudio/PipeWire-Pulse access, PipeWire data (if `pw-dump` works)
   still appears, and PulseAudio annotations are omitted.
 - Unreadable `/sys` or `/proc` entries are skipped; warnings are listed in text
@@ -1357,8 +1410,9 @@ is hidden:
 | `DISPLAY` | GUI | Locate the X11 server |
 | `BROWSER` | Web | Browser command for `wire --web` (colon-separated list allowed) |
 | `WIRE_NO_BROWSER=1` | Web | Do not launch a browser from `wire --web`; URL and password are still printed |
+| `WIRE_SYSLOG_PATH` | TUI/GUI/Web | Colon-separated alternate syslog file list for the `S` log scan (default common `/var/log` files) |
 | `WIRE_DEBUG=1` | GUI | Write backend/setup diagnostics to stderr with a `[wire gui]` prefix |
-| `WIRE_SNAPSHOT_GROUPS` | `gui --snapshot` | `all` or comma list of `hw,boot,services,processes,storage,net,tty,fs,audio,modules,aliases` (`svc`, `procs`/`pids` accepted) |
+| `WIRE_SNAPSHOT_GROUPS` | `gui --snapshot` | `all` or comma list of `hw,boot,services,processes,virt,storage,net,tty,fs,audio,modules,aliases` (`svc`, `procs`/`pids`, `vms`/`containers` accepted) |
 | `WIRE_SNAPSHOT_SELECT` | `gui --snapshot` | Node ID to select (also enables its group if needed) |
 | `WIRE_SNAPSHOT_FLOW` | `gui --snapshot` | `all`, `data` or `info` |
 | `WIRE_SNAPSHOT_ISOLATION` | `gui --snapshot` | Isolation slider stop: `off`, `related`, `direct`, `deps`, `only` (or `0`–`4`) |
@@ -1433,9 +1487,13 @@ on top of that base (the slider tooltip reports the resulting adaptive scale).
   routes become graph nodes (a router can have hundreds of routes).
 - A kernel driver that is built-in rather than a loaded module is shown on the
   device but does not become a module node.
-- Services come from readable unit files under `/etc`, `/run`, `/usr/lib` and
-  `/lib/systemd/system` (plus `systemctl` runtime/enabled state when available
-  on the live root). Template units are listed as templates. Running processes
+- Services cover every systemd unit type from readable unit files under `/etc`,
+  `/run`, `/usr/lib` and `/lib/systemd/system` (plus `systemctl` runtime/enabled
+  state and `systemctl show` properties across all types when available on the
+  live root). Template units are listed as templates; transient units come from
+  `systemctl list-units`/`show`. Socket/timer/path units link to their activated
+  service (`triggers`, `kind=systemd-trigger`) using `Unit=`/`Service=` or the
+  same base name. Running processes
   are collected from `/proc/<pid>` and linked to systemd services/scopes via
   the last unit-like cgroup component, `ControlGroup` prefix or service
   `MainPID`; when cgroup metadata is unavailable (for example under
@@ -1448,6 +1506,14 @@ on top of that base (the slider tooltip reports the resulting adaptive scale).
   while WIRE reads them are skipped; attributes such as RSS, threads, exe or
   cgroup may be absent for protected processes. Processes whose parent is not
   visible become roots in the process tree.
+- VMs and containers are collected only from the available optional helpers
+  (`virsh`, `docker`, `podman`, `incus`, `lxc`, `lxc-ls`) on the live root;
+  `--root` and `--no-commands` skip them. A runtime that is installed but not
+  running or not permitted records a warning and is omitted. Rootless container
+  stores for other users, remote-only daemons and Kubernetes pods are not
+  inspected. Process links rely on cgroup/PID metadata; VM disk links cover
+  host `/dev` devices (not arbitrary image files), and network links cover
+  host netdevs visible in the graph.
 - DMI/SMBIOS fields are only as complete as `dmidecode`/sysfs allows. Without
   sudo/root the BIOS/system/board/chassis nodes are `limited` (vendor, product,
   version, date and chassis type are still shown where readable). SMBIOS

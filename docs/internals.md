@@ -68,12 +68,15 @@ Package `wire/internal/model` (`model.go`).
 
 ### Constants
 
-- `Version = "1.3.0"` (var; overridden at build time by `-ldflags -X wire/internal/model.Version=<version>`) — binary/report generator version.
+- `Version = "1.4.0"` (var; overridden at build time by `-ldflags -X wire/internal/model.Version=<version>`) — binary/report generator version.
 - `FormatVersion = 1` — JSON schema version.
-- Groups: `hardware`, `boot`, `services`, `processes`, `storage`, `network`,
-  `tty`, `filesystem`, `audio`, `modules`, `naming`; canonical order in
-  `GroupOrder`, display names in `GroupTitles` (`Boot & BIOS` for `boot`,
-  `Services` for `services`, `Processes` for `processes`).
+- Groups: `hardware`, `boot`, `services`, `processes`, `openfiles`,
+  `virtualization`, `storage`, `network`, `sockets`, `tty`, `filesystem`,
+  `audio`, `modules`, `naming`;
+  canonical order in `GroupOrder`, display names in `GroupTitles` (`Boot &
+  BIOS` for `boot`, `Services` for `services`, `Processes` for `processes`,
+  `VMs & Containers` for `virtualization`, `Sockets` for `sockets`, `Open Files`
+  for `openfiles`).
 - Edge classes: `ClassData = "data"`, `ClassInfo = "info"`.
 - Flow lenses: `FlowAll = "all"`, `FlowData = "data"`, `FlowInfo = "info"`.
 
@@ -388,7 +391,13 @@ right distinct nodes.
    via source path/major:minor), creates filesystem nodes from mountinfo when
    no udev label exists, links `fs → mount` (`mounted at`) and
    `parent mount → mount` (`submount`), and records options, propagation,
-   root, shared/master, fs ID and fstab annotations.
+   root, shared/master, fs ID and fstab annotations. `addMountUsage` runs rooted
+   `syscall.Statfs` on each mountpoint and adds `disk_size`, `disk_used`,
+   `disk_available`, `disk_use_percent` (used / (used + available), like df)
+   plus `inode_total`, `inode_used`, `inode_free`, `inode_use_percent` when the
+   filesystem reports inodes; the compact usage summary is appended to the
+   mount subtitle and displayed in the text MOUNTS table (`disk XX% (used/size)`
+   and `inode XX% (used/total)`).
 4. `collectSwaps` reads `/proc/swaps`, creates `swap:` nodes linked from their
    backing block node (`swap area`).
 5. `collectFstab` parses `/etc/fstab`, annotates matching mounts/filesystems
@@ -524,27 +533,74 @@ increasing precedence (so `/etc` overrides `/run`, which overrides `/usr/lib`).
 Recognized suffixes map to node kinds in group `services`: `.service`, `.socket`,
 `.timer`, `.target`, `.mount` (`mount-unit`), `.automount`, `.swap`
 (`swap-unit`), `.path` (`path-unit`), `.slice`, `.scope`, `.device`
-(`device-unit`). A small INI reader handles `[Unit]` (Description, Requires,
-Requisite, Wants, BindsTo, PartOf, After, Before), `[Install]` (WantedBy,
-RequiredBy), `[Service]` (ExecStart), `[Mount]` (What/Where/Type) and
-`[Socket]` (Listen*).
+(`device-unit`).
 
-On the live root when commands are enabled it also runs `systemctl list-units
---all --plain --no-legend --no-pager` and `systemctl list-unit-files --no-legend
---no-pager` to enrich `load_state`/`active_state`/`sub_state`/`unit_file_state`
-and descriptions (runtime-only units such as mounts/scopes are added as nodes).
-`systemctl show '*.service' --property=Id,MainPID,ControlGroup --no-pager` is
-parsed by `parseSystemctlShowServices`, adding `main_pid` and `control_group`
-attributes used by the process collector.
+The INI reader has two forms: `parseSystemdUnitFileAll` keeps repeated
+directives (multiple `ListenStream=`, `OnCalendar=`, `ExecStart=`, `Path*=`,
+`Requires=` lines) and `parseSystemdUnitFile` collapses to the last value for
+backward compatibility. The collector parses:
+
+- **`[Unit]`** — Description, Requires, Requisite, Wants, BindsTo, PartOf,
+  After, Before, OnFailure, OnSuccess, Upholds, Conflicts, JoinsNamespaceOf,
+  RequiresMountsFor, Documentation, StopWhenUnneeded.
+- **`[Install]`** — WantedBy, RequiredBy, Also, Alias, DefaultInstance.
+- **`[Service]`** — ExecStart (all occurrences joined), ExecStartPre/Post,
+  ExecStop, ExecReload, Type, Restart, User, Group, WorkingDirectory,
+  Environment, RemainAfterExit, RuntimeMaxSec, WatchdogSec.
+- **`[Socket]`** — all Listen* kinds (stream/datagram/sequential/FIFO/special/
+  message-queue/netlink/USB), Accept, BindIPv6Only, Backlog, SocketMode,
+  DirectoryMode, ReusePort, FreeBind, Transparent, Broadcast, PassCredentials,
+  PassSecurity, MaxConnections, MaxConnectionsPerSource, KeepAlive, NoDelay,
+  DeferAcceptSec, ReceiveBuffer, SendBuffer, IPTOS, IPTTL, PipeSize, Mark,
+  FileDescriptorName, Service/Unit.
+- **`[Timer]`** — every OnCalendar (repeated), OnActiveSec, OnBootSec,
+  OnStartupSec, OnUnitActiveSec, OnUnitInactiveSec, AccuracySec,
+  RandomizedDelaySec, Persistent, WakeSystem, RemainAfterElapse, Unit.
+- **`[Path]`** — PathExists, PathExistsGlob, PathChanged, PathModified,
+  PathDirectoryNotEmpty, DirectoryNotEmpty (formatted as `path_conditions`),
+  MakeDirectory, DirectoryMode, Unit.
+- **`[Mount]`/`[Automount]`/`[Swap]`** — What/Where/Type/Options, sloppy/lazy/
+  force unmount, timeout/directory modes, swap priority/options, automount
+  Where/TimeoutIdleSec.
+- **Activation targets** — socket/timer/path units resolve their target from
+  `Unit=` (or socket `Service=`), otherwise the same basename as `.service`.
+  Explicit targets are created as placeholder unit nodes when needed;
+  `trigger → target` edges use label `triggers`, `class=data`,
+  `kind=systemd-trigger`.
+
+On the live root with commands enabled it runs `systemctl list-units --all
+--plain --no-legend --no-pager` and `systemctl list-unit-files --no-legend
+--no-pager` to add runtime-only units and enrich
+`load_state`/`active_state`/`sub_state`/`unit_file_state` and descriptions.
+It then runs `systemctl show` with patterns for all eleven unit types and
+properties (`MainPID`, `ControlGroup`, `Listen`, `Triggers`, `TriggeredBy`,
+`Result`, `ExecMainStatus`, service Type/Restart/User/Group/WorkingDirectory,
+socket Accept/counters, timer NextElapseUSecRealtime/LastTriggerUSec/Persistent,
+mount Where/What/Options, Following, Unit, ...). `parseSystemctlShowUnits`
+parses blank-line-separated `Key=Value` records preserving repeated keys (such
+as `Listen=`); `parseSystemctlShowServices` remains as a compatibility wrapper
+for the old service-only `MainPID`/`ControlGroup` summary. Runtime properties
+fill node attrs (`n_accepted`, `n_connections`, `n_refused`, `next_elapse`,
+`last_trigger`, `result`, `exit_status`, `listen`, `where`, `what`, ...) and
+`Triggers`/`TriggeredBy` add missing trigger edges and `triggers`/`triggered_by`
+attributes. If the all-type show query fails, the collector falls back to the
+legacy `systemctl show '*.service'` query.
+
 `*.wants` and `*.requires` directories add dependency edges alongside the
 explicit `Requires`/`Wants`/`BindsTo`/`PartOf`/`WantedBy`/`RequiredBy` lists.
 Edges are `dependency → unit` data edges (`kind=systemd-dep`, labels `requires`,
-`requisite`, `wants`, `binds to`, `part of`). `.mount` units are linked to the
-matching WIRE mount node by `parseSystemdMountPath` (`boot.mount` → `/boot`,
+`requisite`, `wants`, `binds to`, `part of`) plus `systemd-trigger` edges from
+sockets/timers/paths to their activated service. `.mount` units are linked to
+the matching WIRE mount node by `parseSystemdMountPath` (`boot.mount` → `/boot`,
 `-.mount` → `/`, `\x2d` escapes decoded) with `unit --mounts--> mount`
 (`kind=systemd-mount`). Referenced dependencies without a unit file are created
 as minimal unit nodes so edges remain valid. Node status is `active` for
 active/activating/reloading, `degraded` for failed, otherwise `inactive`.
+
+The text Services section (`textServices`) shows every unit with active/enabled
+state, description, and type-specific summaries (listen addresses, timer
+calendar/next elapse, path conditions, mount/swap What/Where, activated target,
+trigger sources, non-success results and process counts).
 
 ### Process tree (`processes.go`)
 
@@ -578,6 +634,201 @@ process-tree edges rather than duplicate service edges. Units with owned
 processes receive `process_count`. Collection is root-aware (`/proc` paths and
 `/etc/passwd` go through the rooted helpers), so tests use a temporary root.
 Processes that vanish or are unreadable are skipped.
+
+### Hidden-module bridges (`internal/modbridge`)
+
+`modbridge.Build` finds non-module → module(s) → non-module paths along
+`module-provides` data edges in the current orientation; `Active(g, visible)`
+returns synthetic `model.Edge{Kind:"module-bridge", Class:"data",
+Label:"via <module>"}` edges when both endpoints are visible and every
+intermediate module node is hidden. GUI (`displayEdges`/`displayFlowNeighbors`,
+used by canvas drawing, selected-neighbour highlighting and inspector
+Upstream/Downstream lists) and Web (`buildModuleBridges`/`activeBridgeEdges`,
+used by layout adjacency, visible edges and inspector neighbour lists) enable
+bridges only when the Modules group is off with isolation Off and Linked off.
+Enabling Modules restores the explicit hardware → module → logical chain.
+
+### Field filters (`internal/filter`)
+
+`internal/filter` defines `Filter{Field, Display, Value, Whitelist}` and shared
+matching: `Value(n, field)` reads pseudo-fields (`kind`, `group`, `status`,
+`label`, `id`, `title`, `subtitle`) or `attr:<key>` attributes; `Match` compares
+trimmed values case-insensitively; `Allowed` requires every whitelist filter to
+match and rejects matching blacklist filters (missing fields fail whitelist but
+survive blacklist). `AllowedSet(g, filters)` is the node-ID mask used by GUI
+layout (`layout.ComputeFilteredSpacingWithFilter` extraAllow), `Signature`
+participates in GUI `layoutKey`, and `Add`/`Remove`/`ToggleMode` provide editor
+operations.
+
+- **TUI:** right-click detail attribute hits (`detailLink.filter`) opens the
+  whitelist/blacklist/editor/clear menu (`mode="filter"`, `updateFilterMenu`),
+  right-click list rows opens a field chooser over pseudo-fields + attrs;
+  `nodeAllowed` and the isolation/linked branch in `rebuildList` apply
+  `filter.Allowed`; `F` opens `mode="filters"` editor (`updateFilterEditor`,
+  `filterEditorLines`: toggle `w`/space, remove `d`/Del, clear `c`, Esc close);
+  context line shows `filters: N`.
+- **GUI:** `inspItem` carries `filterField/Display/Value`; attribute hit
+  regions expose them for `handleRightClick` → `openFilterMenu`/`drawFilterMenu`
+  (`actFilterMenuSelect` whitelist/blacklist/editor/clear); `filters` is applied
+  in `rebuildLayout` via `filter.AllowedSet`, `layoutKey` includes its
+  signature; header **Filters (N)** button and `F` open `drawFilterEditor`
+  (`actFilterToggle`/`actFilterRemove`/`actFilterClear`/`actFilterEditorClose`).
+- **Web:** `state.filters` is applied at the end of `computeVisible` via
+  `applyFilters`; attribute table `contextmenu` opens `#filter-menu`
+  (`openFilterMenu`: Whitelist/Blacklist/editor/clear); `#filter-modal` editor
+  renders `#filter-list` with mode badges, toggle/remove/clear controls;
+  header `#btn-filters` / `F` open it, status bar shows `Filters: N`.
+
+### Clickable attribute references (`internal/refs`)
+
+`refs.ResolveAttr(g, n, key, value)` resolves a single attribute value to a
+referenced graph node: direct IDs, process parent/child PID fields
+(`ppid`/`parent_pid`/`pid`/`main_pid` → `proc:<pid>`), systemd unit references
+(`systemd_unit`/`activates`/triggers/service/unit → `unit:<name>`), module/driver
+names, network peer/netns, VG names, exact device/path/sysfs/mountpoint/where/
+what/fragment/backing/uuid fields, and unique exact node label matches. Literal
+multi-value/comma/newline attributes return nil, keeping non-reference values
+plain text. TUI detail rows, GUI inspector attribute items and Web attr-table
+rows use it to make attribute rows clickable (`actJump`/selected-node links);
+the GUI/Web/TUI neighbor/upstream/downstream rows already use the same jump
+behavior. Tests live in `internal/refs/refs_test.go` plus the TUI/GUI reference
+click tests.
+
+### Open file descriptors (`fds.go` + `internal/fds`)
+
+`collectOpenFiles` runs after `collectSockets` and scans `/proc/<pid>/fd` for
+every process node. It skips pseudo descriptors (`pipe:[`, `socket:[`,
+`anon_inode`, `memfd:`, `eventfd:`, `signalfd:`, `timerfd:`, `pidfd:`, inotify)
+and non-absolute targets, and caps at 64 FDs per process. Each remaining FD
+becomes `fd:<pid>:<n>` (`kind=fd`, group `openfiles`, status `open`):
+
+- **Attrs:** `fd`, `pid`, `path` (with trailing ` (deleted)` split into
+  `deleted=yes`), `type` (regular file/directory/fifo/block device/char
+  device/socket), `size` via rooted `os.Stat` of the target (block sizes fall
+  back to the linked block node), `mode`, `modified`, `mountpoint`,
+  `filesystem`, `device`, and `device_node` major:minor for device inodes.
+- **Dependency resolution:** the longest matching mount node for the path is
+  found; mounting edges to its upstream `fs` and then BFS upstream data edges
+  to the first storage node produce the filesystem/backing device attributes.
+  `/dev/...` FDs also resolve directly to block/hardware/tty nodes by `dev`.
+- **Edges:** `process -> fd` (`process-fd`, label `holds open`),
+  `mount -> fd` (`fd-mount`, `hosts open file`), `fs -> fd` (`fd-fs`),
+  `device -> fd` (`fd-device`). The process gets `open_fd_count`.
+- `internal/fds.ForNode` returns FD nodes for a process or for the processes
+  linked to a `service`/`scope`/`container` (recursing `process-tree`), sorted
+  by pid/path/fd. TUI detail lines, GUI inspector items and Web inspector
+  sections render these rows; clicking a row selects the FD node so the normal
+  upstream/downstream walk explores mount → filesystem → device. The text
+  report adds an `openfiles` section (`textOpenFiles`).
+
+### Network sockets (`sockets.go`)
+
+`collectSockets` runs after `collectProcesses` and parses
+`/proc/net/{tcp,tcp6,udp,udp6,raw,raw6,unix,netlink,packet}` into
+`kind=netsocket` nodes in group `sockets` (`sock:<proto>:<inode>` IDs):
+
+- **INET rows:** `/proc/net` local/remote hex addresses are decoded (IPv4
+  byte-reversed, IPv6 per 32-bit word), ports/states mapped, uid resolved via
+  `/etc/passwd`; attrs include `protocol`, `family`, `state`, `inode`,
+  `local_address`/`local_port`, `remote_address`/`remote_port`, `uid`/`user`.
+  UDP state `07` is `UNCONN`; TCP state `0A` is `LISTEN` and `06` is
+  `TIME_WAIT`, etc. Labels show `tcp 127.0.0.1:8080` or `... → remote`.
+- **UNIX:** parses flags/type/state/inode/path (including `@abstract`), attrs
+  `socket_type` (stream/dgram/raw/rdm/seqpacket), `socket_flags`, `path`;
+  `SO_ACCEPTCON` (flag `0x10000`) sets `LISTEN`, state `03` `CONNECTED`, else
+  `UNCONN`.
+- **Netlink/packet:** protocol number, PID/groups, packet type/proto/ifindex,
+  UID and inode.
+- **Ownership:** scans `/proc/<pid>/fd` symlinks (`socket:[inode]`) into
+  inode → sorted PIDs, adds `process --owns socket--> socket`
+  (`kind=process-socket`) edges, `owner_pids`/`owner_processes` and
+  `process_count`, and copies uid/user from the first owner when missing.
+- **Systemd socket units:** matches `listen_stream/listen_datagram/
+  listen_sequential/listen` endpoint or UNIX path to socket nodes and adds
+  `.socket` unit → socket `listens on` edges (`kind=systemd-socket`).
+
+The text report has a `sockets` section (`textSockets`, aliases `socket`/
+`netsockets`) listing protocol/endpoint, state, user and owner details.
+
+### VMs and containers (`virtualization.go`)
+
+`collectVirtualization` runs after `collectProcesses` and before
+`collectDevAndSysfs`, so VM/container links can reference existing process,
+storage and network nodes. All helpers are optional and run only on the live
+root without `--no-commands`:
+
+- **libvirt (`virsh`):** `virsh list --all` is parsed into domain
+  name/id/state (`parseVirshList` skips rule and header lines and keeps
+  shut-off domains); `virsh dumpxml NAME` is unmarshalled into
+  `libvirtDomainXML` for UUID, domain type, OS type/arch, vCPUs, memory,
+  title/description, disks, interfaces and graphics. Nodes are
+  `vm:libvirt:<name>` (`kind=vm`, group `virtualization`, attrs include
+  `runtime`, `state`/`status`, `uuid`, `domain_type`, `os_type`, `arch`,
+  `vcpus`, `memory`, `disks`, `interfaces`). Links: QEMU process →
+  VM (`runs`, `kind=vm-process`, matching `-name guest=<name>` or
+  `-name <name>`), host block → VM (`VM disk`, `kind=vm-disk` for `/dev/...`
+  sources), host netdev → VM (`VM interface`, `kind=vm-net` for target/bridge
+  netdevs).
+- **Docker:** `docker ps -a --no-trunc --format '{{json .}}'` is decoded as
+  newline-delimited JSON objects; nodes are `container:docker:<name>` with
+  `runtime=docker`, `container_id`, `image`, `command`, `state`/`status`,
+  `ports`, `mounts`, `networks`, `size`, `created`.
+- **Podman:** `podman ps -a --format json` (falling back to per-line
+  `{{json .}}`) yields `container:podman:<name>` with the same common attrs
+  plus `pod`/`pod_name`, `mounts` and formatted port mappings.
+- **Incus/LXD/LXC:** `incus list --format json` and `lxc list --format json`
+  (also `--format=json`) are decoded generically; `type=virtual-machine` uses
+  `kind=vm`, containers use `kind=container`, IDs are
+  `<kind>:<runtime>:<name>` for `incus`/`lxd`. Attrs capture state,
+  architecture, project, location, profiles, ephemeral/created, selected
+  config (`image.os`, `image.release`, `volatile.base_image`, limits/security),
+  devices summary, state PID/processes/memory and IPv4/IPv6 addresses. Legacy
+  `lxc-ls -f` adds `container:lxc:<name>` nodes (skipping names already added by
+  LXD/Incus) with autostart/groups/IPs/unprivileged. Container PID/process
+  cgroups (`.payload.<name>`, PID attr) link container → process
+  (`runs`, `kind=container-process`); Incus VM PID links QEMU process → VM
+  (`kind=vm-process`).
+- **Shared links:** Docker/Podman process matching searches process `cgroup`
+  and `systemd_unit` for the full container ID, falling back to the 12-char
+  short ID; `addContainerProcessEdges` links only root processes of the
+  container and sets `process_count`. Container networks matching host netdevs
+  (including Docker `bridge`→`docker0` and Podman `podman`→`podman0`) add
+  netdev → container (`container network`, `kind=container-net`). Command
+  failures are recorded as warnings for available helpers; malformed JSON/XML
+  is warned and skipped.
+
+### Journal and syslog pager (`internal/logs` + front-ends)
+
+`internal/logs` provides the shared log viewer used by TUI, GUI and web:
+
+- `IsTarget(n)` is true only for Services-group nodes with kind `service` or
+  `socket`; `UnitName(n)` reads `attrs["unit"]` (falling back to `unit:` ID
+  label).
+- `Journal(n)` runs `journalctl --no-pager --unit <unit> --lines 500` with
+  `SYSTEMD_PAGER=cat`, `PAGER=cat`, `LC_ALL=C`, a 6-second timeout, combined
+  stdout/stderr, and a helpful message if journalctl is missing/timeout/empty.
+- `Syslog(n)` reads `WIRE_SYSLOG_PATH` (colon-separated) or
+  `DefaultSyslogPaths` (`/var/log/syslog`, `messages`, `system.log`,
+  `daemon.log`, `auth.log`, `user.log`), tails at most 16 MiB per file,
+  matches case-insensitively with `SyslogTerms` (full unit, type-stripped base,
+  template base/instance, ExecStart executable basename, skipping generic
+  shells/interpreters), keeps the latest 500 matching lines and renders
+  per-file `== path ==` sections.
+- **TUI:** `J`/`S` (`J`/`shift+j`, `S`/`shift+s`) call `openLog("journal" |
+  "syslog")`, setting `mode="logs"` and `logView`/`logLines`; right pane
+  `logsDetailLines` renders header/subtitle/wrapped lines with scroll footer.
+  `updateLogs` handles ↑↓/j/k, PgUp/PgDn, Home/End, J/S switch, Esc/q close;
+  mouse wheel over the right pane calls `scrollLog`.
+- **GUI:** `openLog` fills `logOpen`/`logKind`/`logView`; `drawLog` renders a
+  modal pager with `extraMonoLines` and a scrollbar; `handleLogKey` mirrors the
+  TUI keys/wheel, `actLogClose` backdrop/card close, and the normal keyboard
+  handler routes uppercase `J`/`S` (plus `shift+j`/`shift+s`). The inspector
+  tooltip/help mentions the shortcuts.
+- **Web:** authenticated `GET /api/logs?kind=journal|syslog&id=<node>` validates
+  the node is a service/socket and returns `{kind,id,title,subtitle,content}`;
+  the client adds inspector **Journal (J)**/**Syslog (S)** buttons, a
+  `#log-modal` pager overlay with Copy/Close, native scroll plus PgUp/PgDn/
+  Home/End/arrow scrolling, Esc close, and uppercase `J`/`S` shortcuts.
 
 ### `/dev` and extra sysfs classes (`devscan.go`)
 
@@ -696,13 +947,16 @@ existing base-gap expectations are unchanged.
 
 - `Text(g, TextOptions)` — sections controlled by `Sections` (empty = all; see
   `--sections`), including `services` (`textServices`: systemd units with
-  active/unit-file state, descriptions and process counts) and `processes`
-  (`textProcesses`: indented PID tree with user/state/command/unit):
+  active/unit-file state, descriptions and process counts), `processes`
+  (`textProcesses`: indented PID tree with user/state/command/unit) and
+  `virtualization` (`textVirtualization`: VMs/containers with runtime/state and
+  image/resource/port summary; aliases `virt`, `vms`, `containers`):
   header/legend/summary; BOOT & FIRMWARE (`textBoot`: firmware/mode, EFI entries,
   bootloaders + menu entries, kernels, DMI identity, limited notice); STORAGE
   FLOW; NETWORK FLOW; TTY & SERIAL FLOW; AUDIO FLOW; FILESYSTEMS; MOUNTS;
   DEVICE-MAPPER MAPPINGS; KERNEL MODULES; SYSTEMD SERVICES & UNITS; PROCESS
-  TREE; ALIAS & NAME INDEX; NOTES & WARNINGS; sources.
+  TREE; VIRTUAL MACHINES & CONTAINERS; ALIAS & NAME INDEX; NOTES & WARNINGS;
+  sources.
 - (`Text` header/legend/summary order follows `GroupOrder`; process nodes use
   the lime group colour and `❯` glyph.)
 - Tree sections use `textTree` with `visited` de-duplication, depth handling,
@@ -1021,7 +1275,11 @@ Package `wire/internal/gui`.
   `diffOpen`, `diffReport`, `diffScroll`, `diffVisible`, `diffMaxScroll`,
   `diffLines`, `diffWidth` (`diff.go`); extra command data viewer state `extras`, `extrasOpen`,
   `extrasSel`, `extrasFormat`, `extrasScroll`, `extrasListOffset`,
-  `extrasLayoutKey`, `extrasLines`, `extrasVisible` (`extras.go`);
+  `extrasLayoutKey`, `extrasLines`, `extrasVisible` (`extras.go`); view
+  selector `viewMenuOpen`/`viewMenuSel`/`viewMenuOffset` (`views.go`:
+  `openViewMenu`, `viewChoices`, `activeViewID`, `selectView`, `drawViewMenu`,
+  header **Views** button / `v` key, arrow/Pg/Home/End/Enter/Esc handling and
+  `actViewOpen`/`actViewClose`/`actViewSelect` hits);
 - `groups map[string]bool`; `flow`; `isolation` (slider stop `isolationOff=0`
   .. `isolationOnly=4`), `isolationLast` (last non-off stop restored by `i`,
   default `isolationDirect`), `flipModules` (driver priority, initialized from
@@ -1452,11 +1710,12 @@ the subsystem zoom selector and `internal/gitstore` for history input.
   flip/history but keeping tab/aliases/flow), Esc closes. `refresh` reloads the
   current git commit in git mode.
 - Tabs (`tabs` slice): All, Storage, Net, TTY, Filesystems, Audio, HW, Modules,
-  Aliases, Boot, Services, Procs. Each entry has an explicit digit `key`:
-  `1`–`9` map to the first nine, `0` to Boot (kept at index 9 for settings
-  compatibility), and Services (index 10) plus Procs (index 11) have empty keys
-  so they are reached via `Tab`/`Shift+Tab` or by clicking their tabs. Appending
-  Procs keeps existing saved tab indices stable.
+  Aliases, Boot, Services, Procs, Virt, Sockets. Each entry has an explicit digit
+  `key`: `1`–`9` map to the first nine, `0` to Boot (kept at index 9 for
+  settings compatibility), and Services (index 10), Procs (index 11), Virt
+  (index 12) and Sockets (index 13) have empty keys so they are reached via `Tab`/`Shift+Tab`, the `v` view
+  menu, or by clicking their tabs. Appending keeps existing saved tab indices
+  stable.
   `nodeAllowed(n, subMatch)` applies tab group, alias visibility
   (`showAliases`) and query match; when a subsystem zoom is active (`subMatch`
   non-nil) it ignores the tab and alias toggle but still applies `query`.
@@ -1504,8 +1763,17 @@ the subsystem zoom selector and `internal/gitstore` for history input.
   rebuilds and restores tab/alias state on clear so the selected object stays
   visible. TUI view tabs and alias toggles are suspended while zoomed; search
   narrows within the branch.
+- **View menu (`v`):** `openViewMenu` sets `mode="views"` with `viewCursor` on
+  the active tab (blocked by Linked/Isolate and subsystem zoom like tabs and
+  digits). The right pane renders `viewLines` (all views with digit key,
+  object count, active dot and scroll footer; the left list stays visible);
+  `updateViews` handles ↑↓/j/k, PgUp/PgDn, Home/End, Enter/return/space,
+  direct digit selection, and Esc/q/v close. `switchTab` is shared with the
+  tabs, digit shortcuts and view-menu rows and switches the view, enabling
+  aliases on the Aliases tab and closing the menu. Mouse clicks/wheel work on
+  view-menu rows and tabs.
 - `Update` dispatches `WindowSizeMsg`, `KeyMsg` and `MouseMsg`; `ctrl+c` always
-  quits; help/choose/search/sys modes have dedicated update functions
+  quits; help/choose/search/sys/views modes have dedicated update functions
   (`updateHelp` scrolls wrapped help with ↑↓/j/k/PgUp/PgDn/Home/End and closes
   on any other key; `updateSearch` supports ↑↓/Home/End/PgUp/PgDn through
   filtered results and Enter selects the highlighted match); otherwise
@@ -1515,14 +1783,16 @@ the subsystem zoom selector and `internal/gitstore` for history input.
   clicks (`tabAtX`/`clickTab`), object-row clicks (`clickListRow`), 3-row wheel
   selection (`moveListBy`), detail wheel scrolling (`scrollDetailBy`), chooser
   row click/wheel, subsystem row click/twisty/wheel (`clickSysRow`,
-  `moveSysRow`) and help click-to-close.
+  `moveSysRow`), view-menu row click/wheel (`clickViewRow`) and help
+  click-to-close.
 - Normal keys: selection movement (up/down/j/k/Home/End), PgUp/PgDn page the
   object list (`pageList`), detail scrolling on Shift/Ctrl+Up/Down and
   Ctrl+PgUp/PgDn (`scrollDetail`; also handled in search mode and paging in the
   chooser), Tab/Shift+Tab cycle tabs, digits jump tabs (blocked by focus modes
   and subsystem zoom), `/` search (blocked by Linked/isolation), `Esc` (clear
   query → turn isolation off → clear subsystem zoom → exit Linked), `f` flow,
-  `m` driver priority, `s` subsystem tree, `l` Linked, `i` toggle isolation
+  `m` driver priority, `s` subsystem tree, `v` view menu, `l` Linked,
+  `i` toggle isolation
   Off ↔ last stop, `I`/`shift+i` cycle stops Related → Direct → Dependencies →
   Only, `a` aliases (blocked by focus modes and subsystem zoom), `u`/`d`
   neighbour chooser, `Backspace` history, `r` refresh, `e` full export, `E`

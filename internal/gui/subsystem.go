@@ -207,7 +207,7 @@ func (u *UI) firstMatchingNode(match func(*model.Node) bool) string {
 	if match == nil || u.g == nil {
 		return ""
 	}
-	order := []string{model.GroupStorage, model.GroupFilesystem, model.GroupNetwork, model.GroupTTY, model.GroupAudio, model.GroupHardware, model.GroupBoot, model.GroupModules, model.GroupNaming}
+	order := []string{model.GroupStorage, model.GroupFilesystem, model.GroupNetwork, model.GroupSockets, model.GroupTTY, model.GroupAudio, model.GroupHardware, model.GroupBoot, model.GroupVirtualization, model.GroupOpenFiles, model.GroupModules, model.GroupNaming}
 	for _, grp := range order {
 		for _, n := range u.g.Nodes {
 			if n.Group == grp && match(n) {

@@ -74,7 +74,8 @@ COMMON FLAGS
   --color MODE            auto | always | never             (default auto)
   --no-aliases            hide alias index and alias lines in text reports
   --sections LIST         comma-separated text sections: boot,storage,network,
-                          tty,audio,filesystems,dm,modules,services,processes,aliases
+                          tty,audio,filesystems,dm,modules,services,processes,
+                          virtualization,sockets,openfiles,aliases
   --width N               wrap width for text reports (default 110)
   --root DIR              inspect an alternate filesystem root (testing)
   --no-commands           do not run optional helpers (pw-dump, pactl, ip, ...)
@@ -130,12 +131,30 @@ TUI / GUI
   Subsystem zoom: SYS button or 's' opens the /sys-modeled tree (/sys/bus,
   /sys/class, /sys/block, /sys/fs, /sys/firmware, /sys/module, /dev); arrow
   keys move/expand, Enter zooms the canvas into a branch, Esc or the pill exits.
-  Services: the Svc chip / TUI Services tab (Tab) shows systemd units with
-  dependencies and mount-unit links (off by default; --sections services in
-  text reports).
+  Services: the Svc chip / TUI Services tab (Tab) shows all systemd unit types
+  (services, sockets, timers, targets, mounts, automounts, swaps, paths, slices,
+  scopes, devices) with dependencies, triggers/activation links, mount-unit
+  links and type-specific details (socket Listen/Accept options, timer
+  calendars/elapsed, path conditions, runtime result/listen/state, process
+  counts; off by default; --sections services in text reports).
   Processes: the Procs chip / TUI Procs tab (Tab) shows running processes from
   /proc as a PID parent -> child tree, with systemd service -> process links
   (off by default; --sections processes in text reports).
+  Sockets: the Sock chip / TUI Sockets tab (Tab or v menu) shows TCP/UDP/raw/
+  unix/netlink/packet sockets from /proc/net plus /proc/<pid>/fd ownership
+  links to processes and systemd .socket unit activation links (off by default;
+  --sections sockets in text reports).
+  Open files: process, service, scope and container inspectors list their open
+  file descriptors (regular files, directories, devices) with fd number, path,
+  size, type and mount/filesystem/backing-device dependencies. Click a row in
+  the GUI/Web info pane or TUI detail pane to select the FD node and explore
+  its upstream mount → filesystem → device chain (FDs chip or TUI FDs tab;
+  off by default; --sections openfiles in text reports).
+  Virtualization: the Virt chip / TUI Virt tab (Tab or v menu) shows libvirt VMs
+  and Docker, Podman, Incus, LXD/LXC containers with state, image/OS, resources,
+  disks, interfaces, process links and host storage/network connections (off by
+  default; --sections virtualization in text reports; uses optional helpers
+  virsh, docker, podman, incus, lxc, lxc-ls, disabled by --no-commands).
   Search: multiple GUI matches open a results dropdown (arrows/wheel/Enter or
   click); TUI arrows move through filtered results. Right-click an object card
   for Select/Center/Walk/Isolate/Linked/Export view. GUI/TUI Export view (Shift+E
@@ -144,10 +163,20 @@ TUI / GUI
   window size plus TUI tab, alias visibility, flow lens and driver priority are
   saved on exit and restored next launch (--no-settings disables,
   --reset-settings starts fresh; snapshots skip).
+  View selector: TUI v menu, GUI Views header button (v) and Web Views button
+  (v) list every view/group with object counts; selecting one sets the group
+  filters to that single view (or All), while group chips can still customize.
+  Field filters: right-click an inspector attribute (or a TUI list row) to
+  whitelist (show only field = value) or blacklist (hide field = value); F and
+  the Filters button open the editor to toggle/remove/clear filters.
   TUI: the same flow walk with u/d/f, l linked selector, i isolation toggle,
   I isolation stops (Related/Direct/Deps/Only), / search, m live driver
   priority, s subsystem zoom tree, h git commit picker, mouse clicks/wheel and
   scrollable help.
+  Logs: select a systemd service or socket and press J for its journal
+  (journalctl) or S to scan syslog for relevant lines in a scrollable pager.
+  The same J/S shortcuts work in the GUI (plus an inspector/modal pager) and
+  in the web UI (inspector buttons, J/S keys, /api/logs).
   Git history: store snapshots from cron/systemd timers with
   'wire --format git --git-dir /path/to/repo'; explore them later with
   'wire --git /path/to/repo [--commit REF]' for reports and info, or

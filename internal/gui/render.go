@@ -8,8 +8,11 @@ import (
 	"sort"
 	"strings"
 
+	"wire/internal/fds"
+	"wire/internal/filter"
 	"wire/internal/layout"
 	"wire/internal/model"
+	"wire/internal/refs"
 )
 
 // Render rasterizes the complete UI into an RGBA image at the current window
@@ -32,17 +35,29 @@ func (u *UI) Render() *image.RGBA {
 	if u.contextNode != "" {
 		u.drawContextMenu(c)
 	}
+	if u.filterMenuOpen {
+		u.drawFilterMenu(c)
+	}
 	if u.helpOpen {
 		u.drawHelp(c)
 	}
 	if u.sysMenuOpen {
 		u.drawSysMenu(c)
 	}
+	if u.viewMenuOpen {
+		u.drawViewMenu(c)
+	}
+	if u.filterEditorOpen {
+		u.drawFilterEditor(c)
+	}
 	if u.historyOpen {
 		u.drawHistory(c)
 	}
 	if u.extrasOpen {
 		u.drawExtras(c)
+	}
+	if u.logOpen {
+		u.drawLog(c)
 	}
 	if u.diffOpen {
 		u.drawDiff(c)
@@ -102,7 +117,7 @@ func (u *UI) visibleEdgeGeoms(cr rect, sel *model.Node) []edgeGeom {
 		return rect{x, y, layout.NodeW * u.view.scale, layout.NodeH * u.view.scale}, true
 	}
 	var out []edgeGeom
-	for _, e := range u.g.Edges {
+	for _, e := range u.displayEdges() {
 		if !u.edgeMatches(e) {
 			continue
 		}
@@ -174,7 +189,7 @@ func (u *UI) drawCanvas(c *canvas) {
 	sel := u.g.Node(u.selected)
 	selectedNeighbors := map[string]bool{}
 	if sel != nil {
-		for _, e := range u.g.Edges {
+		for _, e := range u.displayEdges() {
 			if !u.edgeMatches(e) {
 				continue
 			}
@@ -893,11 +908,19 @@ func (u *UI) drawHeader(c *canvas) {
 		w     float64
 		en    bool
 	}
+	filterLabel := "Filters"
+	filterW := 66.0
+	if len(u.filters) > 0 {
+		filterLabel = fmt.Sprintf("Filters (%d)", len(u.filters))
+		filterW = 86
+	}
 	btns := []btn{
 		{"×", actClose, 32, true},
 		{"?", actHelp, 32, true},
 		{"Export view", actExportView, 86, true},
 		{"Export", actExport, 64, true},
+		{"Views", actViewOpen, 64, true},
+		{filterLabel, actFilterOpen, filterW, true},
 		{"Reload", actReload, 64, true},
 		{"‹ Back", actBack, 62, len(u.history) > 0},
 	}
@@ -1000,7 +1023,7 @@ func (u *UI) drawToolbar(c *canvas) {
 	x := 14.0
 	y := ty + 10
 	h := 26.0
-	compact := u.width < 1360
+	compact := u.width < 1480
 	chipPad := 14.0
 	chipGap := 4.0
 	chipInset := 8.0
@@ -1020,8 +1043,11 @@ func (u *UI) drawToolbar(c *canvas) {
 		{"Boot", model.GroupBoot},
 		{"Svc", model.GroupServices},
 		{"Procs", model.GroupProcesses},
+		{"Virt", model.GroupVirtualization},
 		{"Storage", model.GroupStorage},
 		{"Net", model.GroupNetwork},
+		{"Sock", model.GroupSockets},
+		{"FDs", model.GroupOpenFiles},
 		{"TTY", model.GroupTTY},
 		{"FS", model.GroupFilesystem},
 		{"Audio", model.GroupAudio},
@@ -1404,7 +1430,7 @@ type footerLayout struct {
 func (u *UI) footerGeometry(W float64) footerLayout {
 	fl := footerLayout{
 		y:        float64(u.height) - footerH,
-		hints:    "click object · u/d walk · i isolate · l linked · m driver · s systems · scroll zoom · drag pan · ? help",
+		hints:    "click object · u/d walk · i isolate · l linked · m driver · s systems · J/S logs · scroll zoom · drag pan · ? help",
 		trackW:   112.0,
 		valueW:   44.0,
 		baseline: float64(u.height) - footerH + 21.5,
@@ -1501,21 +1527,26 @@ const (
 	inspAttr inspKind = iota
 	inspHeading
 	inspNeighbor
+	inspOpenFD
 	inspNote
 	inspDivider
 )
 
 type inspItem struct {
-	typ    inspKind
-	key    string
-	value  string
-	lines  []string
-	note   string
-	nodeID string
-	node   *model.Node
-	edge   *model.Edge
-	down   bool
-	height float64
+	typ           inspKind
+	key           string
+	value         string
+	lines         []string
+	note          string
+	nodeID        string
+	linkID        string
+	filterField   string
+	filterDisplay string
+	filterValue   string
+	node          *model.Node
+	edge          *model.Edge
+	down          bool
+	height        float64
 }
 
 func (u *UI) drawInspector(c *canvas) {
@@ -1595,8 +1626,8 @@ func (u *UI) drawInspector(c *canvas) {
 	curY += 22
 
 	// Upstream / Downstream buttons.
-	upN := len(u.g.Upstream(n.ID, u.flow))
-	downN := len(u.g.Downstream(n.ID, u.flow))
+	upN := len(u.displayFlowNeighbors(n, true))
+	downN := len(u.displayFlowNeighbors(n, false))
 	btnGap := 8.0
 	btnW := (w - btnGap) / 2
 	btnH := 34.0
@@ -1671,20 +1702,43 @@ func (u *UI) drawInspector(c *canvas) {
 		drawCount++
 		switch it.typ {
 		case inspAttr:
+			rowTop := math.Max(top, scrollTop)
+			rowBot := math.Min(top+it.height, scrollTop+viewH)
+			var linkTarget *model.Node
+			if it.linkID != "" {
+				linkTarget = u.g.Node(it.linkID)
+			}
+			if linkTarget != nil && rowBot-rowTop >= 8 && (u.hoveredHit(actJump, it.linkID, 0) || u.hovered == it.linkID) {
+				c.roundRect(x0-4, rowTop, w+8, rowBot-rowTop, 6, pal.Card, 1)
+			}
 			ky := top + 12
 			c.text(fontBold, 10, strings.ToUpper(it.key), x0, ky, hex("#7dd3fc"), 0.95)
 			vy := top + 28
+			valCol := pal.Text
+			if linkTarget != nil {
+				valCol = hex("#7dd3fc")
+			}
 			for _, ln := range it.lines {
 				if vy < scrollTop+viewH+2 {
-					c.text(fontRegular, 11, ln, x0, vy, pal.Text, 1)
+					c.text(fontRegular, 11, ln, x0, vy, valCol, 1)
 				}
 				vy += 15.5
 			}
-			rowTop := math.Max(top, scrollTop)
-			rowBot := math.Min(top+it.height, scrollTop+viewH)
 			if rowBot-rowTop >= 8 {
-				u.addHit(rect{x0 - 4, rowTop, w + 8, rowBot - rowTop}, actNone, "", 0,
-					tooltip{title: it.key, body: it.value})
+				action := actNone
+				arg := ""
+				tip := tooltip{title: it.key, body: it.value}
+				if linkTarget != nil {
+					action = actJump
+					arg = it.linkID
+					tip.body += fmt.Sprintf("\nClick to explore %s (%s · %s).", linkTarget.Label, linkTarget.Kind, linkTarget.ID)
+				}
+				u.addHit(rect{x0 - 4, rowTop, w + 8, rowBot - rowTop}, action, arg, 0, tip)
+				if n := len(u.hits); n > 0 {
+					u.hits[n-1].filterField = it.filterField
+					u.hits[n-1].filterDisplay = it.filterDisplay
+					u.hits[n-1].filterValue = it.filterValue
+				}
 			}
 		case inspHeading:
 			hy := top + 18
@@ -1766,6 +1820,46 @@ func (u *UI) drawInspector(c *canvas) {
 				}
 				tip.body += fmt.Sprintf("Via %s [%s] · click to jump.", via, it.edge.Class)
 			}
+			u.addHit(hr, actJump, it.nodeID, 0, tip)
+		case inspOpenFD:
+			rowTop := math.Max(top, scrollTop)
+			rowBot := math.Min(top+it.height, scrollTop+viewH)
+			if rowBot-rowTop < 8 {
+				continue
+			}
+			fd := it.node
+			if fd == nil {
+				continue
+			}
+			rr := rect{x0 - 4, top + 1, w + 8, it.height - 3}
+			hov := u.hoveredHit(actJump, it.nodeID, 0) || u.hovered == it.nodeID
+			gcFD := groupColor(fd.Group)
+			if hov {
+				c.roundRect(rr.X, rr.Y, rr.W, rr.H, 7, pal.Card, 1)
+				c.roundRectStroke(rr.X, rr.Y, rr.W, rr.H, 7, 1.0, gcFD, 0.8)
+			}
+			ts := 22.0
+			tx, tyy := x0, top+6
+			c.roundRect(tx, tyy, ts, ts, 5, mix(pal.BgPanel, gcFD, 0.22), 1)
+			c.roundRectStroke(tx, tyy, ts, ts, 5, 1.0, mix(pal.BgPanel, gcFD, 0.8), 0.95)
+			cd := kindCode("fd")
+			ccw := u.fonts.measure(fontBold, 7, cd)
+			c.text(fontBold, 7, cd, tx+(ts-float64(ccw))/2, tyy+ts/2+2.6, mix(gcFD, pal.White, 0.35), 1)
+			labelX := x0 + ts + 9
+			fdLabel := "fd " + fd.Attrs["fd"] + "  " + fd.Attrs["path"]
+			if fd.Attrs["deleted"] == "yes" {
+				fdLabel += " (deleted)"
+			}
+			c.text(fontBold, 12, u.fonts.fit(fontBold, 12, fdLabel, int(x1-labelX-18)), labelX, top+19, pal.Text, 1)
+			meta := fds.Summary(fd)
+			c.text(fontRegular, 9, u.fonts.fit(fontRegular, 9, meta, int(x1-labelX-18)), labelX, top+32, pal.TextMuted, 0.95)
+			c.arrow(pt{x1 - 8, top + it.height/2 - 1}, 1, 0, 6, pal.TextDim, 0.9)
+			hr := rect{rr.X, rowTop, rr.W, rowBot - rowTop}
+			tip := u.nodeTooltip(fd)
+			if tip.body != "" {
+				tip.body += "\n"
+			}
+			tip.body += "Click to explore size, location and filesystem/device dependencies."
 			u.addHit(hr, actJump, it.nodeID, 0, tip)
 		}
 	}
@@ -1966,10 +2060,22 @@ func (u *UI) buildInspectorItems(n *model.Node, w int) []inspItem {
 		}
 		_ = truncated
 		h := 28 + float64(len(lines))*15.5 + 9
-		items = append(items, inspItem{typ: inspAttr, key: model.AttrDisplayName(k), value: v, lines: lines, height: h})
+		item := inspItem{typ: inspAttr, key: model.AttrDisplayName(k), value: v, lines: lines, height: h,
+			filterField: filter.AttrField(k), filterDisplay: model.AttrDisplayName(k), filterValue: v}
+		if target := refs.ResolveAttr(u.g, n, k, v); target != nil {
+			item.linkID = target.ID
+		}
+		items = append(items, item)
+	}
+	if openFDs := fds.ForNode(u.g, n); len(openFDs) > 0 {
+		items = append(items, inspItem{typ: inspDivider, height: 10})
+		items = append(items, inspItem{typ: inspHeading, key: fmt.Sprintf("OPEN FILE DESCRIPTORS (%d)", len(openFDs)), note: "click to inspect size · path · fs/device", height: 32})
+		for _, fd := range openFDs {
+			items = append(items, inspItem{typ: inspOpenFD, node: fd, nodeID: fd.ID, height: 44})
+		}
 	}
 	// Upstream.
-	up := u.g.Upstream(n.ID, u.flow)
+	up := u.displayFlowNeighbors(n, true)
 	items = append(items, inspItem{typ: inspDivider, height: 10})
 	items = append(items, inspItem{typ: inspHeading, key: fmt.Sprintf("▲ UPSTREAM (%d)", len(up)), note: "backing · parents · names", height: 32})
 	if len(up) == 0 {
@@ -1979,7 +2085,7 @@ func (u *UI) buildInspectorItems(n *model.Node, w int) []inspItem {
 		items = append(items, inspItem{typ: inspNeighbor, node: nb.Node, nodeID: nb.Node.ID, edge: nb.Edge, down: false, height: 40})
 	}
 	// Downstream.
-	down := u.g.Downstream(n.ID, u.flow)
+	down := u.displayFlowNeighbors(n, false)
 	items = append(items, inspItem{typ: inspDivider, height: 10})
 	items = append(items, inspItem{typ: inspHeading, key: fmt.Sprintf("▼ DOWNSTREAM (%d)", len(down)), note: "consumers · alias targets", height: 32})
 	if len(down) == 0 {
@@ -2370,6 +2476,11 @@ func (u *UI) drawHelp(c *canvas) {
 			"Boot & BIOS: select BIOS/System or the Boot group chip to explore firmware, EFI entries, GRUB/systemd-boot and kernels. dmidecode needs sudo/root for full SMBIOS details; the Boot nodes flag limited access.",
 			"Driver modules sit between physical hardware and logical device nodes: PCI → snd_hda_intel → ALSA card, USB → usb_storage → sd_mod → disk. The toolbar HW→MOD button, m key or --flip-module-chain flips this to logical → driver → hardware.",
 			"Select / (root mount) and press d to follow storage downstream, or u to climb back to the physical port.",
+			"Journal / syslog: select a systemd service or socket and press J to open its journalctl output or S to scan syslog for relevant lines in a scrollable pager (↑↓/PgUp/PgDn/Home/End, Esc closes; J/S switch source).",
+			"View selector: click the Views header button or press v to jump to a single group view (Storage, Net, HW, Sockets, FDs, Services, Procs, Virt, ...) or All; use ↑↓/j/k, Home/End, PgUp/PgDn, Enter, and Esc/v.",
+			"Open file descriptors: process, service, scope and container inspectors list open file descriptors (regular files, directories, devices); click a row (or use TUI detail click) to explore its size, location, mountpoint, filesystem and backing device and their upstream dependencies.",
+			"Clickable attributes: attribute values that reference another object (parent PID, systemd unit, device/path/mountpoint, module, target, unit lists, ...) are highlighted and clickable in the GUI/Web/TUI info panes to jump to that object.",
+			"Field filters: right-click an attribute row and choose Whitelist or Blacklist; whitelist shows only objects whose field equals that value, blacklist hides matching objects. The Filters header button or F opens the filter editor (toggle mode, remove, clear all).",
 			"Click an alias (ID tile) and press d to resolve it; press u on a disk to see every name that refers to it.",
 			"Export (e) writes the full graph and Export view / Shift+E writes only visible objects as wire-view.* into ./wire-export/.",
 		}},

@@ -232,6 +232,12 @@ func adaptiveTierScale(count int) float64 {
 // on the gaps adjacent to them, so cluttered fan-out lines stay readable.
 // Node sizes are unchanged. Non-positive values fall back to 1.0.
 func ComputeFilteredSpacing(g *model.Graph, groups map[string]bool, includeAliases bool, allow map[string]bool, spacing float64) *Result {
+	return ComputeFilteredSpacingWithFilter(g, groups, includeAliases, allow, nil, spacing)
+}
+
+// ComputeFilteredSpacingWithFilter is ComputeFilteredSpacing plus an optional
+// extraAllow mask applied to every candidate node (used by user field filters).
+func ComputeFilteredSpacingWithFilter(g *model.Graph, groups map[string]bool, includeAliases bool, allow, extraAllow map[string]bool, spacing float64) *Result {
 	if spacing <= 0 {
 		spacing = 1.0
 	}
@@ -242,6 +248,9 @@ func ComputeFilteredSpacing(g *model.Graph, groups map[string]bool, includeAlias
 	vis := map[string]*model.Node{}
 	for _, n := range g.Nodes {
 		if allow != nil && !allow[n.ID] {
+			continue
+		}
+		if extraAllow != nil && !extraAllow[n.ID] {
 			continue
 		}
 		if n.Group == model.GroupNaming {

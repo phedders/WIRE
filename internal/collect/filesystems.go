@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"wire/internal/model"
 )
@@ -330,6 +331,57 @@ func firstLine(s string) string {
 	return s
 }
 
+// addMountUsage fills disk block and inode usage attributes for a mounted
+// filesystem using statfs on the rooted mountpoint. Returns a compact summary.
+func (c *collector) addMountUsage(attrs map[string]string, mountpoint string) string {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(c.p(mountpoint), &st); err != nil {
+		return ""
+	}
+	bsize := uint64(st.Bsize)
+	if bsize == 0 {
+		bsize = 1
+	}
+	total := st.Blocks * bsize
+	free := st.Bfree * bsize
+	avail := st.Bavail * bsize
+	if free > total {
+		free = total
+	}
+	used := total - free
+	if avail > total {
+		avail = total
+	}
+	diskPct := 0.0
+	if total > 0 {
+		// Match df: used / (used + available for unprivileged users).
+		denom := used + avail
+		if denom > 0 {
+			diskPct = 100 * float64(used) / float64(denom)
+		}
+	}
+	attrs["disk_size"] = humanSize(total)
+	attrs["disk_used"] = humanSize(used)
+	attrs["disk_available"] = humanSize(avail)
+	attrs["disk_use_percent"] = fmt.Sprintf("%.1f%%", diskPct)
+
+	inodeTotal := uint64(st.Files)
+	inodeFree := uint64(st.Ffree)
+	if inodeFree > inodeTotal {
+		inodeFree = inodeTotal
+	}
+	if inodeTotal > 0 {
+		inodeUsed := inodeTotal - inodeFree
+		inodePct := 100 * float64(inodeUsed) / float64(inodeTotal)
+		attrs["inode_total"] = strconv.FormatUint(inodeTotal, 10)
+		attrs["inode_used"] = strconv.FormatUint(inodeUsed, 10)
+		attrs["inode_free"] = strconv.FormatUint(inodeFree, 10)
+		attrs["inode_use_percent"] = fmt.Sprintf("%.1f%%", inodePct)
+		return joinNonEmpty(" · ", attrs["disk_use_percent"]+" disk used", attrs["inode_use_percent"]+" inodes used")
+	}
+	return attrs["disk_use_percent"] + " disk used"
+}
+
 func (c *collector) collectMounts() {
 	lines := c.readLines("proc/self/mountinfo")
 	if len(lines) == 0 {
@@ -384,13 +436,14 @@ func (c *collector) collectMounts() {
 			continue
 		}
 		mi.nodeID = "mnt:" + mi.id
-		sub := joinNonEmpty(" · ", mi.fstype, mi.source, firstOpt(mi.options))
 		attrs := map[string]string{
 			"mount_id": mi.id, "parent_id": mi.parentID, "mountpoint": mi.mountpoint,
 			"root": mi.root, "options": mi.options, "fstype": mi.fstype,
 			"source": mi.source, "super_options": mi.superOpts, "dev": mi.dev,
 			"fs_id": mi.fsID, "state": "mounted",
 		}
+		usageSummary := c.addMountUsage(attrs, mi.mountpoint)
+		sub := joinNonEmpty(" · ", mi.fstype, mi.source, firstOpt(mi.options), usageSummary)
 		if mi.shared != "" {
 			attrs["shared"] = mi.shared
 		}

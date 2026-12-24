@@ -238,6 +238,10 @@ var groupAliases = map[string]string{
 	"boot": "boot", "bios": "boot", "firmware": "boot", "boot-bios": "boot",
 	"services": "services", "service": "services", "svc": "services", "units": "services", "systemd": "services",
 	"processes": "processes", "process": "processes", "proc": "processes", "procs": "processes", "pids": "processes",
+	"virtualization": "virtualization", "virt": "virtualization", "vms": "virtualization", "vm": "virtualization",
+	"containers": "virtualization", "container": "virtualization", "cts": "virtualization", "ct": "virtualization",
+	"sockets": "sockets", "socket": "sockets", "sock": "sockets", "netsockets": "sockets",
+	"openfiles": "openfiles", "openfile": "openfiles", "fd": "openfiles", "fds": "openfiles",
 	"storage": "storage",
 	"network": "network", "net": "network",
 	"tty":        "tty",
@@ -273,7 +277,7 @@ func ParseExcludeGroups(spec string) ([]string, error) {
 		set[grp] = true
 	}
 	if len(bad) > 0 {
-		return nil, fmt.Errorf("unknown subsystem(s) %s (want hardware, boot, services, processes, storage, network, tty, filesystem, audio, modules or naming)", strings.Join(bad, ", "))
+		return nil, fmt.Errorf("unknown subsystem(s) %s (want hardware, boot, services, processes, openfiles, virtualization, storage, network, sockets, tty, filesystem, audio, modules or naming)", strings.Join(bad, ", "))
 	}
 	return orderedGroups(set), nil
 }

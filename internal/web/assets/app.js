@@ -23,6 +23,15 @@
   const inspBody = $('insp-body');
   const reportModal = $('report-modal');
   const reportText = $('report-text');
+  const viewModal = $('view-modal');
+  const viewList = $('view-list');
+  const filterModal = $('filter-modal');
+  const filterList = $('filter-list');
+  const filterMenu = $('filter-menu');
+  const logModal = $('log-modal');
+  const logTitle = $('log-title');
+  const logSubtitle = $('log-subtitle');
+  const logText = $('log-text');
   const exportMenu = $('export-menu');
 
   const state = {
@@ -53,6 +62,7 @@
     searchOpen: false,
     visible: new Set(),
     visibleEdges: [],
+    bridgeEdges: [],
     layout: null,
     layoutKey: '',
     camera: { scale: 1, tx: 0, ty: 0 },
@@ -61,6 +71,15 @@
     pointer: null,
     hoverTooltipId: '',
     reportOpen: false,
+    viewOpen: false,
+    viewIndex: 0,
+    filters: [],
+    filterEditorOpen: false,
+    filterEditorSel: 0,
+    filterMenuItems: [],
+    logOpen: false,
+    logKind: '',
+    logSeq: 0,
     spacingTimer: 0,
     drawQueued: false,
     chipsBuilt: false,
@@ -293,6 +312,46 @@
     return set;
   }
 
+  function filterFieldValue(n, field) {
+    if (!n) return '';
+    if (String(field).startsWith('attr:')) {
+      const key = String(field).slice(5);
+      if (!n.attrs || n.attrs[key] === undefined || n.attrs[key] === null) return '';
+      return String(n.attrs[key]).trim();
+    }
+    switch (field) {
+      case 'kind': return String(n.kind || '').trim();
+      case 'group': return String(n.group || '').trim();
+      case 'status': return String(n.status || '').trim();
+      case 'label': return String(n.label || '').trim();
+      case 'id': return String(n.id || '').trim();
+      case 'title': return String(n.title || '').trim();
+      case 'subtitle': return String(n.subtitle || '').trim();
+    }
+    if (n.attrs && n.attrs[field] !== undefined && n.attrs[field] !== null) return String(n.attrs[field]).trim();
+    return '';
+  }
+
+  function filterAllowed(n) {
+    if (!state.filters.length) return true;
+    for (const f of state.filters) {
+      const value = filterFieldValue(n, f.field);
+      const match = value !== '' && value.toLowerCase() === String(f.value || '').trim().toLowerCase();
+      if (f.whitelist && !match) return false;
+      if (!f.whitelist && match) return false;
+    }
+    return true;
+  }
+
+  function applyFilters(set) {
+    if (!state.filters.length) return set;
+    for (const id of [...set]) {
+      const n = state.nodes.get(id);
+      if (!n || !filterAllowed(n)) set.delete(id);
+    }
+    return set;
+  }
+
   function computeVisible() {
     if (state.isolation !== 'off' && state.selected) {
       const eff = effectiveIsolation(state.isolation);
@@ -303,7 +362,7 @@
             if (n && n.group === 'naming') eff.delete(id);
           }
         }
-        return eff;
+        return applyFilters(eff);
       }
     }
     const base = groupsAllowedSet();
@@ -318,7 +377,72 @@
         }
       }
     }
-    return base;
+    return applyFilters(base);
+  }
+
+  // ---------- hidden-module bridges ----------
+  function buildModuleBridges() {
+    const out = new Map();
+    for (const e of state.edges) {
+      if (e.kind !== 'module-provides' || e.class !== 'data') continue;
+      if (!out.has(e.from)) out.set(e.from, []);
+      out.get(e.from).push(e);
+    }
+    const bridges = [];
+    const seen = new Set();
+    for (const start of state.nodes.values()) {
+      if (start.kind === 'module') continue;
+      const walk = (cur, mods, pathSeen) => {
+        for (const e of out.get(cur) || []) {
+          const nxt = state.nodes.get(e.to);
+          if (!nxt || pathSeen.has(nxt.id)) continue;
+          if (nxt.kind === 'module') {
+            pathSeen.add(nxt.id);
+            walk(nxt.id, mods.concat([nxt.id]), pathSeen);
+            pathSeen.delete(nxt.id);
+            continue;
+          }
+          if (!mods.length || nxt.id === start.id) continue;
+          const key = start.id + '\u0000' + nxt.id;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const names = mods.map((id) => (state.nodes.get(id) || {}).label || id);
+          bridges.push({
+            from: start.id, to: nxt.id,
+            label: 'via ' + names.join(' → '),
+            class: 'data', kind: 'module-bridge', modules: mods.slice(),
+          });
+        }
+      };
+      walk(start.id, [], new Set([start.id]));
+    }
+    bridges.sort((a, b) => {
+      if (a.from !== b.from) return a.from < b.from ? -1 : 1;
+      if (a.to !== b.to) return a.to < b.to ? -1 : 1;
+      return a.modules.join(',') < b.modules.join(',') ? -1 : 1;
+    });
+    return bridges;
+  }
+
+  function bridgeModulesActive() {
+    return !!(state.groups && !state.groups.modules && state.isolation === 'off' && !state.linked);
+  }
+
+  function activeBridgeEdges(visible) {
+    if (!bridgeModulesActive() || !state.bridgeEdges.length) return [];
+    const out = [];
+    for (const b of state.bridgeEdges) {
+      if (!visible.has(b.from) || !visible.has(b.to)) continue;
+      if (b.modules.some((m) => visible.has(m))) continue;
+      out.push(b);
+    }
+    return out;
+  }
+
+  function effectiveEdges(visible) {
+    const bridges = activeBridgeEdges(visible);
+    if (!bridges.length) return state.edges;
+    return state.edges.concat(bridges);
   }
 
   // ---------- layered layout ----------
@@ -358,7 +482,7 @@
       outMap.set(id, []);
       inMap.set(id, []);
     }
-    for (const e of state.edges) {
+    for (const e of effectiveEdges(visible)) {
       if (!visible.has(e.from) || !visible.has(e.to)) continue;
       outMap.get(e.from).push(e.to);
       inMap.get(e.to).push(e.from);
@@ -457,7 +581,7 @@
     if (!state.selected && visible.size) {
       state.selected = pickFirstVisible(visible);
     }
-    state.visibleEdges = state.edges.filter((e) => state.visible.has(e.from) && state.visible.has(e.to) && edgeMatchesView(e));
+    state.visibleEdges = effectiveEdges(state.visible).filter((e) => state.visible.has(e.from) && state.visible.has(e.to) && edgeMatchesView(e));
     if (newLayout) {
       const initial = !state.viewReady;
       if (mode === 'center' && state.selected && state.layout.positions.has(state.selected)) {
@@ -972,8 +1096,20 @@
     return e.class === 'info' ? 'info' : 'data';
   }
 
+  function effectiveNeighborEdges(id, direction) {
+    const source = (direction === 'up' ? state.inAdj.get(id) : state.outAdj.get(id)) || [];
+    if (!bridgeModulesActive()) return source;
+    const base = source.filter((e) => state.visible.has(direction === 'up' ? e.from : e.to));
+    const bridges = state.bridgeEdges.filter((b) => {
+      if (direction === 'up' ? b.to !== id : b.from !== id) return false;
+      if (!state.visible.has(b.from) || !state.visible.has(b.to)) return false;
+      return b.modules.every((m) => !state.visible.has(m));
+    });
+    return base.concat(bridges);
+  }
+
   function neighborItems(id, direction) {
-    const source = direction === 'up' ? state.inAdj.get(id) : state.outAdj.get(id);
+    const source = effectiveNeighborEdges(id, direction);
     const items = [];
     const seen = new Set();
     for (const e of source || []) {
@@ -997,6 +1133,103 @@
 
   function prettyKey(k) {
     return String(k || '').replace(/_/g, ' ');
+  }
+
+  function isLogUnit(n) {
+    return !!n && n.group === 'services' && (n.kind === 'service' || n.kind === 'socket');
+  }
+
+  function openFDNodesForNode(n) {
+    if (!n) return [];
+    const ids = new Set();
+    const seenProc = new Set();
+    const visitProc = (pid) => {
+      if (!pid || seenProc.has(pid)) return;
+      seenProc.add(pid);
+      for (const e of state.outAdj.get(pid) || []) {
+        if (e.kind === 'process-fd') {
+          const fd = state.nodes.get(e.to);
+          if (fd && fd.kind === 'fd') ids.add(fd.id);
+        }
+      }
+      for (const e of state.outAdj.get(pid) || []) {
+        if (e.kind === 'process-tree') visitProc(e.to);
+      }
+    };
+    if (n.kind === 'process') {
+      visitProc(n.id);
+    } else if (n.kind === 'service' || n.kind === 'scope' || n.kind === 'container') {
+      for (const e of state.outAdj.get(n.id) || []) {
+        if (e.kind === 'process-service' || e.kind === 'container-process') visitProc(e.to);
+      }
+    }
+    return [...ids].map((id) => state.nodes.get(id)).filter((f) => f && f.kind === 'fd').sort((a, b) => {
+      const aa = a.attrs || {};
+      const bb = b.attrs || {};
+      const pa = parseInt(aa.pid || '0', 10);
+      const pb = parseInt(bb.pid || '0', 10);
+      if (pa !== pb) return pa - pb;
+      const pla = String(aa.path || '').toLowerCase();
+      const plb = String(bb.path || '').toLowerCase();
+      if (pla !== plb) return pla < plb ? -1 : 1;
+      return parseInt(aa.fd || '0', 10) - parseInt(bb.fd || '0', 10);
+    });
+  }
+
+  function attrLinkTargetFor(n, key, value) {
+    if (!n || value === undefined || value === null) return null;
+    const raw = String(value).trim();
+    if (!raw || raw === '-' || /[\n\r]/.test(raw)) return null;
+    const direct = state.nodes.get(raw);
+    if (direct && direct.id !== n.id) return direct;
+    const k = String(key || '').toLowerCase();
+    const get = (id) => {
+      const t = state.nodes.get(id);
+      return t && t.id !== n.id ? t : null;
+    };
+    const digits = /^\d+$/.test(raw);
+    if (['ppid', 'parent_pid', 'pid', 'owner_pid', 'main_pid'].includes(k) && digits) {
+      const t = get('proc:' + raw);
+      if (t) return t;
+    }
+    if (['systemd_unit', 'unit_name', 'activates', 'triggered_by', 'triggers'].includes(k) && !/[\s,]/.test(raw)) {
+      const t = get('unit:' + raw);
+      if (t) return t;
+    }
+    if (k === 'service' && /\.service$/.test(raw)) {
+      const t = get('unit:' + raw);
+      if (t) return t;
+    }
+    if (k === 'unit' && /\.(service|socket|timer|target|mount|path|slice|scope|swap|automount|device)$/.test(raw)) {
+      const t = get('unit:' + raw);
+      if (t) return t;
+    }
+    if (k === 'target' || k === 'vg') {
+      const t = get(k === 'vg' ? 'vg:' + raw : raw);
+      if (t) return t;
+    }
+    if (k === 'module' || k === 'driver') {
+      const hits = [];
+      for (const t of state.nodes.values()) {
+        if (t.id !== n.id && t.kind === 'module' && (t.label === raw || (t.attrs && t.attrs.module === raw))) hits.push(t);
+      }
+      return hits.length === 1 ? hits[0] : null;
+    }
+    if ((!/[\s,]/.test(raw) || raw.startsWith('/'))) {
+      const fields = ['dev', 'device', 'path', 'sysfs', 'mountpoint', 'where', 'what', 'unit', 'fragment_path', 'backing_file', 'uuid', 'partuuid', 'wwid'];
+      const hits = [];
+      for (const t of state.nodes.values()) {
+        if (t.id === n.id) continue;
+        if (t.id === raw || t.label === raw) {
+          hits.push(t);
+          continue;
+        }
+        const attrs = t.attrs || {};
+        if (fields.some((f) => attrs[f] !== undefined && attrs[f] === raw)) hits.push(t);
+      }
+      if (hits.length === 1) return hits[0];
+    }
+    return null;
   }
 
   function renderInspector() {
@@ -1046,6 +1279,20 @@
     centerBtn.addEventListener('click', () => centerOnNode(id, Math.max(state.camera.scale, 0.95)));
     actions.appendChild(centerBtn);
 
+    if (isLogUnit(n)) {
+      const journalBtn = el('button', 'btn', 'Journal (J)');
+      journalBtn.type = 'button';
+      journalBtn.title = 'Open journalctl output for this systemd unit (J)';
+      journalBtn.addEventListener('click', () => openLog('journal', id));
+      actions.appendChild(journalBtn);
+
+      const syslogBtn = el('button', 'btn', 'Syslog (S)');
+      syslogBtn.type = 'button';
+      syslogBtn.title = 'Scan syslog for lines relevant to this systemd unit (S)';
+      syslogBtn.addEventListener('click', () => openLog('syslog', id));
+      actions.appendChild(syslogBtn);
+    }
+
     const linkedBtn = el('button', 'btn toggle' + (state.linked ? ' active' : ''), 'Linked');
     linkedBtn.type = 'button';
     linkedBtn.title = 'Keep this object and its full relevant closure visible';
@@ -1086,13 +1333,71 @@
       const table = el('table', 'attr-table');
       for (const k of keys) {
         const tr = el('tr');
-        tr.appendChild(el('td', 'k', prettyKey(k)));
-        tr.appendChild(el('td', 'v', n.attrs[k]));
+        const display = attrDisplayName(k);
+        tr.appendChild(el('td', 'k', display));
+        tr.addEventListener('contextmenu', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          openFilterMenu(ev.clientX, ev.clientY, `attr:${k}`, display, String(n.attrs[k]));
+        });
+        const valCell = el('td', 'v');
+        const target = attrLinkTargetFor(n, k, n.attrs[k]);
+        if (target) {
+          const link = el('button', 'attr-link', n.attrs[k]);
+          link.type = 'button';
+          const tip = `Open ${target.label || target.id} (${target.kind || 'object'} · ${target.id})`;
+          link.title = tip;
+          link.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            selectNode(target.id, { center: true });
+          });
+          valCell.appendChild(link);
+          tr.classList.add('attr-link-row');
+          tr.title = tip;
+          tr.addEventListener('click', () => selectNode(target.id, { center: true }));
+        } else {
+          valCell.textContent = String(n.attrs[k]);
+        }
+        tr.appendChild(valCell);
+        tr.title = tr.title ? `${tr.title} · right-click to filter` : 'Right-click to whitelist/blacklist this attribute';
         table.appendChild(tr);
       }
       attrSection.appendChild(table);
     }
     inspBody.appendChild(attrSection);
+
+    const openFDs = openFDNodesForNode(n);
+    if (openFDs.length) {
+      const fdSection = el('section', 'insp-section');
+      const fdHead = el('h3');
+      fdHead.appendChild(el('span', '', 'Open file descriptors'));
+      fdHead.appendChild(el('span', 'n', `${openFDs.length} · click to explore`));
+      fdSection.appendChild(fdHead);
+      const fdList = el('div', 'flow-list');
+      for (const fd of openFDs) {
+        const fa = fd.attrs || {};
+        const fdBtn = el('button', 'flow-item');
+        fdBtn.type = 'button';
+        fdBtn.title = `Inspect open file descriptor ${fa.fd || ''} (${fa.path || ''}) — size, location and filesystem/device dependencies`;
+        const dot = el('span', 'flow-dot');
+        dot.style.background = groupColor(fd.group);
+        fdBtn.appendChild(dot);
+        const fdMain = el('span', 'flow-main');
+        const del = fa.deleted === 'yes' ? ' (deleted)' : '';
+        fdMain.appendChild(el('span', 'flow-label', `fd ${fa.fd || '?'} · ${fa.path || ''}${del}`));
+        const fdMeta = [fa.type || 'file'];
+        if (fa.size) fdMeta.push(fa.size);
+        if (fa.mountpoint) fdMeta.push(fa.mountpoint);
+        if (fa.filesystem) fdMeta.push(fa.filesystem);
+        if (fa.device) fdMeta.push(fa.device);
+        fdMain.appendChild(el('span', 'flow-sub', fdMeta.join(' · ')));
+        fdBtn.appendChild(fdMain);
+        fdBtn.addEventListener('click', () => selectNode(fd.id, { center: true }));
+        fdList.appendChild(fdBtn);
+      }
+      fdSection.appendChild(fdList);
+      inspBody.appendChild(fdSection);
+    }
 
     appendNeighborSection('Upstream', 'up', id);
     appendNeighborSection('Downstream', 'down', id);
@@ -1177,9 +1482,35 @@
     relayout('fit');
   }
 
+  function allGroupsEnabled() {
+    const groups = (state.meta && state.meta.groups) || [];
+    return groups.length > 0 && groups.every((g) => !!state.groups[g.id]);
+  }
+
+  function toggleAllGroups() {
+    if (state.isolation !== 'off') return;
+    const groups = (state.meta && state.meta.groups) || [];
+    const enable = !allGroupsEnabled();
+    for (const g of groups) state.groups[g.id] = enable;
+    relayout('fit');
+  }
+
   function buildChips() {
     chipsEl.replaceChildren();
-    for (const g of state.meta.groups || []) {
+    const groups = (state.meta && state.meta.groups) || [];
+    if (groups.length) {
+      const all = el('button', 'chip');
+      all.type = 'button';
+      all.dataset.group = '*';
+      all.style.setProperty('--chip-color', '#94a3b8');
+      all.title = 'Enable or disable every system/group';
+      all.appendChild(el('span', 'dot'));
+      all.appendChild(el('span', '', 'All'));
+      all.appendChild(el('span', 'count', String((state.meta && state.meta.nodes) || state.nodes.size || 0)));
+      all.addEventListener('click', toggleAllGroups);
+      chipsEl.appendChild(all);
+    }
+    for (const g of groups) {
       if (g.id === 'naming' && !state.showAliases) continue;
       if (!g.count) continue;
       const b = el('button', 'chip');
@@ -1207,11 +1538,13 @@
   function syncChips() {
     if (!state.chipsBuilt) return;
     const suspended = state.isolation !== 'off';
+    const allOn = allGroupsEnabled();
     for (const b of chipsEl.querySelectorAll('.chip')) {
       const g = b.dataset.group;
-      b.classList.toggle('on', !!state.groups[g]);
+      const on = g === '*' ? allOn : !!state.groups[g];
+      b.classList.toggle('on', on);
       b.classList.toggle('suspended', suspended);
-      b.setAttribute('aria-pressed', state.groups[g] ? 'true' : 'false');
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
     }
     if (state.chipsNote) state.chipsNote.hidden = !suspended;
   }
@@ -1224,6 +1557,7 @@
     parts.push(`Flow: ${flowTitle(state.flow)}`);
     if (state.linked) parts.push('Linked');
     if (state.isolation !== 'off') parts.push(`Isolation: ${isoTitle(state.isolation)}`);
+    if (state.filters.length) parts.push(`Filters: ${state.filters.length}`);
     if (state.spacing.toFixed(2) !== SPACING_DEFAULT.toFixed(2)) parts.push(`Spacing ${state.spacing.toFixed(2)}x`);
     const q = state.search.trim();
     if (q) parts.push(`Search "${q}": ${state.searchTotal} match${state.searchTotal === 1 ? '' : 'es'}`);
@@ -1343,6 +1677,275 @@
     if (sel) sel.scrollIntoView({ block: 'nearest' });
   }
 
+  // ---------- journal / syslog pager ----------
+  async function openLog(kind, id) {
+    const n = state.nodes.get(id || state.selected);
+    if (!isLogUnit(n)) return;
+    state.logOpen = true;
+    state.logKind = kind;
+    const seq = ++state.logSeq;
+    logTitle.textContent = kind === 'syslog' ? 'Syslog scan' : 'Journal';
+    logSubtitle.textContent = `${n.label || n.id} · loading…`;
+    logText.textContent = 'Loading…';
+    logModal.hidden = false;
+    try {
+      const res = await fetch(`/api/logs?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(n.id)}`, {
+        credentials: 'same-origin',
+      });
+      if (res.status === 401) {
+        window.location.href = '/login';
+        return;
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (seq !== state.logSeq) return;
+      logTitle.textContent = data.title || (kind === 'syslog' ? 'Syslog scan' : 'Journal');
+      logSubtitle.textContent = data.subtitle || (n.label || n.id);
+      logText.textContent = data.content || '(empty)';
+      logText.scrollTop = 0;
+    } catch (err) {
+      if (seq === state.logSeq) logText.textContent = `Could not load logs: ${err.message}`;
+    }
+  }
+
+  function closeLog() {
+    state.logSeq++;
+    state.logOpen = false;
+    logModal.hidden = true;
+  }
+
+  // ---------- field filters ----------
+  function updateFilterUI() {
+    const btn = $('btn-filters');
+    if (btn) btn.textContent = state.filters.length ? `Filters (${state.filters.length})` : 'Filters';
+  }
+
+  function addFilter(f) {
+    if (!f || !f.field || !String(f.value || '').trim()) return;
+    const exists = state.filters.some((old) => old.field === f.field && old.whitelist === f.whitelist && String(old.value).trim().toLowerCase() === String(f.value).trim().toLowerCase());
+    if (!exists) state.filters.push(f);
+    updateFilterUI();
+    relayout('fit');
+    updateStatus();
+  }
+
+  function toggleFilterMode(idx) {
+    if (idx < 0 || idx >= state.filters.length) return;
+    state.filters[idx].whitelist = !state.filters[idx].whitelist;
+    if (state.filterEditorOpen) renderFilterEditor();
+    updateFilterUI();
+    relayout('fit');
+    updateStatus();
+  }
+
+  function removeFilter(idx) {
+    if (idx < 0 || idx >= state.filters.length) return;
+    state.filters.splice(idx, 1);
+    if (state.filterEditorSel >= state.filters.length) state.filterEditorSel = Math.max(0, state.filters.length - 1);
+    if (state.filterEditorOpen) renderFilterEditor();
+    updateFilterUI();
+    relayout('fit');
+    updateStatus();
+  }
+
+  function clearFilters() {
+    if (!state.filters.length) return;
+    state.filters = [];
+    state.filterEditorSel = 0;
+    if (state.filterEditorOpen) renderFilterEditor();
+    updateFilterUI();
+    relayout('fit');
+    updateStatus();
+  }
+
+  function renderFilterEditor() {
+    if (!filterList) return;
+    filterList.replaceChildren();
+    $('btn-clear-filters').disabled = !state.filters.length;
+    if (!state.filters.length) {
+      filterList.appendChild(el('div', 'sr-empty', 'No active filters. Right-click an attribute in the inspector and choose Whitelist or Blacklist.'));
+      return;
+    }
+    if (state.filterEditorSel < 0) state.filterEditorSel = 0;
+    if (state.filterEditorSel >= state.filters.length) state.filterEditorSel = state.filters.length - 1;
+    state.filters.forEach((f, i) => {
+      const row = el('div', 'filter-item' + (i === state.filterEditorSel ? ' sel' : ''));
+      row.appendChild(el('span', 'filter-badge ' + (f.whitelist ? 'w' : 'b'), f.whitelist ? 'WHITELIST' : 'BLACKLIST'));
+      const toggle = el('button', 'filter-toggle', `${f.display || f.field} = ${f.value}`);
+      toggle.type = 'button';
+      toggle.title = 'Click to switch between whitelist and blacklist';
+      toggle.addEventListener('click', () => toggleFilterMode(i));
+      row.appendChild(toggle);
+      const rm = el('button', 'filter-remove', '×');
+      rm.type = 'button';
+      rm.title = `Remove filter ${f.display || f.field} = ${f.value}`;
+      rm.addEventListener('click', () => removeFilter(i));
+      row.appendChild(rm);
+      row.addEventListener('mouseenter', () => {
+        if (state.filterEditorSel !== i) {
+          state.filterEditorSel = i;
+          renderFilterEditor();
+        }
+      });
+      filterList.appendChild(row);
+    });
+  }
+
+  function openFilterEditor() {
+    state.filterEditorOpen = true;
+    state.filterMenuItems = [];
+    filterMenu.hidden = true;
+    viewModal.hidden = true;
+    state.viewOpen = false;
+    filterModal.hidden = false;
+    renderFilterEditor();
+  }
+
+  function closeFilterEditor() {
+    state.filterEditorOpen = false;
+    filterModal.hidden = true;
+  }
+
+  function closeFilterMenu() {
+    state.filterMenuItems = [];
+    filterMenu.hidden = true;
+  }
+
+  function renderFilterMenu() {
+    filterMenu.replaceChildren();
+    state.filterMenuItems.forEach((it, i) => {
+      const b = el('button', 'ctx-item' + (it.cls ? ' ' + it.cls : ''), it.label);
+      b.type = 'button';
+      b.addEventListener('click', () => {
+        closeFilterMenu();
+        it.action();
+      });
+      filterMenu.appendChild(b);
+    });
+  }
+
+  function openFilterMenu(x, y, field, display, value) {
+    value = String(value || '').trim();
+    if (!field || !value) return;
+    const items = [
+      {
+        label: `Whitelist  ${display} = ${value}`,
+        cls: 'whitelist',
+        action: () => addFilter({ field, display, value, whitelist: true }),
+      },
+      {
+        label: `Blacklist  ${display} = ${value}`,
+        cls: 'blacklist',
+        action: () => addFilter({ field, display, value, whitelist: false }),
+      },
+      { label: 'Filter editor…', cls: '', action: openFilterEditor },
+      { label: `Clear all filters (${state.filters.length})`, cls: '', action: clearFilters },
+    ];
+    state.filterMenuItems = items;
+    renderFilterMenu();
+    filterMenu.hidden = false;
+    const r = filterMenu.getBoundingClientRect();
+    let left = x;
+    let top = y;
+    if (left + r.width > window.innerWidth - 8) left = window.innerWidth - r.width - 8;
+    if (top + r.height > window.innerHeight - 8) top = window.innerHeight - r.height - 8;
+    filterMenu.style.left = `${Math.max(8, left)}px`;
+    filterMenu.style.top = `${Math.max(8, top)}px`;
+  }
+
+  function attrDisplayName(k) {
+    return String(k || '').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+
+  // ---------- view selector ----------  // ---------- view selector ----------
+  const VIEW_ORDER = [
+    'storage', 'network', 'tty', 'filesystem', 'audio', 'hardware',
+    'modules', 'naming', 'boot', 'services', 'processes',
+    'virtualization', 'sockets', 'openfiles',
+  ];
+
+  function viewChoices() {
+    const groups = (state.meta && state.meta.groups) || [];
+    const byId = new Map(groups.map((g) => [g.id, g]));
+    const seen = new Set();
+    const out = [{ id: '*', title: 'All', count: (state.meta && state.meta.nodes) || state.nodes.size || 0, color: '#38bdf8' }];
+    const add = (g) => {
+      if (!g || seen.has(g.id)) return;
+      seen.add(g.id);
+      out.push({ id: g.id, title: g.title, count: g.count, color: g.color });
+    };
+    for (const id of VIEW_ORDER) add(byId.get(id));
+    for (const g of groups) add(g);
+    return out;
+  }
+
+  function activeViewID() {
+    const groups = (state.meta && state.meta.groups) || [];
+    const enabled = groups.filter((g) => !!state.groups[g.id]);
+    if (!enabled.length) return '';
+    if (enabled.length === groups.length) return '*';
+    if (enabled.length === 1) return enabled[0].id;
+    return '';
+  }
+
+  function renderViewList() {
+    const choices = viewChoices();
+    if (state.viewIndex >= choices.length) state.viewIndex = Math.max(0, choices.length - 1);
+    const active = activeViewID();
+    viewList.replaceChildren();
+    choices.forEach((ch, i) => {
+      const b = el('button', 'view-item' + (i === state.viewIndex ? ' sel' : '') + (ch.id === active ? ' active' : ''));
+      b.type = 'button';
+      b.style.setProperty('--view-color', ch.color || '#94a3b8');
+      b.dataset.index = String(i);
+      b.setAttribute('role', 'option');
+      b.setAttribute('aria-selected', i === state.viewIndex ? 'true' : 'false');
+      b.appendChild(el('span', 'view-dot'));
+      const main = el('span', 'view-main');
+      main.appendChild(el('span', 'view-title', ch.title));
+      main.appendChild(el('span', 'view-meta', `${ch.count} object${ch.count === 1 ? '' : 's'}`));
+      b.appendChild(main);
+      if (ch.id === active) b.appendChild(el('span', 'view-current', 'current'));
+      b.addEventListener('click', () => selectView(ch.id));
+      viewList.appendChild(b);
+    });
+    const sel = viewList.querySelector('.view-item.sel');
+    if (sel) sel.scrollIntoView({ block: 'nearest' });
+  }
+
+  function openViewMenu() {
+    state.viewOpen = true;
+    const choices = viewChoices();
+    const active = activeViewID();
+    const idx = choices.findIndex((c) => c.id === active);
+    state.viewIndex = idx >= 0 ? idx : 0;
+    viewModal.hidden = false;
+    renderViewList();
+  }
+
+  function closeViewMenu() {
+    state.viewOpen = false;
+    viewModal.hidden = true;
+  }
+
+  function moveViewSel(delta) {
+    const choices = viewChoices();
+    if (!choices.length) return;
+    state.viewIndex = clamp(state.viewIndex + delta, 0, choices.length - 1);
+    renderViewList();
+  }
+
+  function selectView(id) {
+    closeViewMenu();
+    const groups = (state.meta && state.meta.groups) || [];
+    for (const g of groups) {
+      state.groups[g.id] = id === '*' ? true : g.id === id;
+    }
+    syncChips();
+    relayout('fit');
+    updateStatus();
+  }
+
   // ---------- report / export ----------
   async function openReport() {
     state.reportOpen = true;
@@ -1395,6 +1998,23 @@
     $('btn-zin').addEventListener('click', () => zoomCenter(1.2));
     $('btn-zout').addEventListener('click', () => zoomCenter(1 / 1.2));
 
+    $('btn-filters').addEventListener('click', openFilterEditor);
+    $('btn-close-filters').addEventListener('click', closeFilterEditor);
+    $('btn-clear-filters').addEventListener('click', clearFilters);
+    filterModal.addEventListener('click', (ev) => {
+      if (ev.target === filterModal) closeFilterEditor();
+    });
+    document.addEventListener('click', (ev) => {
+      if (!ev.target.closest('#filter-menu')) closeFilterMenu();
+    });
+    document.addEventListener('contextmenu', (ev) => {
+      if (!ev.target.closest('.attr-table')) closeFilterMenu();
+    });
+    $('btn-views').addEventListener('click', openViewMenu);
+    $('btn-close-view').addEventListener('click', closeViewMenu);
+    viewModal.addEventListener('click', (ev) => {
+      if (ev.target === viewModal) closeViewMenu();
+    });
     $('btn-report').addEventListener('click', openReport);
     $('btn-close-report').addEventListener('click', closeReport);
     reportModal.addEventListener('click', (ev) => {
@@ -1404,6 +2024,19 @@
       const btn = $('btn-copy-report');
       try {
         await navigator.clipboard.writeText(reportText.textContent || '');
+        btn.textContent = 'Copied';
+        setTimeout(() => { btn.textContent = 'Copy'; }, 1200);
+      } catch { /* clipboard unavailable */ }
+    });
+
+    $('btn-close-log').addEventListener('click', closeLog);
+    logModal.addEventListener('click', (ev) => {
+      if (ev.target === logModal) closeLog();
+    });
+    $('btn-copy-log').addEventListener('click', async () => {
+      const btn = $('btn-copy-log');
+      try {
+        await navigator.clipboard.writeText(logText.textContent || '');
         btn.textContent = 'Copied';
         setTimeout(() => { btn.textContent = 'Copy'; }, 1200);
       } catch { /* clipboard unavailable */ }
@@ -1466,6 +2099,26 @@
       const tag = document.activeElement && document.activeElement.tagName;
       const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
       if (ev.key === 'Escape') {
+        if (!filterMenu.hidden || state.filterMenuItems.length) {
+          ev.preventDefault();
+          closeFilterMenu();
+          return;
+        }
+        if (state.filterEditorOpen) {
+          ev.preventDefault();
+          closeFilterEditor();
+          return;
+        }
+        if (state.viewOpen) {
+          ev.preventDefault();
+          closeViewMenu();
+          return;
+        }
+        if (state.logOpen) {
+          ev.preventDefault();
+          closeLog();
+          return;
+        }
         if (state.reportOpen) {
           ev.preventDefault();
           closeReport();
@@ -1488,6 +2141,85 @@
         }
         return;
       }
+      if (state.filterEditorOpen) {
+        if (ev.key === 'ArrowDown' || ev.key === 'j') {
+          ev.preventDefault();
+          state.filterEditorSel = Math.min(Math.max(0, state.filters.length - 1), state.filterEditorSel + 1);
+          renderFilterEditor();
+        } else if (ev.key === 'ArrowUp' || ev.key === 'k') {
+          ev.preventDefault();
+          state.filterEditorSel = Math.max(0, state.filterEditorSel - 1);
+          renderFilterEditor();
+        } else if (ev.key === 'Home') {
+          ev.preventDefault();
+          state.filterEditorSel = 0;
+          renderFilterEditor();
+        } else if (ev.key === 'End') {
+          ev.preventDefault();
+          state.filterEditorSel = Math.max(0, state.filters.length - 1);
+          renderFilterEditor();
+        } else if (ev.key === 'w' || ev.key === ' ') {
+          ev.preventDefault();
+          if (state.filters.length) toggleFilterMode(state.filterEditorSel);
+        } else if (ev.key === 'd' || ev.key === 'Delete' || ev.key === 'Backspace' || ev.key === 'x') {
+          ev.preventDefault();
+          if (state.filters.length) removeFilter(state.filterEditorSel);
+        } else if (ev.key === 'c') {
+          ev.preventDefault();
+          clearFilters();
+        } else if (ev.key === 'F' || ev.key === 'f' || ev.key === 'q') {
+          ev.preventDefault();
+          closeFilterEditor();
+        }
+        return;
+      }
+      if (state.viewOpen) {
+        if (ev.key === 'ArrowDown' || ev.key === 'j' || ev.key === 'PageDown') {
+          ev.preventDefault();
+          moveViewSel(ev.key === 'PageDown' ? 5 : 1);
+        } else if (ev.key === 'ArrowUp' || ev.key === 'k' || ev.key === 'PageUp') {
+          ev.preventDefault();
+          moveViewSel(ev.key === 'PageUp' ? -5 : -1);
+        } else if (ev.key === 'Home') {
+          ev.preventDefault();
+          state.viewIndex = 0;
+          renderViewList();
+        } else if (ev.key === 'End') {
+          ev.preventDefault();
+          state.viewIndex = Math.max(0, viewChoices().length - 1);
+          renderViewList();
+        } else if (ev.key === 'Enter') {
+          ev.preventDefault();
+          const ch = viewChoices()[state.viewIndex];
+          if (ch) selectView(ch.id);
+        } else if (ev.key === 'v' || ev.key === 'V' || ev.key === 'q') {
+          ev.preventDefault();
+          closeViewMenu();
+        }
+        return;
+      }
+      if (state.logOpen) {
+        if (ev.key === 'J' || ev.key === 'j') {
+          ev.preventDefault();
+          openLog('journal', state.selected);
+        } else if (ev.key === 'S' || ev.key === 's') {
+          ev.preventDefault();
+          openLog('syslog', state.selected);
+        } else if (ev.key === 'PageDown' || ev.key === 'ArrowDown') {
+          ev.preventDefault();
+          logText.scrollBy({ top: ev.key === 'PageDown' ? logText.clientHeight - 32 : 36 });
+        } else if (ev.key === 'PageUp' || ev.key === 'ArrowUp') {
+          ev.preventDefault();
+          logText.scrollBy({ top: ev.key === 'PageUp' ? -(logText.clientHeight - 32) : -36 });
+        } else if (ev.key === 'Home') {
+          ev.preventDefault();
+          logText.scrollTop = 0;
+        } else if (ev.key === 'End') {
+          ev.preventDefault();
+          logText.scrollTop = logText.scrollHeight;
+        }
+        return;
+      }
       if (typing || state.reportOpen) return;
       switch (ev.key) {
         case '/':
@@ -1495,6 +2227,34 @@
           searchInput.focus();
           searchInput.select();
           break;
+        case 'v':
+        case 'V':
+          ev.preventDefault();
+          openViewMenu();
+          break;
+        case 'F':
+        case 'Shift+F':
+          ev.preventDefault();
+          openFilterEditor();
+          break;
+        case 'J':
+        case 'j': {
+          const n = state.nodes.get(state.selected);
+          if (isLogUnit(n)) {
+            ev.preventDefault();
+            openLog('journal', state.selected);
+          }
+          break;
+        }
+        case 'S':
+        case 's': {
+          const n = state.nodes.get(state.selected);
+          if (isLogUnit(n)) {
+            ev.preventDefault();
+            openLog('syslog', state.selected);
+          }
+          break;
+        }
         case 'l':
           toggleLinked();
           break;
@@ -1551,6 +2311,7 @@
       state.outAdj.get(e.from).push(e);
       state.inAdj.get(e.to).push(e);
     }
+    state.bridgeEdges = buildModuleBridges();
   }
 
   function renderHeader() {
@@ -1620,6 +2381,7 @@
       renderHeader();
       buildChips();
       syncControls();
+      updateFilterUI();
       wireControls();
       $('app').hidden = false;
       resizeCanvas();

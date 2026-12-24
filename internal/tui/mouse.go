@@ -4,8 +4,6 @@ import (
 	"fmt"
 
 	tea "github.com/charmbracelet/bubbletea"
-
-	"wire/internal/model"
 )
 
 // paneGeometry mirrors View's layout: innerW = width-4, leftW is the left
@@ -64,24 +62,22 @@ func (m *tuiModel) tabAtX(x int) int {
 	return -1
 }
 
+func (m *tuiModel) tabCount(idx int) int {
+	if idx < 0 || idx >= len(tabs) || m.g == nil {
+		return 0
+	}
+	t := tabs[idx]
+	cnt := 0
+	for _, n := range m.g.Nodes {
+		if t.group == "" || n.Group == t.group {
+			cnt++
+		}
+	}
+	return cnt
+}
+
 func (m *tuiModel) clickTab(idx int) {
-	if idx < 0 || idx >= len(tabs) {
-		return
-	}
-	if m.linked || m.isolated() {
-		m.status = "Linked/Isolate is on — press l or i to exit before switching views."
-		return
-	}
-	if m.subsystemID != "" {
-		m.status = "Subsystem zoom is on — press s or Esc to exit before switching views."
-		return
-	}
-	m.tabIndex = idx
-	if m.tabGroup() == model.GroupNaming {
-		m.showAliases = true
-	}
-	m.rebuildList()
-	m.status = "View: " + tabs[idx].label
+	m.switchTab(idx)
 }
 
 func (m *tuiModel) clickListRow(row int) {
@@ -169,6 +165,15 @@ func (m *tuiModel) clickChooseRow(row int, rightW, contentH int) {
 	m.status = "Moved to " + it.Node.Label + "."
 }
 
+func (m *tuiModel) clickViewRow(row int) {
+	idx := m.viewOffset + row
+	if idx < 0 || idx >= len(tabs) {
+		return
+	}
+	m.viewCursor = idx
+	m.switchTab(idx)
+}
+
 func (m *tuiModel) clickSysRow(row int, relX int) {
 	rows := m.sysRows()
 	start := m.sysOffset
@@ -208,6 +213,7 @@ func (m *tuiModel) handleMouse(msg tea.MouseMsg) {
 	wheelUp := msg.Button == tea.MouseButtonWheelUp || msg.Type == tea.MouseWheelUp
 	wheelDown := msg.Button == tea.MouseButtonWheelDown || msg.Type == tea.MouseWheelDown
 	leftClick := msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress
+	rightClick := msg.Button == tea.MouseButtonRight && msg.Action == tea.MouseActionPress
 
 	if m.mode == "help" {
 		if leftClick {
@@ -291,6 +297,100 @@ func (m *tuiModel) handleMouse(msg tea.MouseMsg) {
 		}
 		return
 	}
+	if m.mode == "views" {
+		if inRight {
+			if wheelUp {
+				m.viewCursor = maxInt(0, m.viewCursor-3)
+				return
+			}
+			if wheelDown {
+				m.viewCursor = minInt(len(tabs)-1, m.viewCursor+3)
+				return
+			}
+			if leftClick {
+				contentLine := y - bodyTop
+				if contentLine >= 3 {
+					m.clickViewRow(contentLine - 3)
+				}
+				return
+			}
+		}
+		if leftClick && y == 1 {
+			if idx := m.tabAtX(x); idx >= 0 {
+				m.switchTab(idx)
+			}
+		}
+		return
+	}
+	if m.mode == "logs" {
+		if inRight {
+			if wheelUp {
+				m.scrollLog(-3)
+				return
+			}
+			if wheelDown {
+				m.scrollLog(3)
+				return
+			}
+		}
+		return
+	}
+	if m.mode == "filter" {
+		if inRight {
+			if wheelUp {
+				if m.filterMenuSel > 0 {
+					m.filterMenuSel--
+				}
+				return
+			}
+			if wheelDown {
+				if m.filterMenuSel < len(m.filterMenuItems)-1 {
+					m.filterMenuSel++
+				}
+				return
+			}
+			if leftClick {
+				contentLine := y - bodyTop
+				if contentLine >= 3 {
+					idx := m.filterMenuOffset + contentLine - 3
+					if idx >= 0 && idx < len(m.filterMenuItems) {
+						m.filterMenuSel = idx
+						m.activateFilterMenuItem(idx)
+					}
+				}
+				return
+			}
+		}
+		return
+	}
+	if m.mode == "filters" {
+		if inRight {
+			if wheelUp {
+				if m.filterEditorSel > 0 {
+					m.filterEditorSel--
+				}
+				return
+			}
+			if wheelDown {
+				if m.filterEditorSel < len(m.filters)-1 {
+					m.filterEditorSel++
+				}
+				return
+			}
+			if leftClick {
+				contentLine := y - bodyTop
+				if contentLine >= 3 {
+					idx := m.filterEditorOffset + contentLine - 3
+					if idx >= 0 && idx < len(m.filters) {
+						m.filterEditorSel = idx
+						m.toggleFilterMode(idx)
+					}
+				}
+				return
+			}
+		}
+		return
+	}
 	if m.mode == "sys" {
 		if inRight {
 			if wheelUp {
@@ -313,6 +413,30 @@ func (m *tuiModel) handleMouse(msg tea.MouseMsg) {
 	}
 
 	// Normal/search modes.
+	if rightClick {
+		if inLeft {
+			contentLine := y - bodyTop
+			if contentLine >= 1 {
+				row := contentLine - 1
+				idx := m.listOffset + row
+				if idx >= 0 && idx < len(m.visible) && (m.mode == "normal" || m.mode == "search") {
+					m.openListFilterFieldMenu(m.visible[idx])
+				}
+			}
+			return
+		}
+		if inRight {
+			contentLine := y - bodyTop
+			lineIdx := m.detailOffset + contentLine
+			for _, hit := range m.detailLinks {
+				if hit.filtered && lineIdx >= hit.start && lineIdx <= hit.end {
+					m.openFilterActionMenu(hit.filter)
+					return
+				}
+			}
+		}
+		return
+	}
 	if leftClick && y == 1 {
 		if idx := m.tabAtX(x); idx >= 0 {
 			m.clickTab(idx)
@@ -347,6 +471,17 @@ func (m *tuiModel) handleMouse(msg tea.MouseMsg) {
 		if wheelDown {
 			m.scrollDetailBy(3)
 			return
+		}
+		if leftClick {
+			contentLine := y - bodyTop
+			lineIdx := m.detailOffset + contentLine
+			for _, hit := range m.detailLinks {
+				if lineIdx >= hit.start && lineIdx <= hit.end && hit.id != "" {
+					m.jumpTo(hit.id)
+					m.status = "Opened referenced object — Upstream shows its dependencies."
+					return
+				}
+			}
 		}
 	}
 }

@@ -73,7 +73,11 @@ with a searchable commit picker.
 - **View captured command output.** Snapshots created with `--extra-commands`
   carry `extras/manifest.json` and raw output files. In the GUI click **Data**
   (or press `x`) to browse them and switch between text, Markdown, JSON, YAML
-  and TOML views; the TUI has the same viewer on `x`.
+  and TOML views; the TUI has the same viewer on `x`; inspector attributes that reference other
+objects (parent PID, systemd unit, devices, paths, mounts, modules) are
+clickable. Right-click an inspector attribute (or a TUI list row) to add a
+whitelist or blacklist `field = value` filter; `F` / Filters opens the editor
+to toggle, remove or clear filters.
 - **Page long output.** Add `--pager` (or `--pager=glow`, `--pager=less`,
   `--pager="less -RFX"`) to report, `info` and `diff` commands. Auto mode uses
   glow for Markdown when available, otherwise `$PAGER`, `less -R` or `more`,
@@ -195,8 +199,10 @@ interactions.
 
 The TUI gives you the same upstream/downstream walk, flow lenses, search, views,
 Linked and isolation modes (all four stops), history, mouse clicks/wheel,
-live driver-priority toggle (`m`) and the `/sys`-modeled subsystem zoom tree
-(`s`) in any 70×16+ terminal — handy over SSH. See the
+live driver-priority toggle (`m`), view selector menu (`v`, also in the GUI and Web UI), libvirt/container view
+(Virt), journal/syslog pager (`J` / `S` on systemd services and sockets), socket and open-file-descriptor explorers and the
+`/sys`-modeled subsystem zoom tree (`s`) in any 70×16+ terminal — handy over
+SSH. See the
 [TUI guide](docs/tui-guide.md), including the isolation stops, subsystem tree
 and driver-priority toggle.
 
@@ -287,12 +293,15 @@ into GitHub, wikis and documentation tools.
 |---|---|
 | **Hardware** | PCI functions and bridges, full USB hub/device chains, platform devices, DRM cards/render nodes/connectors, input devices and handlers, hidraw, I2C, GPIO, LEDs, hwmon, power supplies, thermal zones, RTC, TPM, watchdogs, rfkill, Bluetooth, accelerators, MEI, bsg/scsi-generic, dma-heap, PTP/PPS, and uncovered `/dev` character devices |
 | **Boot & BIOS** | BIOS, system, baseboard and chassis identity (SMBIOS via `dmidecode`, with `/sys/class/dmi/id` fallback), UEFI/Legacy boot mode, Secure Boot/setup state, EFI boot entries and boot order, GRUB and systemd-boot menu entries, running and installed kernels plus command line; `root=` links to the root filesystem |
-| **Services** | systemd units from `/etc`, `/run`, `/usr/lib`/`/lib/systemd/system` plus runtime state/enabled state from `systemctl`: services, sockets, timers, targets, mount/automount/swap/path units, slices, scopes, device units; `requires`/`wants`/`binds to`/`part of` dependency edges, wants/requires directories, mount-unit → WIRE mount links and service/scopes → process links (`runs`) with per-unit process counts |
+| **Services** | All systemd unit types from `/etc`, `/run`, `/usr/lib`/`/lib/systemd/system` plus runtime state/enabled state from `systemctl`: services, sockets, timers, targets, mount/automount/swap/path units, slices, scopes, device units. Parses type-specific directives (socket Listen*/Accept/backlog/options, timer OnCalendar/elapsed/persistent, path conditions, mount/automount/swap settings, service Exec*/user/restart/type, Install Also/Alias) and runtime `systemctl show` properties for every type (Listen, Triggers/TriggeredBy, Result, MainPID/ControlGroup, next/last trigger, socket counters, Where/What/Options). Edges: `requires`/`wants`/`binds to`/`part of` dependencies, wants/requires directories, socket/timer/path `triggers` edges to the activated unit, mount-unit → WIRE mount links and service/scope → process links (`runs`) with per-unit process counts |
 | **Processes** | Running processes from `/proc/<pid>`: PID parent → child tree (`process-tree` edges), command name/line, executable, user/UID/GID, state, threads, RSS, cgroup; systemd service/scope ownership resolved from cgroups, `ControlGroup`/`MainPID` (`process-service` edges) and attached to the unit as `process_count` |
+| **Open Files** | Open file descriptors collected from `/proc/<pid>/fd` for processes (and aggregated in service/scope/container inspectors): fd number, path (including `(deleted)`), type, regular/dir size, mountpoint, filesystem and backing device. Linked process → fd, mount/fs/device → fd (`process-fd`, `fd-mount`, `fd-fs`, `fd-device`) with clickable FD rows in the TUI detail pane, GUI inspector and Web inspector (off by default; —) |
+| **VMs & Containers** | libvirt virtual machines (via `virsh list`/`dumpxml`) and Docker, Podman, Incus, LXD and legacy LXC containers: state, UUID/image/OS, vCPU/memory, command/ports/mounts, profiles/project, IP addresses; links to host QEMU/container processes, VM block disks and bridge/veth netdevs (optional helpers; off by default, `--sections virtualization` / `Virt` chip / TUI Virt tab) |
 | **Storage** | Disks, partitions, device-mapper mappings, LVM PV → VG → LV, MD RAID arrays, loop and zram devices. NVMe controllers are linked to their namespace disks/generic devices (`nvme0 --namespace disk--> nvme0n1`) |
 | **Network** | Physical and virtual interfaces (bridge, bond, VLAN, veth, OVS, WireGuard, TUN/TAP, …), alternate names, MAC addresses, IPv4/IPv6 addresses, default routes, veth peer endpoints, network namespaces and optional Open vSwitch bridges |
+| **Sockets** | Network sockets from `/proc/net/{tcp,tcp6,udp,udp6,raw,raw6,unix,netlink,packet}`: listening/established TCP, UDP, raw, UNIX stream/dgram/seqpacket (including abstract paths), netlink and packet sockets, with local/remote endpoints, state, UID/user, inode, socket options, owner processes (`/proc/<pid>/fd`, `process -> socket` ownership edges) and systemd `.socket` unit → listening socket links; off by default, `--sections sockets` / **Sock** chip / TUI Sockets tab |
 | **TTY & Serial** | `ttyS*`, `ttyUSB*`, `ttyACM*`, `ttyAMA*`, virtual consoles `tty0…63`, `console`, `/dev/tty`, `ptmx`, all `/dev/pts/N` pseudo-terminals and their users, hypervisor consoles |
-| **Filesystems** | Block-backed filesystems (mounted or not), multi-device bcachefs and btrfs, LUKS containers, all mounts in the mount namespace (block, virtual, overlay, FUSE, network), bind/submount hierarchy, swap areas and `/etc/fstab` entries |
+| **Filesystems** | Block-backed filesystems (mounted or not), multi-device bcachefs and btrfs, LUKS containers, all mounts in the mount namespace (block, virtual, overlay, FUSE, network), bind/submount hierarchy, swap areas and `/etc/fstab` entries. Mounted filesystems include live disk usage (size/used/available/usage%) and inode usage (total/used/free/usage%) from `statfs`, shown in the inspector/detail panes, mount subtitles and text mounts table |
 | **Audio** | ALSA cards and PCM devices, PipeWire devices/nodes/ports/links, JACK ports exposed through PipeWire, PulseAudio cards/sinks/sources/streams, Bluetooth audio |
 | **Modules** | Every loaded module from `/proc/modules`, module dependency edges, and driver chains placed between physical hardware and logical nodes — e.g. PCI → `snd_hda_intel` → ALSA card, USB → `usb_storage` → `sd_mod` → disk, PCI → `igc` → netdev. The GUI toolbar **HW→MOD** button (`m`) or `--flip-module-chain` reverses these module links (logical → driver → hardware) |
 | **Aliases** | `/dev/disk/by-*`, `/dev/mapper/*`, `/dev/<vg>/<lv>`, `/dev/block/*`, `/dev/char/*`, `/dev/root`, `/dev/serial/by-*`, `/dev/dri/by-path/*`, `/dev/input/by-*`, `/dev/snd/by-*`, network altnames/MACs/ifalias and other `/dev` symlinks (`/dev/char/MAJ:MIN` is a `char index symlink` to a character device such as the NVMe controller `nvme0`; `/dev/block/MAJ:MIN` is a `block index symlink` to the block disk `nvme0n1`, which is linked downstream of its controller via a `namespace disk` edge). In group/tab views an alias is shown when its target is visible; the Aliases-only view lists all aliases |
@@ -323,14 +332,14 @@ chmod +x wire-linux-amd64
 mv wire-linux-amd64 ~/.local/bin/wire && wire version
 
 # Debian / Ubuntu
-sudo apt install ./wire_1.3.0_amd64.deb
+sudo apt install ./wire_1.4.0_amd64.deb
 
 # Fedora / RHEL-family
-sudo dnf install ./wire-1.3.0-1.x86_64.rpm
+sudo dnf install ./wire-1.4.0-1.x86_64.rpm
 
 # AppImage (no install)
-chmod +x wire-1.3.0-x86_64.AppImage
-./wire-1.3.0-x86_64.AppImage gui
+chmod +x wire-1.4.0-x86_64.AppImage
+./wire-1.4.0-x86_64.AppImage gui
 
 # Verify downloads
 sha256sum -c checksums.txt
@@ -339,7 +348,7 @@ sha256sum -c checksums.txt
 Releases are self-contained static binaries; there is no runtime, C library or
 desktop toolkit dependency. Packages include the `wire(1)` manual page
 (`man wire`). Package maintainers can build the same artifacts
-locally with `make packages VERSION=1.3.0` (see the
+locally with `make packages VERSION=1.4.0` (see the
 [development guide](docs/development.md#packaging-and-releases)).
 
 ### APT and RPM package repositories
@@ -440,7 +449,7 @@ uses `git config --system --add safe.directory '*'` so mounted history repos
 work; use `--user $(id -u):$(id -g)` for host-owned writable volumes. The
 container sees its own `/proc`, `/sys` and `/dev`; use host namespaces/mounts
 or the native packages when you need full host visibility. Build locally with
-`make container VERSION=1.3.0` (amd64 for the host architecture) or
+`make container VERSION=1.4.0` (amd64 for the host architecture) or
 `docker buildx build --platform linux/amd64,linux/arm64 -t wire:local .`.
 
 ### `go install`
@@ -457,7 +466,7 @@ go install github.com/phedders/wire/cmd/wire@latest
 git clone https://github.com/phedders/wire.git
 cd wire
 make build                         # -> bin/wire (static, stripped)
-make packages VERSION=1.3.0        # -> dist/ static binary, deb, rpm, AppImage, checksums
+make packages VERSION=1.4.0        # -> dist/ static binary, deb, rpm, AppImage, checksums
 ./bin/wire version
 ```
 
@@ -511,7 +520,7 @@ wire web --no-commands                  # same web UI as a subcommand
 
 ```sh
 $ wire version
-wire 1.3.0 (format 1)
+wire 1.4.0 (format 1)
 ```
 
 ## Selectors at a glance

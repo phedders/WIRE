@@ -32,6 +32,7 @@ wire gui --git /srv/wire-history --commit HEAD~1   # load a commit directly
 - [Git snapshot history](#git-snapshot-history)
 - [Snapshot diff overlay](#snapshot-diff-overlay)
 - [Extra command data viewer](#extra-command-data-viewer)
+- [Journal and syslog pager](#journal-and-syslog-pager)
 - [Display backends](#display-backends)
 - [Snapshot and debug mode](#snapshot-and-debug-mode)
 - [GUI troubleshooting](#gui-troubleshooting)
@@ -44,12 +45,12 @@ The window is split into five regions:
 
 1. **Header** — WIRE logo and bacronym, host/OS/kernel/counts/collection time,
    and buttons **×** (close), **?** (help), **Export view** (visible scope),
-   **Export** (full graph), **Reload**, **‹ Back**, plus **History** when a Git
+   **Export** (full graph), **Views** (view selector), **Filters** (field-filter editor, count when active), **Reload**, **‹ Back**, plus **History** when a Git
    history repository is loaded (`--git`) and **Data** when the loaded snapshot
    contains captured command outputs (`--extra-commands`).
 2. **Toolbar** — selector and group chips (`All`, `Linked`, then `HW`,
-   `Boot`, `Svc`, `Procs`, `Storage`, `Net`, `TTY`, `FS`, `Audio`, `Mods`,
-   `Aliases`), the
+   `Boot`, `Svc`, `Procs`, `Virt`, `Storage`, `Net`, `Sock`, `FDs`, `TTY`, `FS`, `Audio`,
+   `Mods`, `Aliases`), the
    **HW→MOD** driver-priority button, the **SYS** subsystem zoom menu button,
    flow-lens segments (`All`, `Data`, `Info`), search field (`−`, zoom
    percentage, `+`, `Fit`). At narrower widths the chips become compact and the
@@ -74,22 +75,48 @@ Minimum size and responsive behaviour:
 - In very narrow windows the footer key hints collapse first so the Spacing
   slider stays usable.
 
-### Group chips and defaults
+### View selector
+
+Click the header **Views** button or press `v` to open the **View selector**
+modal. It lists **All** and every group view in canonical tab order (Storage,
+Network, TTY, Filesystems, Audio, Hardware, Modules, Aliases, Boot & BIOS,
+Services, Processes, VMs & Containers, Sockets, Open Files) with object counts
+and the current single view marked. Use `↑`/`↓` or `j`/`k`, `PgUp`/`PgDn`,
+`Home`/`End`, and `Enter`, or click a row; `Esc`/`q`/`v` or clicking the
+backdrop closes it. Choosing a group enables only that group (choosing **All**
+enables every group and disables nothing permanently) while individual group
+chips remain available for custom combinations afterward.
+
+## Group chips and defaults
 
 Initially **Hardware, Boot & BIOS, Storage, Network, TTY, Filesystems and
-Audio** are on; **Services**, **Processes**, **Modules** and **Aliases** are off
+Audio** are on; **Services**, **Processes**, **VMs & Containers**, **Sockets**,
+**Open Files**, **Modules** and **Aliases** are off
 to keep the first view readable.
 
 - Click any group chip to toggle it. Layout recomputes; the selected object is
   kept in view.
-- Click **All** to show every group including services, processes, modules and
-  aliases. When every group is already on, clicking **All** again restores the
-  default set (Hardware, Boot, Storage, Network, TTY, Filesystems, Audio;
-  services, processes, modules and aliases hidden).
+- When **Modules** is off, paths through hidden module nodes are drawn as
+  synthetic `via <module>` edges (`module-bridge`) between visible hardware and
+  logical objects so e.g. USB hardware still connects to its ALSA card; the
+  inspector Upstream/Downstream lists follow the same bridge. Enabling Modules
+  restores the explicit hardware → module → logical edges.
+- Click **All** to enable every system/group, including services, processes,
+  VMs/containers, sockets, open files, modules and aliases. When every group is
+  already on, clicking **All** again disables all systems (hides every group);
+  clicking it once more re-enables them all.
 - **Svc** shows systemd units (services, sockets, timers, targets, mount units,
   …) with dependency edges (`requires`, `wants`, `binds to`, `part of`), state
   (`active`/`inactive`/`degraded`), mount-unit links to WIRE mounts and
   service/scope → process links (`runs`).
+- **FDs** shows open file descriptors from `/proc/<pid>/fd` with fd, path,
+  type/size, mountpoint/filesystem/device and process links.
+- **Sock** shows TCP/UDP/raw IPv4+IPv6, UNIX, netlink and packet sockets from
+  `/proc/net`, with local/remote endpoints, state, user, owner processes and
+  links to systemd `.socket` units.
+- **Virt** shows libvirt virtual machines and Docker/Podman/Incus/LXD/LXC
+  containers with state, image/OS, resources, disks/interfaces, IP addresses and
+  links to host QEMU/container processes, VM disks and network devices.
 - **Procs** shows the running process tree from `/proc`: PID parent → child
   edges, label = command name, subtitle with PID/user/state/command line, and
   an inspector with executable, user/UID/GID, threads, RSS, cgroup and systemd
@@ -180,6 +207,8 @@ serials and UUIDs.
 | Choose search result | click a row in the results dropdown | `↑`/`↓` or `Home`/`End`, `PgUp`/`PgDn` move; `Enter` selects; wheel scrolls the list |
 | Clear search | click `×` in the search field | `Esc` in search; `Esc` when a query is active |
 | Toggle group chip | click chip or **All** | — |
+| View selector | click **Views** header button, then click a view | `v` opens; `↑`/`↓`/`j`/`k`, `PgUp`/`PgDn`, `Home`/`End`, `Enter` selects; `Esc`/`q`/`v` closes |
+| Field filters | right-click inspector attribute; **Filters** button opens editor; click rows/×/Clear all | `F` editor; `w`/space toggle; `d`/Del remove; `c` clear; `Esc` close |
 | Show/hide aliases | `Aliases` chip | `a` |
 | Flow lens | click `All` / `Data` / `Info` | `f` cycles All → Data → Info |
 | Linked selector | `Linked` chip | `l` |
@@ -195,6 +224,7 @@ serials and UUIDs.
 | Git commit picker | **History** button (git mode) or type/click rows when open; **Set base** / **Diff** buttons | `h` opens; type to filter; `↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End`; `Enter` or click loads; `Ctrl+B` set base; `Ctrl+D` diff; `D` opens diff-pick; `Esc` closes |
 | Snapshot diff overlay | wheel scrolls content | `↑`/`↓`/`j`/`k`, `PgUp`/`PgDn`, `Home`/`End` scroll; `h` history; `Esc`/`q`/`D` closes |
 | Extra data viewer | **Data** button (when snapshot has extras); click command rows and format chips | `x` opens; `↑`/`↓` choose output; `t` cycles format; `PgUp`/`PgDn`/`Home`/`End`/wheel scroll; `Esc` closes |
+| Journal / syslog pager | select a systemd service/socket, click **Journal (J)** or **Syslog (S)** in the inspector | `J` journal, `S` syslog (service/socket only); `↑`/`↓`/`j`/`k`, `PgUp`/`PgDn`, `Home`/`End` scroll; `Esc` closes; `J`/`S` switches source |
 | Help overlay | `?` button | `?`; `Esc`, `Enter`, `?`, `q` or any click closes |
 | Quit | `×` | `q`, `Ctrl+Q`, `Ctrl+C` |
 
@@ -205,6 +235,35 @@ Notes:
 - While the help overlay is open, most keys are ignored until it is closed.
 - Search typing appends to the query; `Backspace` deletes, `Ctrl+U` clears.
   Search matches are highlighted with an amber border and dot.
+
+### Clickable attribute references
+
+Attribute values that reference another graph object are highlighted and
+clickable throughout the inspector (and the same hover/click behavior applies
+to TUI detail rows and Web inspector rows): parent PID/PPID → process node,
+`systemd_unit`/unit fields → systemd unit node, device/path/mountpoint/sysfs →
+matching device/mount node, module/driver → module node, target/VG and other
+exact path/ID/label references. Clicking anywhere on the attribute row (or its
+value) selects that referenced object and centers the layout on it; non-reference
+values such as state codes remain plain text.
+
+## Field filters (whitelist / blacklist)
+
+Right-click an attribute row in the inspector to open a field filter menu:
+**Whitelist <Field> = <value>** shows only objects whose field equals that
+value; **Blacklist <Field> = <value>** hides matching objects. The menu also
+offers **Filter editor…** and **Clear all filters (N)**; `w`/`b`/`e`/`c` and
+`↑`/`↓`/`Enter` work while it is open, `Esc` closes. Whitelist requires the
+field to exist and match case-insensitively; blacklist keeps objects missing
+the field.
+
+The **Filters** header button (label includes the active count) or `F` opens
+the modal **Filter editor**: each filter shows a green `[W]` or red `[B]`
+badge and `field = value`; click a row (or `w`/space) to toggle
+whitelist/blacklist, click its **×** (`d`/Del) to remove, and **Clear all
+filters** (`c`) to remove everything. `↑`/`↓`/`j`/`k`, PgUp/PgDn, Home/End move;
+`Esc`/`q`/`F`/Close closes. Filters compose with group chips, view selector,
+Linked/isolation and search, and re-fit the canvas when changed.
 
 ## Tooltips
 
@@ -279,6 +338,7 @@ many group chips.
 | `/sys/firmware` | `dmi` (BIOS/system/board/chassis), `efi` (boot mode + EFI entries), `boot` (bootloaders, menu entries, kernels) |
 | `/sys/module` | Loaded kernel modules |
 | `/dev` | `char` (uncovered character devices), `aliases` (all naming aliases) |
+| `/virt` (WIRE view) | `vms` (libvirt/Incus VMs), `containers` (Docker/Podman/Incus/LXD/LXC) |
 
 Each row shows its object count. Top-level branches default expanded; collapse
 any branch to shorten the list. `/sys` and `/dev` branches are disjoint by
@@ -604,7 +664,7 @@ $XDG_CONFIG_HOME/wire/gui.json      # ~/.config/wire/gui.json by default on Linu
 Saved on exit (closing the window, `q`, `Ctrl+Q`/`Ctrl+C` or the toolbar `×`):
 
 - **Group chips** — every group's on/off state, including Services, Processes,
-  Modules and Aliases;
+  VMs & Containers, Sockets, Open Files, Modules and Aliases;
 - **Flow lens** — All / Data / Info;
 - **Spacing** — the base slider factor (dense-tier adaptive expansion is
   computed automatically and not stored);
@@ -721,6 +781,35 @@ overlay without changing the loaded snapshot graph:
 
 ![WIRE GUI snapshot diff overlay](screenshots/gui-diff.png)
 
+## Open file descriptors in the inspector
+
+Select a process, or a service/scope/container with linked processes, to show
+an **OPEN FILE DESCRIPTORS** section in the inspector. Each clickable row shows
+`fd N path` with type, size, mountpoint, filesystem and backing device. Click
+a row to select its FD node (`fd:<pid>:<fd>`); the inspector then exposes the
+full attributes and the clickable upstream chain to the owning process, mount,
+filesystem and storage/hardware device nodes. Generic pseudo-descriptors
+(pipes, sockets, anon_inode) are skipped.
+
+## Journal and syslog pager
+
+Select a systemd **service** or **socket** object. The inspector actions show
+**Journal (J)** and **Syslog (S)** buttons, and the same uppercase key
+shortcuts work from the keyboard:
+
+- **`J`** opens a modal pager with the recent `journalctl --no-pager --unit
+  <unit> --lines 500` output.
+- **`S`** opens a modal pager with relevant lines from the common syslog files
+  (`/var/log/syslog`, `/var/log/messages`, `/var/log/system.log`,
+  `/var/log/daemon.log`, `/var/log/auth.log`, `/var/log/user.log`; override via
+  `WIRE_SYSLOG_PATH`), matching the unit name/base/ExecStart executable.
+
+The pager overlay scrolls with `↑`/`↓` or `j`/`k`, `PgUp`/`PgDn`, `Home`/`End`,
+or the mouse wheel; `J`/`S` switches between journal and syslog for the same
+unit, and `Esc`/`q` or clicking the backdrop closes it. Other objects only get
+a status hint. The web UI exposes the same modal pager and a protected
+`/api/logs?kind=journal|syslog&id=<node>` endpoint.
+
 ## Extra command data viewer
 
 Snapshots created with `wire --format git ... --extra-commands FILE_OR_DIR` store
@@ -807,7 +896,7 @@ Snapshot-only environment variables (ignored in normal GUI runs):
 
 | Variable | Values | Effect |
 |---|---|---|
-| `WIRE_SNAPSHOT_GROUPS` | `all` or `hw,boot,services,processes,storage,net,tty,fs,audio,modules,aliases` (`svc`, `procs`/`pids`, `units` accepted) | Override enabled group chips |
+| `WIRE_SNAPSHOT_GROUPS` | `all` or `hw,boot,services,processes,virt,storage,net,tty,fs,audio,modules,aliases` (`svc`, `procs`/`pids`, `vms`/`containers`, `units` accepted) | Override enabled group chips |
 | `WIRE_SNAPSHOT_SELECT` | node ID | Select an object; enables its group if needed |
 | `WIRE_SNAPSHOT_FLOW` | `all`, `data`, `info` | Flow lens |
 | `WIRE_SNAPSHOT_ISOLATION` | `off`, `related`, `direct`, `deps`, `only` (or `0`–`4`) | Move the Isolation slider to that stop |

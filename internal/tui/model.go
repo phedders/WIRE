@@ -15,9 +15,13 @@ import (
 	"wire/internal/collect"
 	"wire/internal/diff"
 	"wire/internal/extras"
+	"wire/internal/fds"
+	"wire/internal/filter"
 	"wire/internal/gitstore"
 	"wire/internal/layout"
+	"wire/internal/logs"
 	"wire/internal/model"
+	"wire/internal/refs"
 	"wire/internal/render"
 	"wire/internal/subsystem"
 )
@@ -39,6 +43,9 @@ var tabs = []struct {
 	{"0", "Boot", model.GroupBoot},
 	{"", "Services", model.GroupServices},
 	{"", "Procs", model.GroupProcesses},
+	{"", "Virt", model.GroupVirtualization},
+	{"", "Sockets", model.GroupSockets},
+	{"", "FDs", model.GroupOpenFiles},
 }
 
 // Isolation stops mirror the GUI slider (Off -> Related -> Direct ->
@@ -79,6 +86,19 @@ func tuiIsoShort(level int) string {
 	return "Off"
 }
 
+type detailLink struct {
+	start, end int
+	id         string
+	filtered   bool
+	filter     filter.Filter
+}
+
+type filterMenuItem struct {
+	label  string
+	kind   string // whitelist, blacklist, field, editor, clear
+	filter filter.Filter
+}
+
 type tuiModel struct {
 	g       *model.Graph
 	opts    Options
@@ -98,6 +118,7 @@ type tuiModel struct {
 	mode          string // normal, search, choose, sys, help
 	selected      string
 	visible       []*model.Node
+	detailLinks   []detailLink
 	listOffset    int
 	detailOffset  int
 	detailMax     int
@@ -130,9 +151,27 @@ type tuiModel struct {
 	diffLines   []string
 	diffWidth   int
 
+	logView    logs.View
+	logLines   []string
+	logWidth   int
+	logScroll  int
+	logVisible int
+
+	filters            []filter.Filter
+	filterMenuTitle    string
+	filterMenuNote     string
+	filterMenuItems    []filterMenuItem
+	filterMenuSel      int
+	filterMenuOffset   int
+	filterEditorSel    int
+	filterEditorOffset int
+
 	sysExpanded map[string]bool
 	sysCursor   string
 	sysOffset   int
+
+	viewCursor int
+	viewOffset int
 
 	history []string
 	status  string
@@ -283,6 +322,9 @@ func (m *tuiModel) aliasTargetVisible(n *model.Node, seen map[string]bool) bool 
 }
 
 func (m *tuiModel) nodeAllowed(n *model.Node, subMatch func(*model.Node) bool) bool {
+	if !filter.Allowed(m.filters, n) {
+		return false
+	}
 	if subMatch != nil {
 		// Subsystem zoom suspends view tabs and the alias toggle, just like
 		// the GUI; an active search filter still narrows the branch.
@@ -359,6 +401,10 @@ func tuiKindOrder(kind string) int {
 		return 23
 	case "route":
 		return 24
+	case "netsocket":
+		return 25
+	case "fd":
+		return 26
 	case "tty":
 		return 30
 	case "alsa", "alsa-pcm":
@@ -569,7 +615,7 @@ func (m *tuiModel) rebuildList() {
 	var vis []*model.Node
 	for _, n := range m.g.Nodes {
 		if scope != nil {
-			if scope[n.ID] && (subMatch == nil || subMatch(n)) {
+			if scope[n.ID] && (subMatch == nil || subMatch(n)) && filter.Allowed(m.filters, n) {
 				vis = append(vis, n)
 			}
 			continue
@@ -859,6 +905,86 @@ func (m *tuiModel) cycleTab(delta int) {
 	m.status = "View: " + tabs[m.tabIndex].label
 }
 
+// switchTab selects view idx, enforcing the same guards as the view tabs and
+// digit shortcuts. It reports whether the view changed.
+func (m *tuiModel) switchTab(idx int) bool {
+	if idx < 0 || idx >= len(tabs) {
+		return false
+	}
+	if m.linked || m.isolated() {
+		m.status = "Linked/Isolate is on — press l or i to exit before switching views."
+		return false
+	}
+	if m.subsystemID != "" {
+		m.status = "Subsystem zoom is on — press s or Esc to exit before switching views."
+		return false
+	}
+	m.tabIndex = idx
+	if m.tabGroup() == model.GroupNaming {
+		m.showAliases = true
+	}
+	m.rebuildList()
+	m.detailOffset = 0
+	m.mode = "normal"
+	m.status = "View: " + tabs[idx].label
+	return true
+}
+
+func (m *tuiModel) openViewMenu() {
+	if m.linked || m.isolated() {
+		m.status = "Linked/Isolate is on — press l or i to exit before switching views."
+		return
+	}
+	if m.subsystemID != "" {
+		m.status = "Subsystem zoom is on — press s or Esc to exit before switching views."
+		return
+	}
+	m.mode = "views"
+	m.viewCursor = m.tabIndex
+	m.viewOffset = 0
+	m.status = "View menu: choose a view to jump to (↑↓ move, Enter switch, Esc close)."
+}
+
+func (m *tuiModel) updateViews(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if isPageDownKey(msg) {
+		m.viewCursor = minInt(len(tabs)-1, m.viewCursor+5)
+		return m, nil
+	}
+	if isPageUpKey(msg) {
+		m.viewCursor = maxInt(0, m.viewCursor-5)
+		return m, nil
+	}
+	switch msg.String() {
+	case "esc", "q", "v":
+		m.mode = "normal"
+		m.status = "View menu closed."
+	case "up", "k":
+		if m.viewCursor > 0 {
+			m.viewCursor--
+		}
+	case "down", "j":
+		if m.viewCursor < len(tabs)-1 {
+			m.viewCursor++
+		}
+	case "home":
+		m.viewCursor = 0
+	case "end":
+		m.viewCursor = len(tabs) - 1
+	case "enter", "return", " ":
+		m.switchTab(m.viewCursor)
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9", "0":
+		key := msg.String()
+		for i, t := range tabs {
+			if t.key == key {
+				m.viewCursor = i
+				m.switchTab(i)
+				break
+			}
+		}
+	}
+	return m, nil
+}
+
 // ---- update ----
 
 func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -885,10 +1011,18 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateChoose(msg)
 		case "sys":
 			return m.updateSys(msg)
+		case "views":
+			return m.updateViews(msg)
 		case "history":
 			return m.updateHistory(msg)
 		case "extras":
 			return m.updateExtras(msg)
+		case "logs":
+			return m.updateLogs(msg)
+		case "filter":
+			return m.updateFilterMenu(msg)
+		case "filters":
+			return m.updateFilterEditor(msg)
 		case "diff":
 			return m.updateDiff(msg)
 		case "search":
@@ -929,6 +1063,10 @@ func (m *tuiModel) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.openExtras()
 	case "D", "shift+d":
 		m.openHistoryForDiff()
+	case "J", "shift+j":
+		m.openLog("journal")
+	case "S", "shift+s":
+		m.openLog("syslog")
 	case "up", "k":
 		if idx := m.indexOfSelected(); idx > 0 {
 			m.selected = m.visible[idx-1].ID
@@ -969,24 +1107,13 @@ func (m *tuiModel) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.cycleTab(1)
 	case "shift+tab":
 		m.cycleTab(-1)
+	case "v":
+		m.openViewMenu()
 	case "1", "2", "3", "4", "5", "6", "7", "8", "9", "0":
-		if m.linked || m.isolated() {
-			m.status = "Linked/Isolate is on — press l or i to exit before switching views."
-			break
-		}
-		if m.subsystemID != "" {
-			m.status = "Subsystem zoom is on — press s or Esc to exit before switching views."
-			break
-		}
 		key := msg.String()
 		for i, t := range tabs {
 			if t.key == key {
-				m.tabIndex = i
-				if m.tabGroup() == model.GroupNaming {
-					m.showAliases = true
-				}
-				m.rebuildList()
-				m.status = "View: " + tabs[m.tabIndex].label
+				m.switchTab(i)
 				break
 			}
 		}
@@ -1008,6 +1135,8 @@ func (m *tuiModel) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		} else if m.linked {
 			m.toggleLinked()
 		}
+	case "F", "shift+f":
+		m.openFilterEditor()
 	case "f":
 		switch m.flow {
 		case model.FlowAll:
@@ -1772,6 +1901,9 @@ func (m *tuiModel) View() string {
 	} else if m.linked {
 		ctx += "  " + lipgloss.NewStyle().Bold(true).Foreground(accent).Render(fmt.Sprintf("linked: %d relevant", m.relevantCount()))
 	}
+	if len(m.filters) > 0 {
+		ctx += "  " + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fbbf24")).Render(fmt.Sprintf("filters: %d", len(m.filters)))
+	}
 	if m.mode == "search" {
 		ctx += "   " + lipgloss.NewStyle().Bold(true).Foreground(accent).Render("Search: ") + m.query + lipgloss.NewStyle().Foreground(accent).Render("█")
 		if m.query != "" {
@@ -1786,6 +1918,9 @@ func (m *tuiModel) View() string {
 	if m.mode == "sys" {
 		ctx += "   " + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fbbf24")).Render("subsystem zoom ↑↓ ←→ Enter zoom Esc cancel")
 	}
+	if m.mode == "views" {
+		ctx += "   " + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fbbf24")).Render("view menu ↑↓ Enter switch Esc cancel")
+	}
 	if m.mode == "history" {
 		hint := "history: type to filter ↑↓ Enter load Esc close"
 		if m.historyDiffPick {
@@ -1796,6 +1931,12 @@ func (m *tuiModel) View() string {
 		ctx += "   " + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fbbf24")).Render(hint)
 	} else if m.mode == "extras" {
 		ctx += "   " + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fbbf24")).Render("extra data: ↑↓ output · t format · PgUp/PgDn scroll · Esc close")
+	} else if m.mode == "logs" {
+		ctx += "   " + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fbbf24")).Render("log pager: ↑↓/j/k PgUp/PgDn scroll · Esc close")
+	} else if m.mode == "filter" {
+		ctx += "   " + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fbbf24")).Render("filter menu: ↑↓ Enter select · Esc close")
+	} else if m.mode == "filters" {
+		ctx += "   " + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fbbf24")).Render("filter editor: ↑↓ select · w toggle · d remove · c clear · Esc close")
 	} else if m.mode == "diff" {
 		ctx += "   " + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fbbf24")).Render("diff: ↑↓ PgUp/PgDn scroll · Esc close")
 	} else if m.gitRepo != "" {
@@ -1904,10 +2045,18 @@ func (m *tuiModel) View() string {
 		rightLines = m.chooseLines(rightW, contentH)
 	case "sys":
 		rightLines = m.subsystemLines(rightW, contentH)
+	case "views":
+		rightLines = m.viewLines(rightW, contentH)
 	case "history":
 		rightLines = m.historyLines(rightW, contentH)
 	case "extras":
 		rightLines = m.extrasDetailLines(rightW, contentH)
+	case "logs":
+		rightLines = m.logsDetailLines(rightW, contentH)
+	case "filter":
+		rightLines = m.filterMenuLines(rightW, contentH)
+	case "filters":
+		rightLines = m.filterEditorLines(rightW, contentH)
 	case "diff":
 		rightLines = m.diffContentLines(rightW, contentH)
 	default:
@@ -1921,7 +2070,7 @@ func (m *tuiModel) View() string {
 	body := lipgloss.JoinHorizontal(lipgloss.Top, leftBox, rightBox)
 
 	// Footer.
-	hints := "↑↓ · PgUp/Dn · Shift/Ctrl+↑↓ detail · u/d · i iso · I stop · l link · f flow · m prio · s sys · h hist · x data · D diff · Tab · / find · a · Bksp · r · e export · ?/q"
+	hints := "↑↓ · PgUp/Dn · Shift/Ctrl+↑↓ detail · u/d · i iso · I stop · l link · f flow · F filters · m prio · s sys · v views · h hist · x data · D diff · J journal · S syslog · Tab · / find · a · Bksp · r · e export · ?/q"
 	footer1 := lipgloss.NewStyle().Foreground(muted).Render(ansi.Truncate(hints, m.width, "…"))
 	line2 := ""
 	if m.mode == "help" {
@@ -1934,6 +2083,8 @@ func (m *tuiModel) View() string {
 		line2 = lipgloss.NewStyle().Foreground(accent).Render("Type to filter · ↑↓/PgUp/PgDn select · Enter accept · Esc clear")
 	} else if m.mode == "sys" {
 		line2 = lipgloss.NewStyle().Foreground(accent).Render("↑↓/j/k move · ←/→ or h/l expand/collapse · Home/End · PgUp/PgDn · Enter zoom · Esc/s close")
+	} else if m.mode == "views" {
+		line2 = lipgloss.NewStyle().Foreground(accent).Render("↑↓/j/k move · Home/End · PgUp/PgDn · Enter switch · digits jump · Esc/v close")
 	} else if m.mode == "history" {
 		hint := "Type to filter commits · ↑↓/PgUp/PgDn select · Enter load snapshot · Esc close"
 		if m.historyDiffPick {
@@ -1944,6 +2095,18 @@ func (m *tuiModel) View() string {
 		line2 = lipgloss.NewStyle().Foreground(accent).Render(hint)
 	} else if m.mode == "extras" {
 		line2 = lipgloss.NewStyle().Foreground(accent).Render("↑↓ choose output · t cycles format · PgUp/PgDn scroll · Esc close")
+	} else if m.mode == "filter" {
+		line2 = lipgloss.NewStyle().Foreground(accent).Render("↑↓/j/k move · Enter choose · Esc/q close")
+	} else if m.mode == "filters" {
+		line2 = lipgloss.NewStyle().Foreground(accent).Render("↑↓/j/k move · w/space toggle whitelist/blacklist · d/Del remove · c clear all · Esc/q/F close")
+	} else if m.mode == "logs" {
+		total := len(m.logLines)
+		first := m.logScroll + 1
+		last := minInt(total, m.logScroll+m.logVisible)
+		if total == 0 {
+			first, last = 0, 0
+		}
+		line2 = lipgloss.NewStyle().Foreground(accent).Render(fmt.Sprintf("%s · %d–%d of %d · ↑↓/j/k PgUp/PgDn scroll · J journal · S syslog · Esc closes", m.logView.Title, first, last, total))
 	} else if m.mode == "diff" {
 		line2 = lipgloss.NewStyle().Foreground(accent).Render("↑↓/PgUp/PgDn/Home/End scroll diff · h history · Esc close (returns to snapshot)")
 	} else if m.status != "" {
@@ -2034,6 +2197,73 @@ func (m *tuiModel) subsystemLines(w, h int) []string {
 	if footer && len(lines) < h {
 		footerText := fmt.Sprintf("  %d–%d of %d · ↑↓ move · ←→ expand/collapse · Enter zoom · Esc close",
 			m.sysOffset+1, minInt(len(rows), m.sysOffset+avail), len(rows))
+		lines = append(lines, muted.Render(ansi.Truncate(footerText, w, "…")))
+	}
+	return lines
+}
+
+func (m *tuiModel) viewLines(w, h int) []string {
+	accent := lipgloss.Color("#38bdf8")
+	muted := lipgloss.NewStyle().Foreground(lipgloss.Color("#94a3b8"))
+	bold := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fbbf24"))
+	lines := []string{
+		bold.Render(ansi.Truncate(" View menu — jump to a system view", w, "…")),
+		muted.Render(ansi.Truncate(" Choose a view to switch the object list; Esc cancels.", w, "…")),
+		"",
+	}
+	if len(tabs) == 0 {
+		return lines
+	}
+	avail := h - len(lines)
+	if avail < 1 {
+		avail = 1
+	}
+	footer := len(tabs) > avail
+	if footer && avail > 1 {
+		avail--
+	}
+	if m.viewCursor < 0 {
+		m.viewCursor = 0
+	}
+	if m.viewCursor >= len(tabs) {
+		m.viewCursor = len(tabs) - 1
+	}
+	if m.viewCursor < m.viewOffset {
+		m.viewOffset = m.viewCursor
+	}
+	if m.viewCursor >= m.viewOffset+avail {
+		m.viewOffset = m.viewCursor - avail + 1
+	}
+	maxOff := len(tabs) - avail
+	if maxOff < 0 {
+		maxOff = 0
+	}
+	if m.viewOffset > maxOff {
+		m.viewOffset = maxOff
+	}
+	if m.viewOffset < 0 {
+		m.viewOffset = 0
+	}
+	for i := m.viewOffset; i < len(tabs) && i < m.viewOffset+avail && len(lines) < h; i++ {
+		t := tabs[i]
+		key := "  "
+		if t.key != "" {
+			key = t.key + " "
+		}
+		active := "  "
+		if i == m.tabIndex {
+			active = lipgloss.NewStyle().Foreground(accent).Render("● ")
+		}
+		label := fmt.Sprintf("%s%-14s %d object%s", key, t.label, m.tabCount(i), pluralTUI(m.tabCount(i)))
+		plain := fmt.Sprintf("%s%s", active, label)
+		if i == m.viewCursor {
+			lines = append(lines, lipgloss.NewStyle().Background(lipgloss.Color("#17324d")).Bold(true).Width(w).Render("▸ "+ansi.Truncate(plain, w-2, "…")))
+		} else {
+			lines = append(lines, "  "+ansi.Truncate(plain, w-2, "…"))
+		}
+	}
+	if footer && len(lines) < h {
+		footerText := fmt.Sprintf("  %d–%d of %d · ↑↓ move · Enter switch · Esc close", m.viewOffset+1, minInt(len(tabs), m.viewOffset+avail), len(tabs))
 		lines = append(lines, muted.Render(ansi.Truncate(footerText, w, "…")))
 	}
 	return lines
@@ -2140,7 +2370,8 @@ func (m *tuiModel) helpLines(w int) []string {
 		"                    (one neighbour: jump; several: chooser)",
 		"  Backspace         go back in the walk history",
 		"  Tab / Shift+Tab   cycle views (All, Storage, Net, TTY, Filesystems,",
-		"  or 1…9, 0         Audio, HW, Modules, Aliases, Boot & BIOS, Services, Procs)",
+		"  or 1…9, 0         Audio, HW, Modules, Aliases, Boot & BIOS, Services, Procs, Virt, Sockets, FDs)",
+		"  v                 view menu: jump to any view/system (↑↓ Enter; Esc closes)",
 		"  /                 search/filter id, label, attrs, IP, UUID, mountpoint",
 		"                    Enter keeps the filter; Esc clears it",
 		"",
@@ -2164,6 +2395,11 @@ func (m *tuiModel) helpLines(w int) []string {
 		"                    i + l combine: only the full relevant closure",
 		"  r                 re-scan the system",
 		"  e / E             export full graph / visible view to ./wire-export (wire*. / wire-view*)",
+		"  click             click an OPEN FILE DESCRIPTORS row in the detail pane to inspect the file",
+		"  right click       right-click a detail attribute or list row to whitelist/blacklist its field = value",
+		"  F                 filter editor: list/toggle/remove/clear active whitelist/blacklist filters",
+		"  J                 journal for the selected systemd service/socket (scrollable pager)",
+		"  S                 scan syslog for the selected systemd service/socket (scrollable pager)",
 		"  ?                 this help (↑↓/PgUp/PgDn scroll; any other key closes)",
 		"  q                 quit",
 		accent.Render("Reading the map"),
@@ -2179,6 +2415,7 @@ func (m *tuiModel) helpLines(w int) []string {
 }
 
 func (m *tuiModel) detailLines(w int, h int) []string {
+	m.detailLinks = nil
 	n := m.g.Node(m.selected)
 	if n == nil {
 		return []string{lipgloss.NewStyle().Foreground(lipgloss.Color("#94a3b8")).Render("No object selected.")}
@@ -2216,12 +2453,14 @@ func (m *tuiModel) detailLines(w int, h int) []string {
 	}
 	lines = append(lines, muted.Render(strings.Repeat("─", maxInt(10, minInt(w, 60)))))
 	lines = append(lines, accent.Render("ATTRIBUTES"))
+	linkStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#38bdf8")).Underline(true)
 	for _, k := range n.SortedAttrKeys() {
 		v := n.Attrs[k]
 		if v == "" {
 			continue
 		}
 		label := model.AttrDisplayName(k)
+		linkTarget := refs.ResolveAttr(m.g, n, k, v)
 		if strings.Contains(v, "\n") {
 			lines = append(lines, keyStyle.Render(label+":"))
 			for _, part := range strings.Split(v, "\n") {
@@ -2231,17 +2470,47 @@ func (m *tuiModel) detailLines(w int, h int) []string {
 			}
 			continue
 		}
+		start := len(lines)
 		wrapped := wrapPlain(label+": "+v, w, "  ")
 		for i, ln := range wrapped {
 			if i == 0 {
 				rest := strings.TrimPrefix(ln, label+": ")
-				lines = append(lines, keyStyle.Render(label+": ")+textCol.Render(rest))
+				restStyled := textCol.Render(rest)
+				if linkTarget != nil {
+					restStyled = linkStyle.Render(rest)
+				}
+				lines = append(lines, keyStyle.Render(label+": ")+restStyled)
+			} else if linkTarget != nil && strings.TrimSpace(ln) != "" {
+				lines = append(lines, linkStyle.Render(ln))
 			} else {
 				lines = append(lines, textCol.Render(ln))
 			}
 			if len(lines) > 600 {
 				break
 			}
+		}
+		dl := detailLink{start: start, end: len(lines) - 1, filtered: true, filter: filter.FromAttr(k, v, true)}
+		if linkTarget != nil {
+			dl.id = linkTarget.ID
+		}
+		m.detailLinks = append(m.detailLinks, dl)
+	}
+	if openFDs := fds.ForNode(m.g, n); len(openFDs) > 0 {
+		lines = append(lines, "")
+		lines = append(lines, accent.Render(fmt.Sprintf("OPEN FILE DESCRIPTORS  (%d)  ", len(openFDs)))+muted.Render("click to inspect size · path · fs/device"))
+		for _, fd := range openFDs {
+			start := len(lines)
+			path := fd.Attrs["path"]
+			if fd.Attrs["deleted"] == "yes" {
+				path += " (deleted)"
+			}
+			extra := fds.Summary(fd)
+			plain := fmt.Sprintf("  fd %-4s %s", fd.Attrs["fd"], path)
+			if extra != "" {
+				plain += "  ·  " + extra
+			}
+			lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color("#e2e8f0")).Render(ansi.Truncate(plain, w, "…")))
+			m.detailLinks = append(m.detailLinks, detailLink{start: start, end: start, id: fd.ID})
 		}
 	}
 	up := m.g.Upstream(n.ID, m.flow)
@@ -2252,7 +2521,9 @@ func (m *tuiModel) detailLines(w int, h int) []string {
 		lines = append(lines, muted.Render("  (none in "+m.flow+" flow)"))
 	}
 	for _, nb := range up {
+		start := len(lines)
 		lines = append(lines, m.neighborLine(nb, w, false))
+		m.detailLinks = append(m.detailLinks, detailLink{start: start, end: start, id: nb.Node.ID})
 	}
 	lines = append(lines, "")
 	lines = append(lines, accent.Render(fmt.Sprintf("▼ DOWNSTREAM  (%d)  %s", len(down), muted.Render("consumers · targets of aliases"))))
@@ -2260,7 +2531,9 @@ func (m *tuiModel) detailLines(w int, h int) []string {
 		lines = append(lines, muted.Render("  (none in "+m.flow+" flow)"))
 	}
 	for _, nb := range down {
+		start := len(lines)
 		lines = append(lines, m.neighborLine(nb, w, true))
+		m.detailLinks = append(m.detailLinks, detailLink{start: start, end: start, id: nb.Node.ID})
 	}
 	_ = h
 	m.detailMax = maxInt(0, len(lines)-h)
