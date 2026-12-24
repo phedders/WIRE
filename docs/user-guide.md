@@ -114,8 +114,8 @@ docker run --rm --entrypoint man ghcr.io/phedders/wire:latest wire
 ```
 
 - **Tags:** `latest` (current main build or latest non-prerelease release),
-  `main`/`edge` and `sha-<short>` for `main` pushes; release tags `v1.8.0`
-  publish `1.8.0`, `1.3`, `1` and `latest` (prerelease tags only publish their
+  `main`/`edge` and `sha-<short>` for `main` pushes; release tags `v1.9.0`
+  publish `1.9.0`, `1.3`, `1` and `latest` (prerelease tags only publish their
   version). Every build also gets `sha-<short>`.
 - **Root/user:** the image runs as root by default and configures Git
   `safe.directory=*` system-wide so mounted repositories work. Use
@@ -126,7 +126,7 @@ docker run --rm --entrypoint man ghcr.io/phedders/wire:latest wire
   use the native packages/binary or run the container with appropriate host
   namespaces and mounts. `git` history and `--extra-commands` operations work
   normally inside the container.
-- Local builds: `make container VERSION=1.8.0` builds a local `wire:local`
+- Local builds: `make container VERSION=1.9.0` builds a local `wire:local`
   image for the host architecture; the workflow uses Buildx/QEMU to build both
   architectures.
 
@@ -156,10 +156,10 @@ CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/wire ./cmd/wire
 Package locally (needs `dpkg-deb`, `rpmbuild`; AppImage downloads `appimagetool`):
 
 ```sh
-make packages VERSION=1.8.0 GOARCH=amd64   # -> dist/wire-linux-amd64,
-                                           #    wire_1.8.0_amd64.deb,
-                                           #    wire-1.8.0-1.x86_64.rpm,
-                                           #    wire-1.8.0-x86_64.AppImage,
+make packages VERSION=1.9.0 GOARCH=amd64   # -> dist/wire-linux-amd64,
+                                           #    wire_1.9.0_amd64.deb,
+                                           #    wire-1.9.0-1.x86_64.rpm,
+                                           #    wire-1.9.0-x86_64.AppImage,
                                            #    checksums.txt
 ```
 
@@ -657,7 +657,7 @@ schema (`format_version` is `1`):
 ```json
 {
   "format_version": 1,
-  "generator": "wire 1.8.0",
+  "generator": "wire 1.9.0",
   "generated_at": "2026-12-23T13:58:52Z",
   "hostname": "host",
   "kernel": "7.4-amd64",
@@ -826,15 +826,23 @@ wire --format git --git-dir /srv/wire-history --extra-commands /etc/wire/checks.
   `duration_ms`, source file and line, `bytes`, detected `format` and output
   `file`. Timeouts are killed as a process group and reported with `error` and
   `exit_code: -1`.
-- Output IDs are derived from a sanitised/stripped version of the command
-  itself: lower-cased, quotes/backticks and control characters removed, spaces
-  as well as colons/semicolons and other punctuation converted to collapsed
-  `_`/`-` separators (for example
-  `printf '{"ok":true}\n'` → `printf_ok_true_n`). IDs are capped in length and
-  made unique with `-2`, `-3`, … suffixes when commands sanitise to the same
-  name or repeat. If the command is entirely punctuation the command-list
-  filename is used as fallback. Extensions follow the detected or declared
-  format: `.txt`, `.md`, `.json`, `.yaml`, `.toml`.
+- Output IDs (and therefore filenames) are derived from a sanitised/stripped
+  version of the command itself: lower-cased, quotes/backticks and control
+  characters removed, spaces as well as colons/semicolons and other punctuation
+  converted to collapsed `_`/`-` separators (for example
+  `printf '{"ok":true}\n'` → `printf_ok_true_n`). A command line ending with
+  `##name##` uses `name` for its output filename instead, without passing the
+  marker to the shell; the name is sanitised the same way. IDs are capped in
+  length and made unique with `-2`, `-3`, … suffixes when commands sanitise to
+  the same name, repeat, or an explicit name collides with another output ID.
+  If the command is entirely punctuation the command-list filename is used as
+  fallback. Extensions follow the detected or declared format: `.txt`, `.md`,
+  `.json`, `.yaml`, `.toml`.
+
+  ```sh
+  # -> extras/disk_usage.txt (marker is stripped before running the command)
+  df -h ##disk usage##
+  ```
 - `extras/manifest.json` lists every command run (`id`, `source`, `line`,
   `command`, `exit_code`, `error`, `stderr`, `duration_ms`, `format`, `file`,
   `bytes`); each `extras/<id>.<ext>` contains the raw stdout bytes. Scripts can

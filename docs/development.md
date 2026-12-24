@@ -286,7 +286,7 @@ What is covered:
 | `internal/collect/virtualization_test.go` | Fake-helper libvirt `virsh` XML/state parsing, VM process/disk/netdev links, Docker/Podman/Incus/LXD/LXC JSON/table container parsing, cgroup process roots, runtime network links, `--no-commands` skipping and parser helpers |
 | `internal/gitstore/gitstore_test.go` | Encode/round-trip of manifest + subsystem JSON, cross-group edge ownership, git commit history and revision loading, worktree cleanliness, preservation of unrelated files, bare repos, staged-change rejection, invalid/non-WIRE commits; `extras_test.go` covers extras commit/load/removal; `exclude_test.go` covers `--git-exclude` aliases/errors, filtering/dropped edges, manifest excluded list, stale file removal and re-inclusion; `config_test.go` covers volatile defaults, include/exclude/defaults semantics, `git_dir`/`git_branch`/`extra_commands` fields, global config path and repo worktree/HEAD config loading; `branch_test.go` covers explicit branch commits/creation/checkout (non-bare/bare), HOSTNAME FQDN resolution, invalid branch rejection, branch switching and ListBranches |
 | `internal/diff/diff_test.go` | Node/edge added/removed/changed detection, attribute and multi-line fields, edge kind changes, rank ignored, group counts, nil/identical graphs |
-| `internal/extras/extras_test.go` | Command-list file/directory parsing, format detection (JSON/Markdown/YAML/TOML/text), command-name ID sanitising/uniqueness, shell execution/errors/timeouts/process-group kill, manifest build/validation |
+| `internal/extras/extras_test.go` | Command-list file/directory parsing, format detection (JSON/Markdown/YAML/TOML/text), command-name ID sanitising/uniqueness, trailing `##name##` filename overrides with marker stripping/sanitising/collision suffixing, shell execution/errors/timeouts/process-group kill, manifest build/validation |
 | `internal/logs/logs_test.go` | Service/socket target detection, syslog term derivation, fake journalctl output/args, syslog relevance filtering/headers/missing files |
 | `internal/tui/refs_test.go`, `internal/gui/refs_test.go` | Clickable attribute references in TUI detail pane and GUI inspector (systemd unit parent PID/unit and FD mountpoint/device/filesystem click-through, tooltips) |
 | `internal/tui/fds_test.go`, `internal/gui/fds_test.go`, `internal/web/fds_test.go` | Clickable open-FD sections/details in TUI detail pane, GUI inspector and Web assets/group metadata |
@@ -905,14 +905,14 @@ from the official `AppImage/appimagetool` continuous release when no
 `APPIMAGETOOL=/path/to/appimagetool`.
 
 ```sh
-make packages VERSION=1.8.0 GOARCH=amd64
-make packages VERSION=1.8.0 GOARCH=arm64   # cross/native; package metadata uses
+make packages VERSION=1.9.0 GOARCH=amd64
+make packages VERSION=1.9.0 GOARCH=arm64   # cross/native; package metadata uses
                                             # arm64/aarch64/armhf mappings
-make deb VERSION=1.8.0
-make rpm VERSION=1.8.0
-make appimage VERSION=1.8.0
+make deb VERSION=1.9.0
+make rpm VERSION=1.9.0
+make appimage VERSION=1.9.0
 make checksums
-make smoke-packages VERSION=1.8.0 GOARCH=amd64   # build + smoke-test dist/
+make smoke-packages VERSION=1.9.0 GOARCH=amd64   # build + smoke-test dist/
 make clean-dist
 ```
 
@@ -928,7 +928,7 @@ directory, so the same script works locally.
 
 `make build` injects `Version` with
 `-ldflags "-X wire/internal/model.Version=$(VERSION)"`; the default `VERSION` is
-`1.8.0`. Outputs go to `dist/`:
+`1.9.0`. Outputs go to `dist/`:
 
 | Target | Output |
 |---|---|
@@ -982,8 +982,8 @@ RPM repositories under `rpm/x86_64/` and `rpm/aarch64/`. It also writes
 - **Local test** (needs `dpkg-dev`, `apt-utils` and `createrepo-c`):
 
   ```sh
-  make deb rpm VERSION=1.8.0 GOARCH=amd64 DIST=/tmp/wire-incoming
-  VERSION=1.8.0 GITHUB_REPOSITORY=phedders/WIRE \
+  make deb rpm VERSION=1.9.0 GOARCH=amd64 DIST=/tmp/wire-incoming
+  VERSION=1.9.0 GITHUB_REPOSITORY=phedders/WIRE \
     bash packaging/repo/build-package-repo.sh /tmp/wire-incoming /tmp/wire-site
   python3 -m http.server 8099 --directory /tmp/wire-site
   ```
@@ -1013,8 +1013,8 @@ license into `debian:bookworm-slim` with `ca-certificates`, `git`, `less`,
 `man-db` and system Git `safe.directory=*`. The image entrypoint is
 `/usr/bin/wire` with default `help`.
 
-Local build: `make container VERSION=1.8.0` (or
-`docker build --build-arg VERSION=1.8.0 -t wire:local .`). Test with
+Local build: `make container VERSION=1.9.0` (or
+`docker build --build-arg VERSION=1.9.0 -t wire:local .`). Test with
 `docker run --rm wire:local version` and
 `docker run --rm -v "$PWD/history:/history" wire:local --git /history version`.
 
@@ -1067,8 +1067,8 @@ To cut a release:
 
 ```sh
 go test -count=1 ./... && go vet ./...
-git add -A && git commit -m "release: v1.8.0"
-git tag -a v1.8.0 -m "WIRE 1.8.0"
+git add -A && git commit -m "release: v1.9.0"
+git tag -a v1.9.0 -m "WIRE 1.9.0"
 git push origin main --tags
 ```
 

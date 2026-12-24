@@ -1,5 +1,5 @@
 .\" WIRE manual page
-.TH WIRE 1 "December 2026" "WIRE 1.8.0" "User Commands"
+.TH WIRE 1 "December 2026" "WIRE 1.9.0" "User Commands"
 .SH NAME
 wire \- Whole-system Inventory & Relationship Explorer
 .SH SYNOPSIS
@@ -645,6 +645,15 @@ Extra commands can be listed inline in the git config under
 or supplied with
 .BI "\-\-extra\-commands " PATH
 (which overrides config extras; an empty value disables them).
+A command line ending in
+.B ##name##
+uses
+.I name
+(sanitised; unique with
+.BR \-2 ,
+.BR \-3 ,
+... suffixes when needed) as the output filename, with the marker stripped
+before the command runs.
 .PP
 Use
 .BI "\-\-git\-exclude " LIST

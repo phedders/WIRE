@@ -216,3 +216,75 @@ func TestBuildFilesManifestAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestCommandTrailingNameSuffix(t *testing.T) {
+	cmds := []Command{
+		{Source: "checks.txt", Line: 1, Command: `printf '{"ok":true}\n' ##health report##`},
+		{Source: "checks.txt", Line: 2, Command: `printf '# Heading\n\nBody\n' ##health report##`},
+		{Source: "checks.txt", Line: 3, Command: `echo raw ##../bad:name!##`},
+		{Source: "checks.txt", Line: 4, Command: `echo auto`},
+		{Source: "checks.txt", Line: 5, Command: `echo invalid ####`},
+		{Source: "checks.txt", Line: 6, Command: `echo compact ##CPU##`},
+		{Source: "checks.txt", Line: 7, Command: `echo compact2 ##CPU##`},
+		{Source: "checks.txt", Line: 8, Command: `echo bracket ##[ignored]##`},
+	}
+	res := Run(cmds, 2*time.Second)
+	if len(res) != len(cmds) {
+		t.Fatalf("results = %d", len(res))
+	}
+	if res[0].ID != "health_report" || res[0].Format != "json" || res[0].Command != `printf '{"ok":true}\n'` || res[0].Content != "{\"ok\":true}\n" {
+		t.Errorf("named json = %+v", res[0].Entry)
+	}
+	if res[1].ID != "health_report-2" || res[1].Format != "markdown" || res[1].Command != `printf '# Heading\n\nBody\n'` {
+		t.Errorf("duplicate named = %+v", res[1].Entry)
+	}
+	if res[2].ID != "bad_name" || res[2].Command != "echo raw" || res[2].Content != "raw\n" {
+		t.Errorf("sanitised named = %+v", res[2].Entry)
+	}
+	if res[3].ID != "echo_auto" || res[3].Command != "echo auto" {
+		t.Errorf("automatic id = %+v", res[3].Entry)
+	}
+	if res[4].ID != "echo_invalid" || res[4].Command != "echo invalid ####" {
+		t.Errorf("invalid marker should remain ordinary command = %+v", res[4].Entry)
+	}
+	if res[5].ID != "cpu" || res[5].Command != "echo compact" || res[5].Content != "compact\n" {
+		t.Errorf("compact named = %+v", res[5].Entry)
+	}
+	if res[6].ID != "cpu-2" || res[6].Command != "echo compact2" {
+		t.Errorf("compact duplicate = %+v", res[6].Entry)
+	}
+	if res[7].ID != "echo_bracket_ignored" || res[7].Command != "echo bracket ##[ignored]##" || res[7].Content != "bracket\n" {
+		t.Errorf("bracket form should remain ordinary command = %+v", res[7].Entry)
+	}
+
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	manifest, files, err := BuildFiles(res, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manifest.Commands[0].File != "extras/health_report.json" || manifest.Commands[1].File != "extras/health_report-2.md" ||
+		manifest.Commands[2].File != "extras/bad_name.txt" {
+		t.Errorf("named files = %q %q %q", manifest.Commands[0].File, manifest.Commands[1].File, manifest.Commands[2].File)
+	}
+	for _, e := range manifest.Commands {
+		if _, ok := files[e.File]; !ok {
+			t.Errorf("missing content file %s", e.File)
+		}
+	}
+	if manifest.Commands[5].File != "extras/cpu.txt" || manifest.Commands[6].File != "extras/cpu-2.txt" {
+		t.Errorf("compact files = %q %q", manifest.Commands[5].File, manifest.Commands[6].File)
+	}
+
+	// Explicit-marker names also participate in uniqueness against auto IDs.
+	wrap := []Data{
+		{Entry: Entry{Command: `echo auto`, Format: "text"}, Content: "a"},
+		{Entry: Entry{Command: `echo other ##echo auto##`, Format: "text"}, Content: "b"},
+	}
+	m2, _, err := BuildFiles(wrap, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m2.Commands[0].ID != "echo_auto" || m2.Commands[1].ID != "echo_auto-2" || m2.Commands[1].File != "extras/echo_auto-2.txt" {
+		t.Errorf("cross collision ids/files = %+v", m2.Commands)
+	}
+}

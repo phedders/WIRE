@@ -64,8 +64,9 @@ COMMON FLAGS
                           HOSTNAME for the system FQDN)
   --extra-commands PATH   file or directory of command-list files to run and
                           save with the git commit (one shell command per line;
-                          blank lines and # comments ignored; overrides config
-                          extra_commands)
+                          blank lines and # comments ignored; end a line with
+                          ##name## to choose its output filename; overrides
+                          config extra_commands)
   --extra-timeout SECONDS per-command timeout for --extra-commands (default 30)
   --git-exclude LIST      comma-separated subsystems to omit from --format git
                           snapshots (e.g. processes,services,naming); aliases such

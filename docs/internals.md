@@ -71,7 +71,7 @@ Package `wire/internal/model` (`model.go`).
 
 ### Constants
 
-- `Version = "1.8.0"` (var; overridden at build time by `-ldflags -X wire/internal/model.Version=<version>`) — binary/report generator version.
+- `Version = "1.9.0"` (var; overridden at build time by `-ldflags -X wire/internal/model.Version=<version>`) — binary/report generator version.
 - `FormatVersion = 1` — JSON schema version.
 - Groups: `hardware`, `boot`, `services`, `processes`, `openfiles`,
   `virtualization`, `storage`, `network`, `sockets`, `tty`, `filesystem`,
@@ -1286,8 +1286,15 @@ execution, format detection and manifest/content file preparation.
   check; Markdown heading/fence check; otherwise `text`. `NormalizeFormat`
   accepts aliases (`md`, `yml`, `txt`). `FormatExt` maps to `.md/.json/.yaml/
   .toml/.txt`.
-- `BuildFiles(data, generatedAt)` fills IDs/formats/file paths/sizes (sanitising
-  existing IDs or falling back to the sanitised command/source via `uniqueID`),
+- `splitCommandName` recognises a trailing `##name##` marker on a command
+  line (returning the command with the marker stripped and the requested name;
+  an empty/unusable name or marker-only line is left unchanged). `Run` uses the
+  sanitised requested name as the ID when present, otherwise derives it from
+  the command, and all IDs share one `usedIDs` set so `-2`, `-3`, … collisions
+  apply across explicit and automatic names. `BuildFiles(data, generatedAt)`
+  fills IDs/formats/file paths/sizes (sanitising existing IDs or falling back
+  to an explicit trailing marker, the sanitised command, or source via
+  `uniqueID`),
   writes one content file per output under `extras/`, and serialises `extras/manifest.json`
   (`Manifest{FormatVersion, GeneratedAt, Commands []Entry}`; entry fields `id`,
   `source`, `line`, `command`, `exit_code`, `error`, `stderr`, `duration_ms`,

@@ -357,6 +357,31 @@ func commandID(command, source string, usedIDs map[string]bool) string {
 	return uniqueID(base, usedIDs)
 }
 
+// splitCommandName recognises a trailing "##name##" marker on a command
+// line. It returns the command without the marker and the requested output
+// name. A marker with an empty/unusable name or without a command is left
+// untouched so it is treated as ordinary shell text.
+func splitCommandName(command string) (cmd, name string) {
+	trimmed := strings.TrimRight(command, " \t\r\n")
+	if !strings.HasSuffix(trimmed, "##") {
+		return command, ""
+	}
+	body := strings.TrimSuffix(trimmed, "##")
+	start := strings.LastIndex(body, "##")
+	if start < 0 {
+		return command, ""
+	}
+	n := strings.TrimSpace(body[start+2:])
+	if n == "" || strings.ContainsAny(n, "#[]") || sanitizeName(n) == "" {
+		return command, ""
+	}
+	c := strings.TrimSpace(body[:start])
+	if c == "" {
+		return command, ""
+	}
+	return c, n
+}
+
 // Run executes commands through /bin/sh -c, capturing stdout/stderr, exit
 // code, duration and detected content format. Each command runs in its own
 // process group so the whole command (including pipelines/children) is killed
@@ -368,15 +393,21 @@ func Run(commands []Command, timeout time.Duration) []Data {
 	usedIDs := map[string]bool{}
 	out := make([]Data, 0, len(commands))
 	for _, c := range commands {
-		id := commandID(c.Command, c.Source, usedIDs)
+		command, requestedName := splitCommandName(c.Command)
+		var id string
+		if requestedName != "" {
+			id = uniqueID(sanitizeName(requestedName), usedIDs)
+		} else {
+			id = commandID(command, c.Source, usedIDs)
+		}
 		entry := Entry{
 			ID:      id,
 			Source:  c.Source,
 			Line:    c.Line,
-			Command: c.Command,
+			Command: command,
 		}
 		start := time.Now()
-		cmd := exec.Command("/bin/sh", "-c", c.Command)
+		cmd := exec.Command("/bin/sh", "-c", command)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
@@ -439,6 +470,13 @@ func BuildFiles(data []Data, generatedAt time.Time) (Manifest, map[string][]byte
 	usedIDs := map[string]bool{}
 	for i := range data {
 		e := data[i].Entry
+		command, requestedName := splitCommandName(e.Command)
+		if requestedName != "" {
+			e.Command = command
+			if strings.TrimSpace(e.ID) == "" {
+				e.ID = requestedName
+			}
+		}
 		base := sanitizeName(e.ID)
 		if base == "" {
 			base = sanitizeName(e.Command)

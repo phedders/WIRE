@@ -69,7 +69,8 @@ with a searchable commit picker.
   in the commit picker, or the **Set base**/**Diff** buttons) to open the
   scrollable diff viewer. Add
   `--extra-commands FILE_OR_DIR` to run your
-  own command lists and commit their outputs as viewable extra data.
+  own command lists and commit their outputs as viewable extra data (a command
+  line ending in `##name##` uses `name` as its output filename).
 - **View captured command output.** Snapshots created with `--extra-commands`
   carry `extras/manifest.json` and raw output files. In the GUI click **Data**
   (or press `x`) to browse them and switch between text, Markdown, JSON, YAML
@@ -357,14 +358,14 @@ chmod +x wire-linux-amd64
 mv wire-linux-amd64 ~/.local/bin/wire && wire version
 
 # Debian / Ubuntu
-sudo apt install ./wire_1.8.0_amd64.deb
+sudo apt install ./wire_1.9.0_amd64.deb
 
 # Fedora / RHEL-family
-sudo dnf install ./wire-1.8.0-1.x86_64.rpm
+sudo dnf install ./wire-1.9.0-1.x86_64.rpm
 
 # AppImage (no install)
-chmod +x wire-1.8.0-x86_64.AppImage
-./wire-1.8.0-x86_64.AppImage gui
+chmod +x wire-1.9.0-x86_64.AppImage
+./wire-1.9.0-x86_64.AppImage gui
 
 # Verify downloads
 sha256sum -c checksums.txt
@@ -373,7 +374,7 @@ sha256sum -c checksums.txt
 Releases are self-contained static binaries; there is no runtime, C library or
 desktop toolkit dependency. Packages include the `wire(1)` manual page
 (`man wire`). Package maintainers can build the same artifacts
-locally with `make packages VERSION=1.8.0` (see the
+locally with `make packages VERSION=1.9.0` (see the
 [development guide](docs/development.md#packaging-and-releases)).
 
 ### APT and RPM package repositories
@@ -474,7 +475,7 @@ uses `git config --system --add safe.directory '*'` so mounted history repos
 work; use `--user $(id -u):$(id -g)` for host-owned writable volumes. The
 container sees its own `/proc`, `/sys` and `/dev`; use host namespaces/mounts
 or the native packages when you need full host visibility. Build locally with
-`make container VERSION=1.8.0` (amd64 for the host architecture) or
+`make container VERSION=1.9.0` (amd64 for the host architecture) or
 `docker buildx build --platform linux/amd64,linux/arm64 -t wire:local .`.
 
 ### `go install`
@@ -491,7 +492,7 @@ go install github.com/phedders/wire/cmd/wire@latest
 git clone https://github.com/phedders/wire.git
 cd wire
 make build                         # -> bin/wire (static, stripped)
-make packages VERSION=1.8.0        # -> dist/ static binary, deb, rpm, AppImage, checksums
+make packages VERSION=1.9.0        # -> dist/ static binary, deb, rpm, AppImage, checksums
 ./bin/wire version
 ```
 
@@ -545,7 +546,7 @@ wire web --no-commands                  # same web UI as a subcommand
 
 ```sh
 $ wire version
-wire 1.8.0 (format 1)
+wire 1.9.0 (format 1)
 ```
 
 ## Selectors at a glance
